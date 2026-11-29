@@ -1,0 +1,31 @@
+[build]
+  publish = "public"
+  functions = "netlify/functions"
+
+[functions]
+  node_bundler = "esbuild"
+
+[[headers]]
+  for = "/*"
+  [headers.values]
+    X-Frame-Options = "DENY"
+    X-Content-Type-Options = "nosniff"
+    Referrer-Policy = "no-referrer"
+
+# Natural voices: the speech engine files served with the app (strict types because of nosniff above)
+[[headers]]
+  for = "/vendor/ort/ort-wasm-simd-threaded.jsep.mjs"
+  [headers.values]
+    Content-Type = "text/javascript; charset=utf-8"
+    Cache-Control = "public, max-age=604800"
+
+[[headers]]
+  for = "/vendor/ort/ort-wasm-simd-threaded.jsep.wasm"
+  [headers.values]
+    Content-Type = "application/wasm"
+    Cache-Control = "public, max-age=604800"
+
+[[headers]]
+  for = "/vendor/kokoro.web.js"
+  [headers.values]
+    Cache-Control = "public, max-age=604800"
