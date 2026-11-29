@@ -1,0 +1,321 @@
+// POST /api/turn — streams the next passage of the story from NovelAI.
+// modes: begin | act (player input) | continue | roll (resolve a roll the narrator asked for)
+// Server-side dice; rolls are HMAC-signed so a retry can reuse the same result but can't be faked.
+// Plaintext only passes through memory here (NovelAI must read it); nothing is logged or stored.
+import { env, json, verifyUser, rollSecret, naiHeaders, naiChat, replyText } from '../lib/common.mjs';
+import { readScene } from '../lib/scene.mjs';
+import { resolveRoll, signRoll, verifyRoll, maybeEvent, storyEvent, RANDOM_EVENT_CHANCE, buildSystem, instructionFor, buildMessages,
+  parseSegment, keywordChanges, pickTrait, talkDifficulty, d, involvedCharacters, sanitizeJudgement, fallbackChanges,
+  judgeMessages, ledgerMessages, sanitizeLedger, optionsMessages, findTrait, actingCharacters, sceneCast, castMoves, resolveCast, presenceMessages, sanitizePresence, sceneStartCast, HEAT, PACE, momentInstruction, inferAge, momentEvent, intimateDifficulty, isAdult, dreamInstruction, initiativeEvent } from '../lib/game.mjs';
+
+// Cut a passage back to its last complete sentence (and drop a half-written [[tag]]).
+export function trimToSentence(text) {
+  let t = String(text || '').replace(/\[\[[^\]]*$/, '').trimEnd();
+  const m = [...t.matchAll(/[.!?…]["”’)*_]*(?=\s|$)/g)].pop();
+  if (m && m.index + m[0].length > t.length * 0.5) t = t.slice(0, m.index + m[0].length);
+  return t;
+}
+
+export default async (req) => {
+  const T0 = Date.now();
+  if (req.method !== 'POST') return json({ error: 'POST only' }, 405);
+  if (!env('NOVELAI_API_KEY')) return json({ error: 'NOVELAI_API_KEY is not set on the server.' }, 500);
+  const user = await verifyUser(req);
+  if (!user?.id) return json({ error: 'Not signed in' }, 401);
+
+  let b;
+  try { b = await req.json(); } catch { return json({ error: 'Bad JSON' }, 400); }
+  const { mode = 'act', input = '', character = {}, traits = [], lore = [], history = [], authorsNote = '',
+    request, fixedRoll, talkTo } = b;
+  // the whole cast (names + who's in the scene), for spotting entrances, exits and new characters
+  const cast = (Array.isArray(b.cast) ? b.cast : []).slice(0, 80).map((c) => ({ name: String(c.name || '').slice(0, 80), present: !!c.present,
+    sex: ['f', 'm', 'n'].includes(c.sex) ? c.sex : undefined,
+    keys: (Array.isArray(c.keys) ? c.keys : []).slice(0, 6).map((k) => String(k).slice(0, 40)).filter(Boolean) })).filter((c) => c.name);
+  const trackCast = b.trackCast !== false;
+  const surpriseChance = Math.max(0, Math.min(60, Number(b.surpriseChance ?? 20) || 0)); // % of Do/Talk actions
+  if (!['begin', 'act', 'continue', 'roll', 'dream'].includes(mode)) return json({ error: 'Bad mode' }, 400);
+  // romance & heat: only adults count (the server checks ages itself)
+  // the protagonist's age: romance is off entirely if they're under 18
+  const youAge = Number(b.character?.age) || null;
+  if (b.character && youAge) b.character.age = youAge;
+  const spice = b.spice && HEAT.includes(b.spice.heat) && !(youAge && youAge < 18) ? { heat: b.spice.heat, protagonistAge: youAge } : null;
+  for (const l of lore) {
+    if (!l) continue;
+    if (l.age != null && l.age !== '') l.age = Number(l.age) || null;
+    else if (l.npc) l.age = inferAge(`${l.text || ''} ${l.appearance || ''}`); // "21-year-old…" in their description
+  }
+  const pace = PACE[b.pace] ? b.pace : null;
+  // an intimate moment in progress (adults only — checked against their ages)
+  const momentOn = !!(spice && spice.heat !== 'fade' && b.moment && Array.isArray(b.moment.with));
+  const partners = momentOn ? b.moment.with.map((n) => lore.find((l) => l.npc && l.npc.toLowerCase() === String(n).toLowerCase())).filter((l) => l && isAdult(l)) : [];
+  if (mode === 'act' && !String(input).trim()) return json({ error: 'Write an action first' }, 400);
+
+  const secret = rollSecret();
+  let roll = null, sig = null, event = null, eventDetail = null;
+  if (mode === 'roll') {
+    if (fixedRoll && verifyRoll(fixedRoll.roll, fixedRoll.sig, secret)) ({ roll, sig } = fixedRoll); // retry: same dice
+    else { roll = resolveRoll({ request, traits }); sig = signRoll(roll, secret); }
+  } else if (mode !== 'begin' && mode !== 'dream') {
+    if ('event' in b) { event = b.event ? String(b.event).slice(0, 200) : null; eventDetail = b.eventDetail ? String(b.eventDetail).slice(0, 600) : null; } // retries keep their event
+    else if (partners.length && !pace && !['afterglow', 'end', 'fade'].includes(b.moment.step) && d(100) <= Math.max(0, Math.min(60, Number(b.moment.surprise ?? 25)))) {
+      const ev = momentEvent({ partners, cast, stage: b.moment.stage }); // something happens in the moment
+      if (ev) ({ label: event, detail: eventDetail } = ev);
+    } else if (d(100) <= RANDOM_EVENT_CHANCE) {
+      const ev = storyEvent({ cast, lore }); // a surprise that grows out of this story
+      if (ev) ({ label: event, detail: eventDetail } = ev);
+    }
+    // a character with a spark takes the initiative
+    if (!('event' in b) && !event && spice && spice.heat !== 'fade' && !pace && d(100) <= Math.max(0, Math.min(50, Number(b.initiativeChance) || 0))) {
+      const cand = (Array.isArray(b.initiative) ? b.initiative : []).slice(0, 12).map((c) => ({ name: String(c.name || '').slice(0, 80), present: !!c.present,
+        age: lore.find((l) => l.npc === c.name)?.age ?? c.age }));
+      event = initiativeEvent(cand);
+    }
+    if (mode === 'act') {
+      if (fixedRoll && verifyRoll(fixedRoll.roll, fixedRoll.sig, secret)) ({ roll, sig } = fixedRoll); // retry keeps its dice
+      else if (partners.length && b.moment.dice !== false && !b.noSurprise && d(100) <= Number(env('MOMENT_ROLL_CHANCE', '60'))) {
+        // in an intimate moment: the partner's reaction to your move is up to the dice
+        const p = partners.find((x) => new RegExp(`\\b${x.npc.split(/\s+/)[0]}\\b`, 'i').test(input)) || partners[0];
+        const trait = pickTrait(input, traits, { talk: !!talkTo, intimate: true });
+        roll = resolveRoll({ traits, request: { trait: trait?.name, difficulty: intimateDifficulty(p, input), reason: String(input).replace(/^>\s*/, '').slice(0, 200) } });
+        roll.surprise = true; roll.intimate = true;
+        sig = signRoll(roll, secret);
+      } else if (!b.noSurprise && d(100) <= surpriseChance) {
+        // Surprise roll: the dice decide this Do/Talk action straight away.
+        const talk = !!talkTo;
+        const trait = pickTrait(input, traits, { talk });
+        const npc = talk ? lore.find((l) => l.npc && l.npc.toLowerCase() === String(talkTo).toLowerCase()) : null;
+        roll = resolveRoll({ traits, request: {
+          trait: trait?.name, difficulty: talk ? talkDifficulty(npc?.stats) : 'normal',
+          reason: String(input).replace(/^>\s*/, '').slice(0, 200) } });
+        roll.surprise = true;
+        sig = signRoll(roll, secret);
+      }
+    }
+  }
+
+  const system = buildSystem({ character, traits, lore, spice });
+  const introduce = Array.isArray(b.introduce) ? b.introduce.map(String) : [];
+  // every Do/Talk/roll that involves a character changes the protagonist AND that character
+  const involved = mode === 'act' ? involvedCharacters(input, talkTo, lore)
+    : mode === 'roll' ? involvedCharacters(`${roll?.reason || ''}`, null, lore) : [];
+  // passage length (Settings): words to aim for, and enough room for them plus the end-of-passage tags
+  const LENGTHS = { short: ['1-2 paragraphs (about 150 words)', 800], medium: ['3-4 paragraphs (about 300 words)', 1400], long: ['5-7 paragraphs (about 550 words)', 2200] };
+  const length = LENGTHS[b.length] ? b.length : 'medium';
+  const maxTokens = Number(env('NOVELAI_MAX_TOKENS', '0')) || LENGTHS[length][1];
+  const resumeOf = b.resume ? String(b.resume).slice(-1500) : '';
+  const instruction = mode === 'dream' ? dreamInstruction(b.dreamOf ? String(b.dreamOf).slice(0, 80) : '')
+    : instructionFor({ mode, input, roll, event: eventDetail || event, talkTo, introduce, involved }) + (pace ? `\n\n${PACE[pace]}` : '')
+      + (momentOn ? `\n\n${momentInstruction({ ...b.moment, roll: roll && (partners.length ? roll.outcome : null) }, lore)}`.trimEnd() : '')
+      + (mode === 'dream' ? '' : `\n\nLength: ${LENGTHS[length][0]}.`)
+      + (resumeOf ? `\n\nThe previous passage ran out of room and stopped here: "…${resumeOf.slice(-300)}". Carry on seamlessly from exactly that point — same scene, same moment, no recap and no repeated lines — and finish it properly.` : '');
+  const { messages, trimmed } = buildMessages({
+    system, history, authorsNote, instruction,
+    budget: Number(env('NOVELAI_CONTEXT_TOKENS', '26000')), reserve: maxTokens,
+  });
+
+  // If the player presses Stop, the browser drops the connection; stop paying for tokens upstream too.
+  const upstream = new AbortController();
+  req.signal?.addEventListener?.('abort', () => upstream.abort());
+  // Bookkeeping calls get a deadline so the passage always finishes inside the function's time limit
+  // (when one runs out, the rule-based reading of the text still decides who's in the scene).
+  const deadline = (ms) => {
+    const left = Math.max(3000, Math.min(ms, T0 + Number(env('TURN_BUDGET_MS', '28000')) - Date.now()));
+    return typeof AbortSignal.any === 'function' ? AbortSignal.any([upstream.signal, AbortSignal.timeout(left)]) : upstream.signal;
+  };
+  const ai = await naiChat({
+    method: 'POST', signal: upstream.signal,
+    headers: naiHeaders(),
+    body: JSON.stringify({
+      model: env('NOVELAI_MODEL', 'glm-4-6'),
+      messages, stream: true, max_tokens: maxTokens,
+      temperature: Number(env('NOVELAI_TEMPERATURE', '0.9')), top_p: 0.95,
+    }),
+  });
+  if (!ai.ok || !ai.body) {
+    const detail = (await ai.text()).slice(0, 400);
+    return json({ error: `NovelAI error ${ai.status}`, detail }, 502);
+  }
+
+  const enc = new TextEncoder();
+  const stream = new ReadableStream({
+    cancel() { upstream.abort(); },
+    async start(controller) {
+      const send = (obj) => { try { controller.enqueue(enc.encode(`data: ${JSON.stringify(obj)}\n\n`)); } catch { upstream.abort(); } };
+      send({ type: 'start', roll, sig, event, eventDetail, trimmed });
+      let full = '', buf = '', finish = null, cutByTime = false;
+      const dec = new TextDecoder();
+      const reader = ai.body.getReader();
+      // Netlify stops a request at ~30 s: stop writing in time to save the passage (the app continues it in a new request)
+      const narrLeft = Number(env('NARRATION_BUDGET_MS', '21000')) - (Date.now() - T0);
+      const timer = setTimeout(() => { cutByTime = true; try { reader.cancel(); } catch {} }, Math.max(8000, narrLeft));
+      try {
+        for (;;) {
+          const { value, done } = await reader.read().catch((e) => { if (cutByTime) return { done: true }; throw e; });
+          if (done) break;
+          buf += dec.decode(value, { stream: true });
+          let i;
+          while ((i = buf.indexOf('\n')) >= 0) {
+            const line = buf.slice(0, i).trim();
+            buf = buf.slice(i + 1);
+            if (!line.startsWith('data:')) continue;
+            const data = line.slice(5).trim();
+            if (data === '[DONE]') continue;
+            try {
+              const j = JSON.parse(data);
+              const c = j.choices?.[0];
+              const t = c?.delta?.content ?? c?.text ?? '';
+              if (c?.finish_reason) finish = c.finish_reason;
+              if (t) { full += t; send({ type: 'text', t }); }
+            } catch { /* ignore keep-alives */ }
+          }
+        }
+        clearTimeout(timer);
+        if (cutByTime) upstream.abort();
+        // ran out of room or time mid-way: keep it to the last complete sentence and let the app carry on
+        const cut = cutByTime || finish === 'length';
+        if (cut) full = trimToSentence(full);
+        const seg = parseSegment(full, traits, lore);
+        let traitChanges = mode === 'act' ? keywordChanges(input, traits, seg.traitChanges)
+          : mode === 'roll' ? seg.traitChanges : {};
+        const npcChanges = mode === 'act' || mode === 'roll' ? { ...seg.npcChanges } : {};
+        let source = 'narrator';
+        // Everyone the action touched: who you addressed or named, plus anyone in the scene who reacts in the passage.
+        const reacted = involved.length || mode === 'roll'
+          ? involvedCharacters(seg.narrative, null, lore.filter((l) => l.present || involved.includes(l.npc))) : [];
+        const affected = [...new Set([...involved, ...reacted])].slice(0, 6);
+        const needTrait = () => affected.length && !seg.rollRequest && !Object.keys(traitChanges).length;
+        const needNpc = () => (affected.length && !seg.rollRequest
+          ? affected.filter((n) => lore.find((l) => l.npc === n)?.stats && !Object.keys(npcChanges[n] || {}).length) : []);
+        let castUpdate = { entered: [], left: [], fresh: [] };
+        // When the narrator opens a new scene, arrivals/exits are judged from who was there when it STARTED
+        // (so someone who walks in halfway through still counts).
+        const baseCast = seg.scene ? sceneStartCast(cast, seg.scene.present, character.name) : cast;
+        // presence check runs alongside the bookkeeper, every passage
+        const actionText = mode === 'roll' ? (b.approach || roll?.reason || '') : mode === 'act' ? input : '';
+        if (mode === 'dream') {
+          send({ type: 'done', narrative: seg.narrative, rollRequest: null, traitChanges: {}, npcChanges: {}, involved: [], source: 'dream', cast: { entered: [], left: [], fresh: [] }, scene: null, dream: true });
+          try { controller.close(); } catch {}
+          return;
+        }
+        const presenceP = trackCast && seg.narrative && baseCast.length ? (async () => {
+          try {
+            const r = await naiChat({
+              method: 'POST', headers: naiHeaders(), signal: deadline(25000),
+              body: JSON.stringify({ model: env('NOVELAI_MODEL', 'glm-4-6'), max_tokens: 1200, temperature: 0.1,
+                messages: presenceMessages({ protagonist: character.name, cast: baseCast, passage: seg.narrative, action: actionText,
+                  recent: history.slice(-3).map((h) => String(h.text || '')).filter(Boolean) }) }),
+            });
+            if (!r.ok) return null;
+            const raw = replyText(await r.json());
+            const m = raw.replace(/<think>[\s\S]*?<\/think>/gi, '').match(/\{[\s\S]*\}/);
+            return m ? sanitizePresence(JSON.parse(m[0]), { cast: baseCast, passage: seg.narrative, action: actionText }) : null;
+          } catch { return null; }
+        })() : null;
+        const judging = needTrait() || needNpc().length;
+        // One bookkeeping call after the passage: cast changes, new characters, and any missing interaction changes.
+        if ((trackCast && seg.narrative) || judging) {
+          send({ type: 'judging', what: judging ? 'changes' : 'cast' });
+          try {
+            const judge = judging ? { traits, lore, names: needNpc() } : null;
+            const r = await naiChat({
+              method: 'POST', headers: naiHeaders(), signal: deadline(25000),
+              body: JSON.stringify({ model: env('NOVELAI_MODEL', 'glm-4-6'), max_tokens: 900, temperature: 0.3,
+                messages: trackCast
+                  ? ledgerMessages({ protagonist: character.name, cast, passage: seg.narrative, action: mode === 'roll' ? roll?.reason : input, judge })
+                  : judgeMessages({ input: mode === 'roll' ? roll?.reason : input, narrative: seg.narrative, roll, traits, lore, names: needNpc() }) }),
+            });
+            if (r.ok) {
+              const raw = replyText(await r.json());
+              const m = raw.replace(/<think>[\s\S]*?<\/think>/gi, '').match(/\{[\s\S]*\}/);
+              const parsed = m ? JSON.parse(m[0]) : {};
+              if (trackCast) castUpdate = sanitizeLedger(parsed, { cast, protagonist: character.name });
+              if (judging) {
+                const jd = sanitizeJudgement(parsed, traits, lore, needNpc());
+                if (needTrait()) traitChanges = { ...traitChanges, ...jd.traitChanges };
+                for (const [n, st] of Object.entries(jd.npcChanges)) if (!Object.keys(npcChanges[n] || {}).length) npcChanges[n] = st;
+                source = 'judge';
+              }
+            }
+          } catch (e) { if (upstream.signal.aborted) return; /* keep going with what we have */ }
+          if (trackCast) {
+            // combine: the narrator's [[CAST]] line, the order of arrivals/exits in the text, the bookkeeper's list
+            const check = await presenceP; // null if it failed or ran out of time
+            const r = resolveCast({ cast: baseCast, marks: seg.castMarks, check, scene: readScene(seg.narrative, baseCast),
+              ledger: castUpdate, passage: seg.narrative, action: actionText });
+            castUpdate = { ...castUpdate, entered: r.entered, left: r.left };
+          }
+          if (needTrait() || needNpc().length) {
+            const fb = fallbackChanges({ input, roll, talkTo, traits, lore, needTrait: !!needTrait(), needNpc: needNpc() });
+            traitChanges = { ...fb.traitChanges, ...traitChanges };
+            for (const [n, st] of Object.entries(fb.npcChanges)) if (!Object.keys(npcChanges[n] || {}).length) npcChanges[n] = st;
+            source = 'rule';
+          }
+        }
+        if (!trackCast && (seg.castMarks.enter.length || seg.castMarks.exit.length)) {
+          const r = resolveCast({ cast: baseCast, marks: seg.castMarks });
+          castUpdate = { ...castUpdate, entered: r.entered, left: r.left };
+        }
+        delete castUpdate.here;
+        // Scene change (from the narrator's [[SCENE]] line, or the bookkeeper noticing a new place/time):
+        // the title goes above the passage and the cast becomes exactly who is in the new scene.
+        let scene = null;
+        const cue = /\b(later|the next (?:day|morning|night|evening)|next morning|hours? (?:later|pass)|days? (?:later|pass)|that (?:night|evening|afternoon)|meanwhile|by the time|you arrive|you reach|back at|back in|weeks? later|the following)\b/i;
+        // the bookkeeper alone may only start a scene when it names who's there or the text clearly jumps place/time
+        const ledgerScene = castUpdate.scene && ((castUpdate.scene.present || []).length || cue.test(seg.narrative)) ? castUpdate.scene : null;
+        if (seg.scene || ledgerScene) {
+          const title = seg.scene?.title || ledgerScene?.title || 'A new scene';
+          // who is there at the start of the scene…
+          let named = [...(seg.scene?.present || []), ...(ledgerScene?.present || [])];
+          // no list given: whoever the text shows in the new place
+          if (!named.length && !(seg.scene?.listed)) named = readScene(seg.narrative, cast.map((c) => ({ ...c, present: false }))).entered;
+          const start = new Set(sceneStartCast(cast, named, character.name).filter((c) => c.present).map((c) => c.name));
+          // …plus everyone who arrives during it, minus anyone who leaves again
+          // (with a narrator scene line the checks above were already measured from the scene's start)
+          const arrived = castUpdate.entered || [], departed = seg.scene ? castUpdate.left || [] : (castUpdate.left || []).filter((n) => start.has(n));
+          const finalHere = new Set([...start, ...arrived].filter((n) => !departed.includes(n)));
+          castUpdate = {
+            entered: cast.filter((c) => !c.present && finalHere.has(c.name)).map((c) => c.name),
+            left: cast.filter((c) => c.present && !finalHere.has(c.name)).map((c) => c.name),
+            fresh: castUpdate.fresh || [],
+          };
+          scene = { title, present: [...finalHere, ...castUpdate.fresh.map((f) => f.name)] };
+        }
+        delete castUpdate.scene;
+        // A crucial moment should always come with choices — ask for them if the narrator didn't give enough.
+        if (seg.rollRequest && (seg.rollRequest.options || []).length < 2) {
+          try {
+            const r = await naiChat({
+              method: 'POST', headers: naiHeaders(), signal: deadline(12000),
+              body: JSON.stringify({ model: env('NOVELAI_MODEL', 'glm-4-6'), max_tokens: 300, temperature: 0.7,
+                messages: optionsMessages({ passage: seg.narrative, request: seg.rollRequest, traits }) }),
+            });
+            if (r.ok) {
+              const raw = replyText(await r.json());
+              const m = raw.replace(/<think>[\s\S]*?<\/think>/gi, '').match(/\{[\s\S]*\}/);
+              const opts = (m ? JSON.parse(m[0]).options : []) || [];
+              const clean = opts.map((o) => ({ text: String(o.text || '').slice(0, 120).replace(/[.]$/, ''),
+                trait: findTrait(traits, o.trait)?.name || seg.rollRequest.trait,
+                difficulty: ['easy', 'normal', 'hard', 'extreme'].includes(String(o.difficulty).toLowerCase()) ? String(o.difficulty).toLowerCase() : seg.rollRequest.difficulty }))
+                .filter((o) => o.text);
+              if (clean.length) seg.rollRequest.options = [...(seg.rollRequest.options || []), ...clean].slice(0, 4);
+            }
+          } catch (e) { if (upstream.signal.aborted) return; }
+          if (!(seg.rollRequest.options || []).length && seg.rollRequest.reason) {
+            seg.rollRequest.options = [{ text: seg.rollRequest.reason, trait: seg.rollRequest.trait, difficulty: seg.rollRequest.difficulty }];
+          }
+        }
+        send({ type: 'done', narrative: seg.narrative, ...(cut ? { cut: true } : {}), rollRequest: seg.rollRequest, traitChanges, npcChanges, involved: affected, source,
+          cast: castUpdate, scene, outfits: seg.outfits, ...(spice && spice.heat !== 'fade' && seg.moment ? { moment: seg.moment } : {}), ...(spice && spice.heat !== 'fade' && seg.actions?.length ? { actions: seg.actions } : {}) });
+      } catch (e) {
+        if (upstream.signal.aborted) return; // player cancelled
+        send({ type: 'error', error: String(e?.message || e) });
+      }
+      try { controller.close(); } catch { /* already closed */ }
+    },
+  });
+  return new Response(stream, {
+    headers: { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', 'x-accel-buffering': 'no' },
+  });
+};
+
+export const config = { path: '/api/turn' };
