@@ -539,3 +539,6 @@ textarea.mono { font-family: ui-monospace, Menlo, monospace; font-size: 12px; }
 .stext:active { cursor: grabbing; }
 .veiled .sbubs { display: none; }
 .pictools .tool.on { opacity: .85; }
+
+.okmsg { color: #3fae6a; }
+.errmsg { color: #e0605a; }

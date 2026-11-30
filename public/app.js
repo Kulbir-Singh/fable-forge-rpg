@@ -1,5 +1,5 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
-import { deriveKey, encrypt, decrypt, newSalt, makeKeyCheck, verifyKeyCheck } from './crypto.js';
+import { deriveKey, encrypt, decrypt, newSalt, makeKeyCheck, verifyKeyCheck, openDataKey, rewrapForPassphrase } from './crypto.js';
 import { normalizeImport, summarize, EXAMPLE, fillNames, lenientParse } from './importer.js';
 import { mountBubbles } from './bubbles.js';
 import { segmentSpeech, speechPlan, pickSeed, guessSex, SEED_POOLS, KOKORO, KOKORO_NARRATOR, kokoroLabel, pickKokoro, wav16 } from './voices.js';
@@ -313,8 +313,8 @@ async function drawUnlock() {
         if (error) throw error;
         S.profile = data; S.key = key; rememberKey();
       } else {
-        const key = await deriveKey(pass, S.profile.enc_salt);
-        if (!(await verifyKeyCheck(key, S.profile.key_check, S.profile.key_check_iv))) return fail('Wrong passphrase.');
+        const key = await openDataKey(pass, S.profile);
+        if (!key) return fail('Wrong passphrase.');
         S.key = key; rememberKey();
       }
       await loadCharacters();
@@ -3796,6 +3796,7 @@ function overlays() {
   if (S.sheet?.type === 'who') return whoSheet();
   if (S.sheet?.type === 'dream') return dreamSheet();
   if (S.sheet?.type === 'wardrobe') return wardrobeSheet();
+  if (S.sheet?.type === 'passwords') return passwordsSheet();
   if (S.sheet?.type === 'shot') return shotSheet();
   return null;
 }
@@ -3804,10 +3805,65 @@ function segmented(current, options, onPick) {
   return h('div', { class: 'seg-ctl' }, ...options.map(([v, l]) =>
     h('button', { class: current === v ? 'on' : '', onclick: () => onPick(v) }, l)));
 }
+// 🔑 Two different secrets: the account password (signing in) and the encryption passphrase (unlocking stories).
+function passwordsSheet() {
+  const st = S.sheet;
+  const note = (k) => st[k] ? h('p', { class: `small ${st[k].ok ? 'okmsg' : 'errmsg'}` }, st[k].text) : null;
+  const say = (k, ok, text) => { st[k] = { ok, text }; st.busy = null; draw(); };
+  const changeAccount = async () => {
+    const pw = val('pw_new'), pw2 = val('pw_new2'), code = st.needCode ? val('pw_code').trim() : '';
+    if (pw.length < 8) return say('acct', false, 'Use at least 8 characters.');
+    if (pw !== pw2) return say('acct', false, 'The two new passwords don’t match.');
+    st.busy = 'acct'; st.acct = null; draw();
+    const { error } = await S.sb.auth.updateUser(code ? { password: pw, nonce: code } : { password: pw });
+    if (!error) { st.needCode = false; return say('acct', true, '✓ Account password changed. Use it next time you sign in.'); }
+    if (/reauth|nonce|recent/i.test(error.message || '')) { // Supabase wants a fresh check: it emails a code
+      const r = await S.sb.auth.reauthenticate();
+      if (r.error) return say('acct', false, r.error.message);
+      st.needCode = true; st.keepPw = pw;
+      return say('acct', false, 'For safety, Supabase sent a code to your email. Enter it below and press Change again.');
+    }
+    say('acct', false, error.message || 'Couldn’t change the password.');
+  };
+  const changePass = async () => {
+    const cur = val('pp_cur'), nx = val('pp_new'), nx2 = val('pp_new2');
+    if (nx.length < 8) return say('pass', false, 'Use at least 8 characters.');
+    if (nx !== nx2) return say('pass', false, 'The two new passphrases don’t match.');
+    if (nx === cur) return say('pass', false, 'That’s the same as the current one.');
+    st.busy = 'pass'; st.pass = null; draw();
+    try {
+      const fields = await rewrapForPassphrase(cur, nx, S.profile);
+      if (!fields) return say('pass', false, 'The current passphrase is wrong.');
+      const { data, error } = await S.sb.from('profiles').update(fields).eq('user_id', S.session.user.id).select().single();
+      if (error) {
+        if (/wrap_salt|wrapped_key|column/i.test(error.message || '')) return say('pass', false, 'One-time setup needed: run supabase/migrations/003_passphrase_change.sql in your Supabase SQL editor, then try again. Nothing was changed.');
+        return say('pass', false, error.message);
+      }
+      S.profile = data;
+      say('pass', true, '✓ Passphrase changed. Your stories didn’t need re-encrypting; the old passphrase no longer opens them. Other devices stay unlocked until you lock them.');
+    } catch (e) { say('pass', false, String(e?.message || e)); }
+  };
+  return sheet('🔑 Password & passphrase',
+    h('h3', {}, 'Account password'),
+    h('p', { class: 'muted small' }, `What you sign in with${S.session?.user?.email ? ` (${S.session.user.email})` : ''}.`),
+    h('input', { id: 'pw_new', type: 'password', autocomplete: 'new-password', placeholder: 'New password', value: st.keepPw || '' }),
+    h('input', { id: 'pw_new2', type: 'password', autocomplete: 'new-password', placeholder: 'Repeat new password', value: st.keepPw || '' }),
+    st.needCode ? h('input', { id: 'pw_code', inputmode: 'numeric', autocomplete: 'one-time-code', placeholder: 'Code from the email' }) : null,
+    h('button', { disabled: !!st.busy, onclick: changeAccount }, st.busy === 'acct' ? 'Changing…' : 'Change password'),
+    note('acct'),
+    h('h3', {}, 'Encryption passphrase'),
+    h('p', { class: 'muted small' }, 'What unlocks your stories. It never leaves this device, so nobody can reset it for you — you need the current one to change it.'),
+    h('input', { id: 'pp_cur', type: 'password', autocomplete: 'current-password', placeholder: 'Current passphrase' }),
+    h('input', { id: 'pp_new', type: 'password', autocomplete: 'new-password', placeholder: 'New passphrase (8+ characters)' }),
+    h('input', { id: 'pp_new2', type: 'password', autocomplete: 'new-password', placeholder: 'Repeat new passphrase' }),
+    h('button', { disabled: !!st.busy, onclick: changePass }, st.busy === 'pass' ? 'Changing… (a few seconds)' : 'Change passphrase'),
+    note('pass'));
+}
 function settingsSheet() {
   const set = (k) => (v) => { settings[k] = v; applyPrefs(); draw(); };
   if (S.char && (!S.anlas || Date.now() - S.anlas.at > 60000) && !S.anlasLoading) fetchAnlas();
   return sheet('Settings',
+    h('button', { class: 'chip pick', onclick: () => { S.sheet = { type: 'passwords' }; draw(); } }, '🔑 Change password or passphrase'),
     h('h3', {}, 'Reading'),
     h('div', { class: 'muted small' }, 'Text size'), segmented(settings.textSize, [['s', 'S'], ['m', 'M'], ['l', 'L'], ['xl', 'XL']], set('textSize')),
     h('div', { class: 'muted small' }, 'Line spacing'), segmented(settings.spacing, [['normal', 'Normal'], ['relaxed', 'Relaxed']], set('spacing')),

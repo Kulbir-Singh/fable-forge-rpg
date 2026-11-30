@@ -43,3 +43,40 @@ export const makeKeyCheck = (key) => encrypt(key, CHECK_TEXT);
 export async function verifyKeyCheck(key, ct, iv) {
   try { return (await decrypt(key, ct, iv)) === CHECK_TEXT; } catch { return false; }
 }
+
+// ---- changing the passphrase ----
+// Stories are encrypted with a data key. Accounts made before passphrase changes existed use the key derived
+// from the passphrase itself; after the first change, that same key is kept "wrapped" (encrypted) under the newest
+// passphrase. So changing the passphrase never re-encrypts stories, and the old passphrase stops working.
+async function rawFromPassphrase(passphrase, saltB64) {
+  const base = await crypto.subtle.importKey('raw', enc.encode(passphrase), 'PBKDF2', false, ['deriveBits']);
+  return new Uint8Array(await crypto.subtle.deriveBits({ name: 'PBKDF2', salt: fromB64(saltB64), iterations: ITERATIONS, hash: 'SHA-256' }, base, 256));
+}
+const dataKeyFrom = (raw) => crypto.subtle.importKey('raw', raw, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
+
+// The raw data key behind a profile, if this passphrase opens it (null when it doesn't).
+async function rawDataKey(passphrase, profile) {
+  try {
+    let raw;
+    if (profile.wrapped_key) {
+      const kek = await deriveKey(passphrase, profile.wrap_salt);
+      raw = new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: fromB64(profile.wrapped_key_iv) }, kek, fromB64(profile.wrapped_key)));
+    } else raw = await rawFromPassphrase(passphrase, profile.enc_salt);
+    return (await verifyKeyCheck(await dataKeyFrom(raw), profile.key_check, profile.key_check_iv)) ? raw : null;
+  } catch { return null; }
+}
+// Unlock: the data key for this passphrase, or null.
+export async function openDataKey(passphrase, profile) {
+  const raw = await rawDataKey(passphrase, profile);
+  return raw ? dataKeyFrom(raw) : null;
+}
+// Re-lock the data key under a new passphrase. Returns the profile fields to save, or null if the current one is wrong.
+// enc_salt is replaced with fresh random bytes, so the old passphrase can no longer rebuild the key.
+export async function rewrapForPassphrase(current, next, profile) {
+  const raw = await rawDataKey(current, profile);
+  if (!raw) return null;
+  const wrap_salt = newSalt(), kek = await deriveKey(next, wrap_salt), iv = crypto.getRandomValues(new Uint8Array(12));
+  const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, kek, raw);
+  raw.fill(0);
+  return { wrap_salt, wrapped_key: toB64(ct), wrapped_key_iv: toB64(iv), enc_salt: newSalt() };
+}
