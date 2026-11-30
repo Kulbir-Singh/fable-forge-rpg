@@ -315,6 +315,7 @@ export function buildSystem({ character = {}, traits = [], lore = [], spice = nu
   return [
     `You are the narrator of an interactive ${clip(character.genre || 'fantasy', 60)} story, written like a novel.`,
     `The protagonist is ${clip(character.name || 'the hero', 60)}${Number(character.age) ? `, ${Number(character.age)} years old` : ''}. Write in second person ("you").`,
+    `Lines starting with ">" are the player's own words for what the protagonist does or says. In them "I", "me", "my" and "we" mean the protagonist (and companions) — narrate those as "you"/"your". But "you" inside the player's line means whoever the protagonist is speaking to, never the protagonist. Anything in quotes is said aloud exactly as written, first person kept ("I want you" stays "I want you").`,
     character.appearance ? `Appearance: ${clip(character.appearance, 800)}` : '',
     character.backstory ? `Backstory: ${clip(character.backstory, 2000)}` : '',
     character.memory ? `Memory (important facts so far):\n${clip(character.memory, 4000)}` : '',

@@ -1197,23 +1197,17 @@ function composerBox() {
       h('button', { class: 'ghost small foldbtn', 'aria-label': 'Hide the writing box', onclick: () => { S.draft = val('action'); setReading(true); document.activeElement?.blur(); } }, '▾')));
 }
 
-// "I draw my sword" → "You draw your sword"
-function firstToSecond(s) {
-  const map = [[/\bI am\b/g, 'you are'], [/\bI was\b/g, 'you were'], [/\bwas I\b/g, 'were you'], [/\bI'm\b/g, "you're"], [/\bI've\b/g, "you've"], [/\bI'll\b/g, "you'll"], [/\bI'd\b/g, "you'd"],
-    [/\bI\b/g, 'you'], [/\bmyself\b/gi, 'yourself'], [/\bmy\b/gi, 'your'], [/\bmine\b/gi, 'yours'], [/\bme\b/gi, 'you']];
-  for (const [re, to] of map) s = s.replace(re, to);
-  return s;
-}
+// Your words stay yours: "I want her to stay" is kept exactly as written (the narrator turns it into "you" in the story).
+// Only a bare action gets an "I" in front ("draw my sword" → "I draw my sword").
 function formatInput(mode, raw, talkTo) {
   let s = raw.trim();
   if (mode === 'say') {
-    const words = s.replace(/^"|"$/g, '');
-    return talkTo ? `> You say to ${talkTo}, "${words}"` : `> You say, "${words}"`;
+    const words = s.replace(/^["“]|["”]$/g, '');
+    return talkTo ? `> I say to ${talkTo}, "${words}"` : `> I say, "${words}"`;
   }
-  s = firstToSecond(s);
-  if (!/^you\b/i.test(s)) s = `You ${s[0].toLowerCase()}${s.slice(1)}`;
-  else s = `Y${s.slice(1)}`;
-  if (!/[.!?…]$/.test(s)) s += '.';
+  if (/^you\b/i.test(s)) s = s.replace(/^you\b/i, 'I'); // old habit: "you draw your sword"
+  else if (!/^(I|I'm|I've|I'll|I'd|my|me|myself|let me|let's|we|our)\b/i.test(s) && !/^["“]/.test(s)) s = `I ${s[0].toLowerCase()}${s.slice(1)}`;
+  if (!/[.!?…"”]$/.test(s)) s += '.';
   return `> ${s}`;
 }
 function send() {
@@ -1593,7 +1587,7 @@ async function undoLast() {
   const mine = m.role === 'player' && m.meta?.kind !== 'story' ? m.text : null;
   await deleteMessage(m);
   if (mine != null && !S.messages.includes(m)) {
-    const said = mine.match(/^>\s*You say(?: to [^,]+)?,\s*"([\s\S]*)"\s*$/i);
+    const said = mine.match(/^>\s*(?:You|I) say(?: to [^,]+)?,\s*"([\s\S]*)"\s*$/i);
     S.draft = said ? said[1] : mine.replace(/^>\s*/, '');
     if (m.meta?.talkTo) S.talkTo = m.meta.talkTo;
     S.inputMode = m.meta?.kind === 'talk' ? 'say' : 'do';
