@@ -1210,3 +1210,25 @@ test('traits: judged after every action, even alone; the judge beats keywords; t
   assert.deepEqual(fallbackChanges({ input: 'You look around.', traits, needTrait: true }).traitChanges, {}, 'no random first-trait bump');
   assert.deepEqual(fallbackChanges({ input: 'You fight back.', traits, needTrait: true }).traitChanges, { Courage: 1 });
 });
+
+test('other characters: judged when you only say "her", and on Continue passages (only when their feelings shift)', async () => {
+  const traits = [{ name: 'Charm', value: 10, keywords: [] }];
+  const lore = [{ name: 'Mindy Knowles (character)', npc: 'Mindy Knowles', text: 'x', present: true, stats: { trust: 5, affection: 5 } }];
+  const cast = [{ name: 'Mindy Knowles', present: true }];
+  globalThis.ledgerReply = { here: ['Mindy Knowles'], entered: [], left: [], new: [], traits: { Charm: 1 }, npc: { 'Mindy Knowles': { affection: 1 } } };
+  try {
+    scripted = 'She melts against you, smiling.'; calls = [];
+    let ev = await readEvents(await turn(req('/api/turn', 'good', { mode: 'act', input: '> You kiss her softly.', character: { name: 'J' }, lore, traits, cast, surpriseChance: 0, event: null })));
+    assert.deepEqual(ev.at(-1).npcChanges, { 'Mindy Knowles': { affection: 1 } }, '"her" with one person here means her');
+    scripted = 'Mindy laughs and squeezes your hand.'; calls = [];
+    ev = await readEvents(await turn(req('/api/turn', 'good', { mode: 'continue', character: { name: 'J' }, lore, traits, cast, surpriseChance: 0, event: null })));
+    assert.deepEqual(ev.at(-1).npcChanges, { 'Mindy Knowles': { affection: 1 } }, 'Continue passages count too');
+    assert.deepEqual(ev.at(-1).traitChanges, {}, 'your traits only move on your own actions');
+    const sys = calls.filter((c) => c.url.includes('chat')).map((c) => JSON.parse(c.opts.body).messages[0].content).find((m) => /cast list/.test(m));
+    assert.match(sys, /only for those of these characters whose feelings clearly shift/);
+    // judge says nothing on a Continue → no made-up change
+    globalThis.ledgerReply = { here: ['Mindy Knowles'], entered: [], left: [], new: [] }; calls = [];
+    ev = await readEvents(await turn(req('/api/turn', 'good', { mode: 'continue', character: { name: 'J' }, lore, traits, cast, surpriseChance: 0, event: null })));
+    assert.deepEqual(ev.at(-1).npcChanges, {});
+  } finally { globalThis.ledgerReply = null; }
+});

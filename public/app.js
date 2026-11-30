@@ -1434,22 +1434,26 @@ async function runTurn(mode, opts = {}) {
     }
 
     // 3. decisions: player actions and dice rolls shape the traits
-    if (mode === 'act' || mode === 'roll') {
+    // (a Continue passage can change how characters feel too — recorded the same way, so Undo and "How things changed" see it)
+    const contChanges = mode === 'continue' && Object.keys(done.npcChanges || {}).length > 0;
+    if (mode === 'act' || mode === 'roll' || contChanges) {
       const npcFlat = {};
       for (const [npc, st] of Object.entries(done.npcChanges || {})) for (const [k, v] of Object.entries(st)) npcFlat[`${npc} · ${k}`] = v;
       const applied = await applyTraitChanges({ ...(done.traitChanges || {}), ...npcFlat }, +1);
       const r = meta.roll;
-      const summary = mode === 'roll' ? (r?.reason || 'Crucial roll') : input;
+      const summary = mode === 'roll' ? (r?.reason || 'Crucial roll') : contChanges ? '(the story continued)' : input;
       const es = await encrypt(S.key, summary);
       const { data: dd, error: de } = await S.sb.from('decisions').insert({
         character_id: S.char.id, message_id: narr.id, summary_ct: es.ct, summary_iv: es.iv,
         d20: r?.d20 ?? null, modifier: r?.modifier ?? null, dc: r?.dc ?? null, total: r?.total ?? null,
-        outcome: r?.outcome ?? (opts.talkTo ? 'conversation' : 'action'), trait_used: r?.trait ?? null, random_event: meta.event, trait_changes: applied,
+        outcome: r?.outcome ?? (contChanges ? 'continue' : opts.talkTo ? 'conversation' : 'action'), trait_used: r?.trait ?? null, random_event: meta.event, trait_changes: applied,
       }).select().single();
       if (de) throw de;
       S.decisions.push({ ...dd, summary });
-      S.char.turn_count += 1;
-      await S.sb.from('characters').update({ turn_count: S.char.turn_count, updated_at: new Date().toISOString() }).eq('id', S.char.id);
+      if (!contChanges) {
+        S.char.turn_count += 1;
+        await S.sb.from('characters').update({ turn_count: S.char.turn_count, updated_at: new Date().toISOString() }).eq('id', S.char.id);
+      }
     }
     if (added.length) {
       S.notice = added.length === 1 ? `New character: ${added[0]} — tap their face under the passage to see their card.` : `New characters: ${added.join(', ')}.`;

@@ -189,12 +189,15 @@ export default async (req) => {
         const seg = parseSegment(full, traits, lore);
         // the narrator's own [[TRAIT]] lines first; then the judge; keywords only as a last resort
         let traitChanges = mode === 'act' || mode === 'roll' ? { ...seg.traitChanges } : {};
-        const npcChanges = mode === 'act' || mode === 'roll' ? { ...seg.npcChanges } : {};
+        const reacts = mode === 'act' || mode === 'roll' || mode === 'continue'; // moments that can change how people feel
+        const npcChanges = reacts ? { ...seg.npcChanges } : {};
         let source = 'narrator';
         // Everyone the action touched: who you addressed or named, plus anyone in the scene who reacts in the passage.
-        const reacted = involved.length || mode === 'roll'
-          ? involvedCharacters(seg.narrative, null, lore.filter((l) => l.present || involved.includes(l.npc))) : [];
-        const affected = [...new Set([...involved, ...reacted])].slice(0, 6);
+        // Everyone in the scene the passage shows reacting — even when you only said "her" or "him", or just tapped Continue.
+        const reacted = reacts ? involvedCharacters(seg.narrative, null, lore.filter((l) => l.present || involved.includes(l.npc))) : [];
+        const alone = lore.filter((l) => l.npc && l.present);
+        const pronounOnly = mode === 'act' && !involved.length && alone.length === 1 && /\b(her|him|them|she|he|they)\b/i.test(input) ? [alone[0].npc] : [];
+        const affected = [...new Set([...involved, ...pronounOnly, ...partners.map((p) => p.npc), ...reacted])].slice(0, 6);
         // your traits are judged after every action or roll — not only when someone else is involved
         const needTrait = () => (mode === 'act' || mode === 'roll') && traits.length > 0 && !seg.rollRequest && !Object.keys(traitChanges).length;
         const needNpc = () => (affected.length && !seg.rollRequest
@@ -215,7 +218,7 @@ export default async (req) => {
           method: 'POST', headers: naiHeaders(), signal: deadline(25000),
           body: JSON.stringify({ model: env('NOVELAI_MODEL', 'glm-4-6'), max_tokens: 900, temperature: 0.3,
             messages: trackCast
-              ? ledgerMessages({ protagonist: character.name, cast, passage: seg.narrative, action: mode === 'roll' ? roll?.reason : input, judge: judging ? { traits, lore, names: needNpc() } : null })
+              ? ledgerMessages({ protagonist: character.name, cast, passage: seg.narrative, action: mode === 'roll' ? roll?.reason : input, judge: judging ? { traits: needTrait() ? traits : [], lore, names: needNpc(), optional: mode === 'continue' } : null })
               : judgeMessages({ input: mode === 'roll' ? roll?.reason : input, narrative: seg.narrative, roll, traits, lore, names: needNpc() }) }),
         }).catch((e) => ({ ok: false, error: e })) : null;
         const presenceP = trackCast && seg.narrative && baseCast.length ? (async () => {
@@ -259,7 +262,7 @@ export default async (req) => {
           }
           if (needTrait() && mode === 'act') traitChanges = keywordChanges(input, traits, traitChanges);
           if (needTrait() || needNpc().length) {
-            const fb = fallbackChanges({ input, roll, talkTo, traits, lore, needTrait: !!needTrait(), needNpc: needNpc() });
+            const fb = fallbackChanges({ input, roll, talkTo, traits, lore, needTrait: !!needTrait(), needNpc: mode === 'continue' ? [] : needNpc() });
             traitChanges = { ...fb.traitChanges, ...traitChanges };
             for (const [n, st] of Object.entries(fb.npcChanges)) if (!Object.keys(npcChanges[n] || {}).length) npcChanges[n] = st;
             source = 'rule';
