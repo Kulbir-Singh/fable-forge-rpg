@@ -81,6 +81,8 @@ const settings = {
   set paintNew(v) { try { localStorage.setItem('ff_paintnew', v ? '1' : '0'); } catch {} },
   get wardrobe() { try { return localStorage.getItem('ff_wardrobe') !== 'off'; } catch { return true; } },
   set wardrobe(v) { try { localStorage.setItem('ff_wardrobe', v ? 'on' : 'off'); } catch {} },
+  get bubbles() { try { return localStorage.getItem('ff_bubbles') !== 'off'; } catch { return true; } },
+  set bubbles(v) { try { localStorage.setItem('ff_bubbles', v ? 'on' : 'off'); } catch {} },
   get autoPicture() { try { return localStorage.getItem('ff_autopic') || 'every'; } catch { return 'every'; } },
   set autoPicture(v) { try { localStorage.setItem('ff_autopic', v); } catch {} },
   get artStyle() { try { return localStorage.getItem('ff_artstyle') || 'anime'; } catch { return 'anime'; } },
@@ -1009,8 +1011,10 @@ function drawStory() {
       S.paintingFor === m.id ? h('div', { class: 'painting muted small' }, h('span', { class: 'spin' }, '🎨'), ' Painting this scene…') : null,
       ...pics.map((p) => h('figure', { class: `artwrap${spice().art && !(S.revealed || new Set()).has(p.id) ? ' veiled' : ''}`,
         onclick: (ev) => { if (!ev.currentTarget.classList.contains('veiled')) return; ev.stopPropagation(); (S.revealed ||= new Set()).add(p.id); ev.currentTarget.classList.remove('veiled'); } },
-        h('img', { class: 'art', src: p.url, alt: m.meta?.selfies?.[p.id] ? `Selfie from ${m.meta.selfies[p.id]}` : 'Scene illustration',
-          onclick: m.meta?.selfies?.[p.id] ? (ev) => { if (ev.currentTarget.closest('.veiled')) return; S.lightbox = { url: p.url, caption: `📸 ${m.meta.selfies[p.id]}` }; draw(); } : null }),
+        h('div', { class: 'artframe' },
+          h('img', { class: 'art', src: p.url, alt: m.meta?.selfies?.[p.id] ? `Selfie from ${m.meta.selfies[p.id]}` : 'Scene illustration',
+            onclick: m.meta?.selfies?.[p.id] ? (ev) => { if (ev.currentTarget.closest('.veiled')) return; S.lightbox = { url: p.url, caption: `📸 ${m.meta.selfies[p.id]}` }; draw(); } : null }),
+          !m.meta?.selfies?.[p.id] ? bubbleLayer(m, p) : null),
         m.meta?.selfies?.[p.id] ? h('figcaption', { class: 'muted small' }, `📸 Selfie from ${m.meta.selfies[p.id]}`) : null,
         // always-visible quick actions under a scene picture
         !m.meta?.selfies?.[p.id] ? h('div', { class: 'pictools' },
@@ -1018,6 +1022,8 @@ function drawStory() {
             onclick: (ev) => { ev.stopPropagation(); pictureScene(m, { replaceId: p.id, quiet: true }); } }, S.paintingFor === m.id ? '🎨 Painting…' : '↻ Regenerate'),
           h('button', { class: 'tool', disabled: !!S.painting, title: 'Change the shot or the prompt, then repaint',
             onclick: (ev) => { ev.stopPropagation(); illustrate(m, p.id); } }, '✎ Adjust'),
+          hasSpeech(m) ? h('button', { class: `tool${bubblesOff(p.id) ? '' : ' on'}`, title: 'Show or hide speech bubbles on this picture',
+            onclick: (ev) => { ev.stopPropagation(); toggleBubbles(p.id); } }, bubblesOff(p.id) ? '💬 Bubbles' : '💬 Hide bubbles') : null,
           h('button', { class: 'tool', onclick: (ev) => { ev.stopPropagation(); if (ev.currentTarget.closest('.veiled')) return; S.lightbox = { url: p.url, caption: 'Scene' }; draw(); } }, '⤢')) : null,
         S.selected === m.id && !S.busy && !S.painting ? h('div', { class: 'tools' },
           h('button', { class: 'tool', onclick: () => { S.lightbox = { url: p.url, caption: 'Scene' }; draw(); } }, '⤢ View'),
@@ -1776,6 +1782,7 @@ async function askSelfie(name, msg = null) {
     };
     const j = await imageApi({ action: 'render', kind: 'scene', plan, character: heroInfo(), cast: castPayload([name]) });
     const saved = await saveImage('scene', at.id, j.image);
+    picSpots(saved?.id, j.characters);
     at.meta = { ...(at.meta || {}), selfies: { ...(at.meta?.selfies || {}), [saved.id]: name } };
     await S.sb.from('messages').update({ roll: at.meta }).eq('id', at.id);
     S.painting = null; S.notice = null;
@@ -1890,6 +1897,7 @@ async function renderShot(variation) {
     const j = await imageApi({ action: 'render', kind: 'scene', plan, character: heroInfo(), cast: castPayload(names.filter((n) => n !== S.char.name)),
       looks: heroIn ? { [S.char.name]: look } : {}, reference: useRef ? await referenceFrom(portrait.url) : undefined, ...(edited ? { edited } : {}) });
     const saved = await saveImage('scene', msg?.id, j.image, sh.result?.imageId || sh.replaceId);
+    picSpots(saved?.id, j.characters);
     achieve('picture');
     S.sheet.result = { imageId: saved.id, url: saved.url, who: j.who, model: j.model, prompt: j.prompt, characters: j.characters };
     S.sheet.replaceId = null;
@@ -2118,6 +2126,7 @@ async function pictureScene(msg = lastNarrator(), { plan: givenPlan = null, repl
     const j = await imageApi({ action: 'render', kind: 'scene', plan, character: heroInfo(), cast: castPayload(names.filter((n) => n !== S.char.name)),
       looks: heroIn ? { [S.char.name]: look } : {}, reference: useRef ? await referenceFrom(portrait.url) : undefined });
     const saved = await saveImage('scene', msg.id, j.image, replaceId);
+    picSpots(saved?.id, j.characters);
     achieve('picture');
     S.painting = null; S.paintingFor = null;
     if (quiet) { draw(); return; } // automatic picture: it just appears under its passage
@@ -2129,6 +2138,55 @@ async function pictureScene(msg = lastNarrator(), { plan: givenPlan = null, repl
   } catch (e) { S.painting = null; S.paintingFor = null; if (quiet) { draw(); return; } S.notice = null; fail(e); return; }
   draw();
 }
+// 💬 Speech bubbles: the last lines spoken in the passage, drawn over the picture next to whoever said them.
+// They're page text laid over the image (the picture itself stays clean), so they're always readable and easy to hide.
+function bubbleStore() { try { return JSON.parse(localStorage.getItem('ff_bub') || '{}'); } catch { return {}; } }
+function bubbleSave(all) { try { const k = Object.keys(all); for (const x of k.slice(0, Math.max(0, k.length - 400))) delete all[x]; localStorage.setItem('ff_bub', JSON.stringify(all)); } catch {} }
+function picSpots(id, chars) {
+  if (!id) return;
+  const all = bubbleStore(), spots = {};
+  for (const c of chars || []) if (c?.name) spots[c.name] = Number.isFinite(c.x) ? c.x : 0.5;
+  all[id] = { ...(all[id] || {}), spots }; bubbleSave(all);
+}
+function bubblesOff(id) { return !settings.bubbles || !!bubbleStore()[id]?.off; }
+function toggleBubbles(id) {
+  if (!settings.bubbles) { settings.bubbles = true; const all = bubbleStore(); if (all[id]) delete all[id].off; bubbleSave(all); return draw(); }
+  const all = bubbleStore(); all[id] = { ...(all[id] || {}), off: !all[id]?.off }; bubbleSave(all); draw();
+}
+function shortLine(t, max = 90) {
+  let s = String(t).trim().replace(/[,;:—–-]+$/, '…');
+  if (s.length > max) s = s.slice(0, max).replace(/\s+\S*$/, '') + '…';
+  return s;
+}
+function bubblesFor(m, p) {
+  if (bubblesOff(p.id)) return [];
+  const segs = segmentSpeech(m.text, npcs().map((l) => ({ name: l.name, keys: l.keys })), S.char?.name).filter((g) => g.who && g.text.trim().length > 1);
+  if (!segs.length) return [];
+  const spots = bubbleStore()[p.id]?.spots;
+  const nameOf = (w) => (w === '__you__' ? S.char?.name : w);
+  // join a speaker's back-to-back lines, keep only people in the picture (when we know who's in it), last two lines
+  const lines = [];
+  for (const g of segs) {
+    const who = nameOf(g.who);
+    if (spots && Object.keys(spots).length && !(who in spots)) continue;
+    const prev = lines.at(-1);
+    if (prev && prev.who === who) prev.text += ' ' + g.text.trim(); else lines.push({ who, text: g.text.trim() });
+  }
+  const pick = lines.slice(-2);
+  return pick.map((l, i) => {
+    const x = spots?.[l.who] ?? (pick.length === 1 ? 0.5 : i === 0 ? 0.3 : 0.7);
+    return { who: l.who, text: shortLine(l.text), x: Math.min(0.78, Math.max(0.22, x)), row: i, tail: x < 0.4 ? 'left' : x > 0.6 ? 'right' : 'mid' };
+  });
+}
+function bubbleLayer(m, p) {
+  const bs = bubblesFor(m, p);
+  if (!bs.length) return null;
+  return h('div', { class: 'sbubs', onclick: (ev) => { ev.stopPropagation(); toggleBubbles(p.id); } },
+    ...bs.map((b) => h('div', { class: `sbub tail-${b.tail}${b.who === S.char?.name ? ' mine' : ''}`, style: `left:${(b.x * 100).toFixed(1)}%;top:${b.row ? 17 : 3}%`, title: b.who },
+      h('span', { class: 'bubwho' }, b.who === S.char?.name ? 'You' : String(b.who).split(/\s+/)[0]), b.text)));
+}
+const hasSpeech = (m) => /["“”]/.test(m.text || '');
+
 // Automatic pictures (Settings → Auto-picture): after a passage, paint it in the background.
 function autoPicture(msg, done) {
   const mode = settings.autoPicture;
@@ -3797,6 +3855,8 @@ function settingsSheet() {
       segmented(apiPref(), [['auto', 'Render (no time limit)'], ['here', 'Netlify']], (v) => { try { localStorage.setItem('ff_backend', v); } catch {} probeRender().then(draw); draw(); }),
       h('p', { class: 'muted small' }, backend.state === 'render' ? '✓ Using Render — long passages and checks run in full.'
         : backend.state === 'waking' ? '⏳ Render is waking up (free plan, up to a minute) — using Netlify until it answers.' : 'Using Netlify (30-second limit per request).')] : null,
+    h('label', { class: 'muted small block' }, h('input', { type: 'checkbox', checked: settings.bubbles, onchange: (e) => { settings.bubbles = e.target.checked; draw(); } }),
+      '💬 Speech bubbles on pictures (the last lines spoken, next to whoever said them)'),
     h('div', { class: 'muted small' }, 'Auto-picture'),
     segmented(settings.autoPicture, [['every', 'Every passage'], ['smart', 'Big moments'], ['off', 'Off']], (v) => { settings.autoPicture = v; draw(); }),
     h('p', { class: 'muted small' }, 'Paints each new passage in the background and puts the picture under it. “Big moments” = new scenes, intimate moments, surprises and every third passage.'),

@@ -517,3 +517,23 @@ textarea.mono { font-family: ui-monospace, Menlo, monospace; font-size: 12px; }
 /* v36 — wardrobe */
 .wardrow { border-top: 1px solid rgba(255,255,255,.08); padding: 8px 0; display: grid; gap: 5px; }
 .wardrow .chips { display: flex; flex-wrap: wrap; gap: 5px; }
+
+/* v37 — speech bubbles over pictures */
+.artframe { position: relative; display: block; }
+.artframe .art { display: block; }
+.sbubs { position: absolute; inset: 0; pointer-events: none; }
+.sbub { position: absolute; transform: translateX(-50%); max-width: 46%; min-width: 22%; pointer-events: auto; cursor: pointer;
+  background: #fffdf7; color: #1b1b1f; border: 2px solid #1b1b1f; border-radius: 18px; padding: .35em .7em .45em;
+  font: 600 clamp(11px, 2.9vw, 15px)/1.25 "Comic Neue", "Comic Sans MS", "Chalkboard SE", system-ui, sans-serif;
+  box-shadow: 0 2px 6px rgba(0,0,0,.35); text-align: center; overflow-wrap: anywhere; }
+.sbub.mine { background: #eef6ff; }
+.sbub .bubwho { display: block; font-size: .72em; font-weight: 800; letter-spacing: .04em; text-transform: uppercase; opacity: .6; margin-bottom: .1em; }
+.sbub::after, .sbub::before { content: ""; position: absolute; top: 100%; border-style: solid; }
+.sbub::before { border-width: 12px 8px 0 8px; border-color: #1b1b1f transparent transparent transparent; }
+.sbub::after { border-width: 9px 6px 0 6px; border-color: #fffdf7 transparent transparent transparent; margin-top: -1px; }
+.sbub.mine::after { border-top-color: #eef6ff; }
+.sbub.tail-mid::before { left: calc(50% - 8px); } .sbub.tail-mid::after { left: calc(50% - 6px); }
+.sbub.tail-left::before { left: 18%; } .sbub.tail-left::after { left: calc(18% + 2px); }
+.sbub.tail-right::before { right: 18%; } .sbub.tail-right::after { right: calc(18% + 2px); }
+.veiled .sbubs { display: none; }
+.pictools .tool.on { opacity: .85; }
