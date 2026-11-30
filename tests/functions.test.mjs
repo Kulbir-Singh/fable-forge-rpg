@@ -718,7 +718,7 @@ test('pictures: explicit only when asked for and everyone shown is an adult', as
     cast: [{ name: 'Mindy Knowles', imagePrompt: '1girl, blonde' }], ...body })); const j = await r.json(); return { j, n: neg(calls.find((c) => c.url.includes('generate-image'))) }; };
   let { j, n } = await go({ nsfw: true, ages: { 'Mindy Knowles': 19 } });
   assert.equal(j.nsfw, true); assert.ok(!n.startsWith('nsfw') && n.includes('loli') && n.includes('bad proportions'));
-  assert.ok(j.prompt.startsWith('nsfw, 1girl') && j.prompt.endsWith('masterpiece, best quality, highly detailed, very aesthetic, no text'), j.prompt);
+  assert.ok(j.prompt.startsWith('nsfw, 1girl') && j.prompt.endsWith('masterpiece, best quality, highly detailed, absurdres, very aesthetic, no text'), j.prompt);
   assert.match(j.characters[0].caption, /^girl, adult, blonde/);
   ({ j, n } = await go({ nsfw: true, ages: {} })); // age not set → safe
   assert.equal(j.nsfw, false); assert.ok(n.startsWith('nsfw, nude'));
@@ -968,7 +968,7 @@ test('in the moment: suggested actions, intimate dice rolls and moment surprises
     assert.equal(ev[0].roll.difficulty, 'easy');
     assert.deepEqual(ev.at(-1).actions, ['Kiss her again', 'Slow down']);
     const sent = JSON.parse(calls.find((c) => c.url.includes('chat')).opts.body).messages.map((m) => m.content).join('\n');
-    assert.match(sent, /The dice: (critical )?(success|failure)/);
+    assert.match(sent, /The dice: (critical |partial )?(success|failure)/);
   } finally { delete process.env.MOMENT_ROLL_CHANCE; }
 });
 
@@ -1018,4 +1018,136 @@ test('long passages: a length setting, and a passage that runs out of room ends 
   const ev2 = await readEvents(await turn(req('/api/turn', 'good', { mode: 'continue', character: { name: 'Janice' }, lore: [], surpriseChance: 0, event: null, resume: 'Rain hammers the glass. "Stay," she whispers.' })));
   assert.ok(!ev2.at(-1).cut);
   assert.match(JSON.parse(calls.find((c) => c.url.includes('chat')).opts.body).messages.at(-1).content, /ran out of room and stopped here: "….*Stay," she whispers\."/);
+});
+
+test('bonuses & easter eggs: lucky charms (+2 on the next roll), trait and friendship boosts, hidden phrases, special days', async () => {
+  const { bonusEvent, easterEgg, resolveRoll } = await import('../netlify/lib/game.mjs');
+  const traits = [{ name: 'Charm', value: 10 }], cast = [{ name: 'Mindy Knowles', present: true }];
+  let i = 0; const kinds = new Set();
+  for (let k = 0; k < 600; k++) { const b = bonusEvent({ traits, cast }, (n) => 1 + Math.floor(Math.random() * n)); kinds.add(b.label); } void i;
+  for (const want of ['🍀 A lucky charm', '🎁 A small find', '✨ Charm +1', '💌 Mindy warms to you', '🌟 Perfect timing']) assert.ok(kinds.has(want), [...kinds].join(' | '));
+  assert.equal(easterEgg('You whisper "xyzzy" into the dark.').label, '🪄 xyzzy');
+  assert.equal(easterEgg('You pet the cat.').label, '🐾 A friendly animal');
+  assert.equal(easterEgg('You open the door.', new Date('2026-06-01T12:00:00')), null);
+  assert.equal(easterEgg('You open the door.', new Date('2026-10-31T12:00:00'), () => 1).label, '🎃 Halloween');
+  const r = resolveRoll({ request: { trait: 'Charm', difficulty: 'normal' }, traits, luck: 2, rng: (n) => (n === 20 ? 10 : 1) });
+  assert.equal(r.modifier, 2); assert.equal(r.total, 12); assert.equal(r.luck, 2);
+  // through a turn: an easter egg reaches the narrator; a bonus pays out
+  scripted = 'A hollow voice answers.'; calls = [];
+  let ev = await readEvents(await turn(req('/api/turn', 'good', { mode: 'act', input: '> You say "xyzzy".', character: { name: 'Janice' }, lore: [], traits, surpriseChance: 0 })));
+  assert.equal(ev[0].event, '🪄 xyzzy');
+  assert.match(JSON.parse(calls.find((c) => c.url.includes('chat')).opts.body).messages.at(-1).content, /ancient word "xyzzy"/);
+  globalThis.extraEnv = { BONUS_CHANCE: '100', EVENT_CHANCE: '0' };
+  try {
+    ev = await readEvents(await turn(req('/api/turn', 'good', { mode: 'continue', character: { name: 'Janice' }, lore: [], traits, cast, surpriseChance: 0 })));
+    assert.match(ev[0].event, /^(🍀|🎁|✨|💌|🌟)/);
+    const done = ev.at(-1);
+    if (done.reward?.trait) assert.equal(done.traitChanges.Charm, 1);
+    if (done.reward?.npc) assert.equal(Object.values(done.npcChanges['Mindy Knowles'])[0], 1);
+  } finally { globalThis.extraEnv = null; }
+});
+
+test('no running on: a passage that is already long enough is not continued, and a continuation is never continued again', async () => {
+  globalThis.finishReason = 'length'; calls = [];
+  try {
+    scripted = Array.from({ length: 30 }, (_, i) => `Sentence number ${i} carries the scene a little further along.`).join(' ') + ' And then';
+    let ev = await readEvents(await turn(req('/api/turn', 'good', { mode: 'continue', character: { name: 'J' }, lore: [], surpriseChance: 0, event: null, length: 'short' })));
+    assert.ok(!ev.at(-1).cut, 'already past the short length'); assert.match(ev.at(-1).narrative, /further along\.$/);
+    scripted = 'She turns. "Wait," she';
+    ev = await readEvents(await turn(req('/api/turn', 'good', { mode: 'continue', character: { name: 'J' }, lore: [], surpriseChance: 0, event: null, resume: 'Earlier text.' })));
+    assert.ok(!ev.at(-1).cut, 'a continuation is not continued again');
+    assert.match(calls.filter((c) => c.url.includes('chat')).map((c) => JSON.parse(c.opts.body).messages.at(-1).content).join('\n'), /at most 1-2 short paragraphs/);
+  } finally { globalThis.finishReason = null; }
+});
+
+test('explicit pictures: sex acts in the scene become NovelAI tags — only known tags, only adults, only with explicit pictures on', async () => {
+  const { cleanSex, cleanPlan, planToPrompt, pairingTag } = await import('../netlify/lib/art.mjs');
+  assert.deepEqual(cleanSex({ act: 'Sex, vaginal, made-up tag', position: 'cowgirl position', details: 'sweat, schoolgirl' }), { act: 'sex, vaginal', position: 'cowgirl position', details: 'sweat' });
+  assert.equal(cleanSex({ act: 'rape' }), null);
+  assert.equal(pairingTag(['girl', 'boy']), 'hetero'); assert.equal(pairingTag(['girl', 'girl']), 'yuri');
+  const plan = cleanPlan({ people: [{ name: 'Mindy', dress: 'nude', action: { tag: 'sex', role: 'target', with: 'Theo' } }, { name: 'Theo', dress: 'nude', action: { tag: 'sex', role: 'source', with: 'Mindy' } }],
+    sex: { act: 'sex, vaginal', position: 'missionary', details: 'sweat, on bed' } }, ['Mindy Knowles', 'Theo Park']);
+  const looks = { 'Mindy Knowles': '1girl, blonde hair, pink hoodie', 'Theo Park': '1boy, black hair, hoodie' };
+  const out = planToPrompt(plan, looks, { nsfw: true });
+  assert.match(out.base, /^1girl, 1boy, hetero, sex, vaginal, missionary, sweat, on bed/);
+  assert.ok(out.chars.every((c) => /completely nude/.test(c.caption) && !/hoodie/.test(c.caption)));
+  assert.ok(out.chars.some((c) => /source#sex/.test(c.caption)) && out.chars.some((c) => /target#sex/.test(c.caption)));
+  assert.ok(!/vaginal|missionary/.test(planToPrompt(plan, looks, { nsfw: false }).base), 'no sex tags without explicit pictures');
+  // the image function drops them when anyone shown isn't a confirmed adult
+  calls = [];
+  globalThis.planJson = { moment: 'x', people: [{ name: 'Mindy Knowles', dress: 'nude' }, { name: 'Theo Park', dress: 'nude' }], sex: { act: 'sex', position: 'missionary' } };
+  const r = await image(req('/api/image', 'good', { action: 'render', kind: 'scene', character: { name: 'Janice' }, nsfw: true, spicy: true, ages: { 'Mindy Knowles': 21, 'Theo Park': 16 },
+    protagonist: 'Janice', cast: [{ name: 'Mindy Knowles', imagePrompt: looks['Mindy Knowles'] }, { name: 'Theo Park', imagePrompt: looks['Theo Park'] }] }));
+  await r.json(); globalThis.planJson = null;
+  const sent = calls.find((c) => /image\.novelai\.net/.test(c.url));
+  assert.ok(sent, 'an image was requested');
+  const input = JSON.parse(sent.opts.body).input;
+  assert.match(input, /1girl, 1boy/); assert.ok(!/missionary|\bsex\b|nsfw/.test(input), input);
+  calls = [];
+  globalThis.planJson = { moment: 'x', people: [{ name: 'Mindy Knowles', dress: 'nude' }, { name: 'Theo Park', dress: 'nude' }], sex: { act: 'sex, vaginal', position: 'missionary' } };
+  await (await image(req('/api/image', 'good', { action: 'render', kind: 'scene', character: { name: 'Janice' }, nsfw: true, spicy: true, ages: { 'Mindy Knowles': 21, 'Theo Park': 24 },
+    protagonist: 'Janice', cast: [{ name: 'Mindy Knowles', imagePrompt: looks['Mindy Knowles'] }, { name: 'Theo Park', imagePrompt: looks['Theo Park'] }] }))).json();
+  globalThis.planJson = null;
+  const adultInput = JSON.parse(calls.find((c) => /image\.novelai\.net/.test(c.url)).opts.body).input;
+  assert.match(adultInput, /^nsfw, 1girl, 1boy, hetero, sex, vaginal, missionary/);
+});
+
+test('picture prompts: chosen 🔞 tags and extra tags are used; the full prompt can be edited — still adults-only', async () => {
+  const { cleanPromptText } = await import('../netlify/lib/art.mjs');
+  assert.equal(cleanPromptText('nsfw, nude, rain, schoolgirl, on bed', { explicit: true }), 'nsfw, nude, rain, on bed');
+  assert.equal(cleanPromptText('nsfw, nude, rain, on bed', { explicit: false }), 'rain, on bed');
+  const looks = { 'Mindy Knowles': '1girl, blonde hair', 'Theo Park': '1boy, black hair' };
+  const cast = [{ name: 'Mindy Knowles', imagePrompt: looks['Mindy Knowles'] }, { name: 'Theo Park', imagePrompt: looks['Theo Park'] }];
+  const plan = { moment: 'x', people: [{ name: 'Mindy Knowles', dress: 'nude' }, { name: 'Theo Park', dress: 'nude' }], sex: { act: 'sex', position: 'cowgirl position' }, extra: 'candlelight, from below' };
+  const base = { action: 'build', kind: 'scene', character: { name: 'Janice' }, nsfw: true, spicy: true, protagonist: 'Janice', cast, plan };
+  // build: returns the prompt without painting
+  calls = [];
+  let j = await (await image(req('/api/image', 'good', { ...base, ages: { 'Mindy Knowles': 21, 'Theo Park': 24 } }))).json();
+  assert.match(j.prompt, /^nsfw, 1girl, 1boy, hetero, sex, cowgirl position, candlelight, from below/);
+  assert.ok(!calls.some((c) => /image\.novelai\.net/.test(c.url)), 'build does not paint');
+  // with a minor in the shot: no explicit tags, even typed ones
+  j = await (await image(req('/api/image', 'good', { ...base, ages: { 'Mindy Knowles': 21, 'Theo Park': 16 }, plan: { ...plan, extra: 'nude, candlelight' } }))).json();
+  assert.ok(!/nsfw|\bsex\b|cowgirl|nude/.test(j.prompt + JSON.stringify(j.characters)), j.prompt);
+  assert.match(j.prompt, /candlelight/);
+  // render with a hand-edited prompt
+  calls = [];
+  await (await image(req('/api/image', 'good', { ...base, action: 'render', ages: { 'Mindy Knowles': 21, 'Theo Park': 24 },
+    edited: { base: 'nsfw, 1girl, 1boy, hetero, sex, spooning, moonlight, masterpiece', characters: [{ name: 'Mindy Knowles', caption: 'girl, blonde hair, nude, smiling' }] } }))).json();
+  const body = JSON.parse(calls.find((c) => /image\.novelai\.net/.test(c.url)).opts.body);
+  assert.equal(body.input, 'nsfw, 1girl, 1boy, hetero, sex, spooning, moonlight, masterpiece');
+  assert.ok(body.parameters?.characterPrompts?.some?.((c) => c.prompt === 'girl, blonde hair, nude, smiling') || JSON.stringify(body).includes('girl, blonde hair, nude, smiling'));
+  // the same edit with a minor in the shot gets cleaned
+  calls = [];
+  await (await image(req('/api/image', 'good', { ...base, action: 'render', ages: { 'Mindy Knowles': 21, 'Theo Park': 16 },
+    edited: { base: 'nsfw, 1girl, 1boy, sex, moonlight', characters: [{ name: 'Theo Park', caption: 'boy, nude' }] } }))).json();
+  const safe = JSON.parse(calls.find((c) => /image\.novelai\.net/.test(c.url)).opts.body);
+  assert.equal(safe.input, '1girl, 1boy, moonlight'); assert.ok(!JSON.stringify(safe).includes('boy, nude'));
+});
+
+test('guide tags: the presets and camera tags from the guides are accepted and land in the prompt', async () => {
+  const { SEX_PRESETS, cleanSex, cleanPlan, planToPrompt } = await import('../netlify/lib/art.mjs');
+  for (const [name, pr] of Object.entries(SEX_PRESETS)) {
+    const c = cleanSex(pr);
+    for (const k of ['act', 'position', 'details']) assert.equal(c[k].split(', ').filter(Boolean).length, pr[k].split(', ').filter(Boolean).length, `${name}.${k} keeps every tag`);
+  }
+  const plan = cleanPlan({ people: [{ name: 'A', dress: 'nude' }, { name: 'B', dress: 'nude' }], sex: { ...SEX_PRESETS.Cowgirl, camera: 'from below, dynamic angle' } }, ['A', 'B']);
+  const out = planToPrompt(plan, { A: '1girl, red hair', B: '1boy, black hair' }, { nsfw: true });
+  assert.match(out.base, /^1girl, 1boy, hetero, sex, penis in vagina, cowgirl position, girl on top, straddling, sweating, excited, from below, dynamic angle/);
+});
+
+test('explicit pictures in an intimate moment: the planner is pushed to draw it, with a fallback if it plays safe; missing ages are named', async () => {
+  const looks = { 'Mindy Knowles': '1girl, blonde hair, pink hoodie', 'Theo Park': '1boy, black hair' };
+  const cast = [{ name: 'Mindy Knowles', imagePrompt: looks['Mindy Knowles'] }, { name: 'Theo Park', imagePrompt: looks['Theo Park'] }];
+  globalThis.planJson = { moment: 'x', people: [{ name: 'Mindy Knowles', dress: 'dressed' }, { name: 'Theo Park', dress: 'dressed' }] }; // a "safe" plan
+  calls = [];
+  const j = await (await image(req('/api/image', 'good', { action: 'build', kind: 'scene', character: { name: 'Janice' }, nsfw: true, spicy: true, intimate: true, stage: 'heated',
+    ages: { 'Mindy Knowles': 21, 'Theo Park': 24 }, protagonist: 'Janice', cast, text: 'They fall into bed together.' }))).json();
+  assert.match(j.prompt, /^nsfw, 1girl, 1boy, hetero, sex/);
+  assert.ok(j.characters.every((c) => /completely nude/.test(c.caption) && !/hoodie/.test(c.caption)), JSON.stringify(j.characters));
+  const planCall = calls.filter((c) => c.url.includes('chat')).map((c) => JSON.parse(c.opts.body).messages.map((m) => m.content).join('\n')).find((m) => /storyboard/.test(m));
+  assert.match(planCall, /do not tone them down/); assert.match(planCall, /draw it explicitly/);
+  const r = await (await image(req('/api/image', 'good', { action: 'render', kind: 'scene', character: { name: 'Janice' }, nsfw: true, spicy: true, intimate: true, stage: 'heated',
+    ages: { 'Mindy Knowles': 21 }, protagonist: 'Janice', cast }))).json();
+  globalThis.planJson = null;
+  assert.deepEqual(r.notAdult, ['Theo Park']); assert.equal(r.nsfw, false);
 });

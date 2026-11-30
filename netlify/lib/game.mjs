@@ -64,9 +64,9 @@ export function outcomeFor(d20, total, dc) {
 }
 
 // Resolve a roll the narrator asked for.
-export function resolveRoll({ request = {}, traits = [], rng = d }) {
+export function resolveRoll({ request = {}, traits = [], rng = d, luck = 0 }) {
   const trait = findTrait(traits, request.trait);
-  const modifier = trait ? modifierFor(trait.value) : 0;
+  const modifier = (trait ? modifierFor(trait.value) : 0) + (Number(luck) || 0); // a lucky charm adds to the roll
   const difficulty = DCS[request.difficulty] ? request.difficulty : 'normal';
   const dc = DCS[difficulty] + rng(4) - 2;
   const d20 = rng(20);
@@ -76,8 +76,49 @@ export function resolveRoll({ request = {}, traits = [], rng = d }) {
     outcome: outcomeFor(d20, total, dc),
     trait: trait?.name ?? null,
     reason: String(request.reason || '').slice(0, 200),
+    ...(luck ? { luck: Number(luck) } : {}),
     ts: Date.now(),
   };
+}
+
+// ---------- small bonuses & easter eggs ----------
+// Now and then the story hands out a little something. Returns { label, detail, reward } or null.
+export const BONUS_CHANCE = 5;
+export function bonusEvent({ traits = [], cast = [] } = {}, rng = d) {
+  const here = cast.filter((c) => c?.present && c.name);
+  const opts = [
+    [3, () => ({ label: '🍀 A lucky charm', detail: 'The protagonist comes across a small lucky charm that fits this world (a coin, a ribbon, a pressed flower, a token) — describe it briefly and let it feel a little magical.', reward: { luck: 2 } })],
+    [3, () => ({ label: '🎁 A small find', detail: 'The protagonist finds something small but delightful that fits the scene — a forgotten note, a useful trinket, a clue, a keepsake. Make it a pleasant surprise that could matter later.', reward: {} })],
+    [2, () => { const t = traits[rng(Math.max(1, traits.length)) - 1]; return t ? { label: `✨ ${t.name} +1`, detail: `A small moment lets the protagonist's ${t.name} shine — show it briefly and naturally.`, reward: { trait: t.name } } : null; }],
+    [2, () => { const c = here[rng(Math.max(1, here.length)) - 1]; return c ? { label: `💌 ${String(c.name).split(/\s+/)[0]} warms to you`, detail: `${c.name} does or says something unexpectedly kind toward the protagonist — a small gesture that shows they care a little more than before.`, reward: { npc: c.name } } : null; }],
+    [1, () => ({ label: '🌟 Perfect timing', detail: 'Something works out with uncanny, delightful timing for the protagonist — a tiny bit of good fortune, nothing that solves the main problem.', reward: {} })],
+  ];
+  const total = opts.reduce((t, [w]) => t + w, 0);
+  let r = rng(total);
+  for (const [w, f] of opts) { r -= w; if (r <= 0) return f() || opts[1][1](); }
+  return null;
+}
+
+// Hidden phrases and special days. Returns { label, detail } or null.
+export function easterEgg(input = '', date = new Date(), rng = d) {
+  const t = String(input).toLowerCase();
+  const eggs = [
+    [/\bxyzzy\b/, '🪄 xyzzy', 'The protagonist said the ancient word "xyzzy". Something strange and harmless happens — they blink and find themselves somewhere slightly different, or an echo answers "nothing happens… for now". Keep it brief and playful, then go back to the story.'],
+    [/\bplugh\b/, '🪄 plugh', 'The protagonist said "plugh". A hollow voice somewhere says something cryptic and old-fashioned. Brief, playful, then back to the story.'],
+    [/\broll for initiative\b/, '🎲 Roll for initiative!', 'The protagonist announced "roll for initiative" — everyone present freezes for a heartbeat, as if the world itself is checking the dice. A wink, then carry on.'],
+    [/\b(?:pet|stroke|scratch) the (?:cat|dog)\b/, '🐾 A friendly animal', 'A friendly animal appears (or was already nearby) and happily accepts the attention. Small, warm moment.'],
+    [/\b(?:meaning of life|answer to everything)\b/, '🔢 42', 'Someone answers, completely deadpan, with the number forty-two. Then the story moves on.'],
+    [/\b(?:i |you )?(?:dance|break into a dance|do a little dance)\b/, '💃 Dance break', 'The protagonist dances. It is surprisingly good — or charmingly bad. Anyone present reacts in character.'],
+    [/\bmake a wish\b|\bi wish\b/, '🌠 A wish', 'The protagonist makes a wish. Something tiny about it comes true in a way that is sweet, funny or a little ironic — never anything that breaks the story.'],
+  ];
+  for (const [re, label, detail] of eggs) if (re.test(t)) return { label, detail };
+  const m = date.getMonth() + 1, day = date.getDate(), h = date.getHours();
+  const special = m === 10 && day === 31 ? ['🎃 Halloween', 'It is Halloween in the real world: add one subtle, spooky touch to the scene — a flicker, a shadow, a chill.']
+    : m === 12 && (day === 24 || day === 25) ? ['❄️ A festive touch', 'It is the holidays in the real world: add one small festive touch — snowflakes, a warm light, a little gift.']
+    : m === 2 && day === 14 ? ['🌹 Valentine’s', 'It is Valentine’s Day in the real world: add one small romantic touch — a flower, a lingering look, a sweet word.']
+    : m === 4 && day === 1 ? ['🤡 April Fools', 'It is April Fools’ Day: add one harmless, funny little prank or mix-up to the scene.']
+    : h === 3 ? ['🌙 The witching hour', 'It is 3 a.m. for the player: add one quiet, eerie touch — a sound, a too-still moment.'] : null;
+  return special && rng(100) <= 25 ? { label: special[0], detail: special[1] } : null;
 }
 
 export const maybeEvent = (rng = d) =>
@@ -225,6 +266,7 @@ export function momentInstruction(m = {}, lore = []) {
 export const MOMENT_ROLL = {
   'critical success': 'The dice: critical success — it lands perfectly. The partner is overwhelmed in the best way and something unforgettable happens between you.',
   success: 'The dice: success — it works. The partner responds eagerly and the moment deepens.',
+  'partial success': 'The dice: partial success — it half works: the partner likes it but wants it a little differently, or it comes with a small hesitation or a teasing condition.',
   failure: 'The dice: failure — it doesn\'t land the way the protagonist hoped: awkward timing, a nervous laugh, or the partner gently redirects or slows things down. Keep it warm and human; it is not the end of the moment.',
   'critical failure': 'The dice: critical failure — a funny or flustering mishap (a bump, a slip, an interruption, a word that comes out wrong). They laugh it off or it changes the mood — the partner decides.',
 };

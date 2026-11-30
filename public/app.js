@@ -911,7 +911,7 @@ const liveScene = (raw) => { const m = String(raw || '').match(/\[\[\s*SCENE\s*:
 function liveHead() {
   const t = liveScene(S.live?.raw);
   return [t ? sceneBreak(t) : null,S.live?.roll ? h('div', { class: `roll ${outcomeClass(S.live.roll.outcome)}`, id: 'liveroll' }, '🎲 Rolling…') : null,
-    S.live?.event ? h('div', { class: 'event' }, `⚡ ${S.live.event}`) : null].filter(Boolean);
+    S.live?.event ? h('div', { class: `event${/^\p{Extended_Pictographic}/u.test(S.live.event) ? ' bonus' : ''}` }, evLabel(S.live.event)) : null].filter(Boolean);
 }
 
 function editorFor(m) {
@@ -967,7 +967,7 @@ function drawStory() {
     doc.append(selectable(m, h('div', { class: `seg narrator${m.meta?.dream ? ' dream' : ''}` },
       m.meta?.roll ? h('div', { class: `roll ${outcomeClass(m.meta.roll.outcome)}` }, rollLine(m.meta.roll),
         m.meta.roll.reason ? h('div', { class: 'muted small' }, m.meta.roll.reason) : null) : null,
-      m.meta?.event ? h('div', { class: 'event' }, `⚡ ${m.meta.event}`) : null,
+      m.meta?.event ? h('div', { class: `event${/^\p{Extended_Pictographic}/u.test(m.meta.event) ? ' bonus' : ''}` }, evLabel(m.meta.event)) : null,
       ...pics.map((p) => h('figure', { class: `artwrap${spice().art && !(S.revealed || new Set()).has(p.id) ? ' veiled' : ''}`,
         onclick: (ev) => { if (!ev.currentTarget.classList.contains('veiled')) return; ev.stopPropagation(); (S.revealed ||= new Set()).add(p.id); ev.currentTarget.classList.remove('veiled'); } },
         h('img', { class: 'art', src: p.url, alt: m.meta?.selfies?.[p.id] ? `Selfie from ${m.meta.selfies[p.id]}` : 'Scene illustration',
@@ -1132,7 +1132,8 @@ function composerBox() {
       ...(spicy() && !S.moment ? [['slow', '🐢 Slow down'], ['linger', '🕯 Linger'], ['skip', '⏩ Skip ahead'], ['fade', '🌑 Fade out']] : [])
         .map(([k, l]) => h('button', { class: 'chip pick', disabled: !S.messages.length, onclick: () => runTurn('continue', { pace: k }) }, l)),
       spicy() && !S.moment && presentAdults().length ? h('button', { class: 'chip pick', onclick: () => startMoment(presentAdults().map((l) => l.name), 'building', true) }, '🔥 In the moment') : null,
-      h('button', { class: 'chip pick', onclick: () => { S.sheet = { type: 'dream' }; draw(); } }, '💭 Dream')),
+      h('button', { class: 'chip pick', onclick: () => { S.sheet = { type: 'dream' }; draw(); } }, '💭 Dream'),
+      hasCharm() ? h('span', { class: 'chip charm', title: 'Lucky charm: +2 on your next roll' }, '🍀 +2') : null),
     h('textarea', { id: 'action', rows: S.inputMode === 'story' ? 4 : 2, value: draft, placeholder,
       oninput: (e) => { S.draft = e.target.value; },
       onfocus: () => setReading(false),
@@ -1290,7 +1291,7 @@ async function runTurn(mode, opts = {}) {
           ...(S.char ? { spice: { heat: spice().heat } } : {}),
           ...(spicy() ? { initiativeChance: spice().initiative, initiative: npcs().filter((l) => isAdult(l) && sparkOf(l) >= 7)
             .map((l) => ({ name: l.name, present: !!l.present, age: Number(l.age) })) } : {}),
-          ...(opts.pace ? { pace: opts.pace } : {}), length: settings.passageLength, ...(opts.resume ? { resume: String(opts.resume).slice(-1500) } : {}), ...(mode === 'dream' ? { dreamOf: opts.dreamOf || '' } : {}),
+          ...(opts.pace ? { pace: opts.pace } : {}), length: settings.passageLength, ...(hasCharm() && (mode === 'act' || mode === 'roll') ? { luck: true } : {}), ...(opts.resume ? { resume: String(opts.resume).slice(-1500) } : {}), ...(mode === 'dream' ? { dreamOf: opts.dreamOf || '' } : {}),
           ...(S.moment && spicy() && mode !== 'dream' ? { moment: { with: S.moment.with, focus: S.moment.focus, mood: S.moment.mood, thoughts: !!S.moment.thoughts,
             stage: S.moment.stage, dice: S.moment.dice !== false, surprise: S.moment.surprise ?? 25,
             ...(opts.step ? { step: opts.step } : {}), ...(opts.into ? { into: opts.into } : {}) } } : {}),
@@ -1325,8 +1326,15 @@ async function runTurn(mode, opts = {}) {
         }
       }
     } catch (e) {
-      if (e?.name !== 'AbortError' && !S.abort.signal.aborted) throw e;
-      cancelled = true;
+      if (e?.name !== 'AbortError' && !S.abort.signal.aborted) {
+        // the connection dropped (e.g. the server's time limit) — keep what was written instead of failing
+        if (!liveText(S.live.raw).trim()) throw e;
+      } else cancelled = true;
+    }
+    if (!cancelled && !done && liveText(S.live.raw).trim()) {
+      // cut off mid-passage: keep it up to the last full sentence, then carry on from there
+      const kept = trimSentence(liveText(S.live.raw).trim());
+      if (kept) done = { narrative: kept, rollRequest: null, traitChanges: {}, npcChanges: {}, cut: kept.split(/\s+/).length < 120, cast: { entered: [], left: [], fresh: [] } };
     }
 
     if (cancelled) {
@@ -1376,6 +1384,7 @@ async function runTurn(mode, opts = {}) {
     const added = await applyCast(done.cast);
     if (added.length) await fillAges().catch(() => {});
     if (mode !== 'dream') momentFromTurn(done);
+    rewardsFrom(start, done);
     for (const [n, outfit] of Object.entries(done.outfits || {})) { // the narrator changed someone's clothes
       if (n.toLowerCase() === S.char.name.toLowerCase() || /^(you|yourself|the protagonist)$/i.test(n)) { setYouOutfit(outfit); continue; }
       const e = S.lore.find((l) => l.kind === 'character' && l.name.toLowerCase() === n.toLowerCase());
@@ -1423,7 +1432,7 @@ async function runTurn(mode, opts = {}) {
     draw();
     if ((settings.autoRead || S.moment?.read) && done.narrative && !cancelled && !done.cut) readAloud(done.narrative);
     // ran out of room or time: carry straight on from where it stopped (up to twice)
-    if (done.cut && !cancelled && (opts.resumed || 0) < 2) {
+    if (done.cut && !cancelled && !opts.resumed) {
       S.notice = '✍ Still writing…';
       return runTurn('continue', { resume: done.narrative, resumed: (opts.resumed || 0) + 1, event: null });
     }
@@ -1581,13 +1590,19 @@ const setLook = (v) => { try { v ? localStorage.setItem(lookKey(), v) : localSto
 const UNDRESSED = /\b(nude|naked|undressed|topless|underwear|lingerie|towel|bra and panties|nothing)\b/i;
 const youOutfit = () => { try { return localStorage.getItem(`ff_poutfit_${S.char?.id}`) || ''; } catch { return ''; } };
 const setYouOutfit = (v) => { try { v ? localStorage.setItem(`ff_poutfit_${S.char?.id}`, v) : localStorage.removeItem(`ff_poutfit_${S.char?.id}`); } catch {} };
+// after a picture: if explicit was expected but someone in it has no confirmed adult age, say who
+function explainSfw(j) {
+  if (j?.notAdult?.length) S.notice = `🔞 Kept non-explicit: ${j.notAdult.join(', ')} ${j.notAdult.length === 1 ? 'has' : 'have'} no age of 18+ on their card. Set it in Settings → Romance & heat.`;
+}
 async function imageApi(body) {
   const sp = S.char ? spice() : {};
-  const extra = { nsfw: !!(sp.art && sp.heat === 'explicit' && youAdult()), spicy: !!(S.char && spicy()), protagonist: S.char?.name, ...(youAge() ? { protagonistAge: youAge() } : {}),
+  const extra = { nsfw: !!(sp.art && sp.heat === 'explicit' && youAdult()), spicy: !!(S.char && spicy()), protagonist: S.char?.name,
+    ...(S.moment && spicy() ? { intimate: true, stage: S.moment.stage } : {}), ...(youAge() ? { protagonistAge: youAge() } : {}),
     ages: Object.fromEntries(npcs().filter((l) => l.age != null && l.age !== '').map((l) => [l.name, Number(l.age)])) };
   const res = await fetch('/api/image', { method: 'POST', headers: authHeaders(), body: JSON.stringify({ model: settings.imageModel, ...extra, ...body }) });
   const j = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error((j.error || `Error ${res.status}`) + (j.detail ? ` — ${j.detail}` : ''));
+  if (body.action === 'render') explainSfw(j);
   return j;
 }
 const heroInfo = () => ({ name: S.char.name, genre: S.char.genre, appearance: S.char.appearance, backstory: S.char.backstory, ...(youOutfit() ? { outfit: youOutfit() } : {}) });
@@ -1682,12 +1697,49 @@ async function planIt() {
   if (S.sheet) S.sheet.busy = null; draw();
 }
 
+// 🔞 tags the player can pick (the server only accepts these, and only for adults with explicit pictures on)
+const SEX_TAGS = {"acts":["sex","vaginal","anal","penetration","implied sex","after sex","kissing","french kiss","deep kiss","tongue","groping","breast grab","ass grab","fingering","handjob","fellatio","deepthroat","cunnilingus","paizuri","69","facesitting","tribadism","scissoring","masturbation","mutual masturbation","grinding","licking","nipple licking","neck kiss","hickey","cum","cum in pussy","cum on body","cum on breasts","creampie","orgasm","squirting","ejaculation","penis in vagina","cowgirl sex","missionary sex","doggystyle sex","pronebone sex"],"positions":["missionary","cowgirl position","reverse cowgirl position","doggystyle","sex from behind","prone bone","spooning","standing sex","against wall","suspended congress","lotus position","mating press","girl on top","boy on top","straddling","lying on person","on back","on stomach","all fours","kneeling","legs up","spread legs","leg lock","sitting on lap","bent over","face-to-face","pov","sit astride","upside-down","bend down","lying","wide spread legs","wide spread knees","leg grab"],"details":["sweat","heavy breathing","blush","ahegao","rolling eyes","tongue out","open mouth","moaning","trembling","saliva","saliva trail","motion lines","steam","torn clothes","clothes pull","skirt lift","shirt lift","panties aside","clothed sex","bedroom","on bed","messy sheets","pillow grab","sheet grab","hand on another's hip","holding hands","interlocked fingers","sweating","excited","sexual","heart-shaped pupils","light smile","beautiful body","midriff","bed","pillow","head on pillow","see-through","messy hair","disheveled hair","hyperrealistic lighting"],"camera":["dynamic angle","full body","upper body","cowboy shot","close-up","from above","from below","from side","from behind","pov","dutch angle","extreme light and shadow","game cg"]};
+// one-tap combinations, built from the example prompts in the guides
+const SEX_PRESETS = {"Cowgirl":{"act":"sex, penis in vagina","position":"cowgirl position, girl on top, straddling","details":"sweating, excited"},"Missionary":{"act":"sex, penis in vagina","position":"missionary, on back, spread legs","details":"bed, pillow, head on pillow, sweating"},"From behind":{"act":"sex, penis in vagina","position":"doggystyle, sex from behind, bent over","details":"sweating, heavy breathing"},"Prone bone":{"act":"sex","position":"prone bone, lying, on stomach","details":"bed, head on pillow, sheet grab"},"Spooning":{"act":"sex","position":"spooning, lying","details":"on bed, messy sheets, blush"},"Against the wall":{"act":"sex","position":"standing sex, against wall, leg grab","details":"sweating, open mouth"},"Making out":{"act":"french kiss, groping","position":"face-to-face","details":"blush, heavy breathing, saliva trail"},"Afterglow":{"act":"after sex","position":"lying, on back","details":"on bed, messy sheets, sweat, light smile"}};
+const DRESS = [['dressed', 'Dressed'], ['partly', 'Partly undressed'], ['underwear', 'Underwear'], ['topless', 'Topless'], ['nude', 'Nude'], ['covered', 'Under the covers']];
+const isAdultName = (n) => n === S.char?.name ? youAdult() : isAdult(S.lore.find((l) => l.name === n));
+const explicitPics = () => { const sp = spice(); return !!(sp.art && sp.heat === 'explicit' && youAdult()); };
+// "why is my picture safe-for-work?" — say so, with the switch right there
+function nsfwPicsNote() {
+  if (!S.char || !spicy() || explicitPics()) return null;
+  const sp = spice();
+  return h('div', { class: 'nsfwnote small' },
+    sp.heat !== 'explicit' ? '🔞 Pictures stay non-explicit at this heat level. ' : '🔞 Explicit pictures are off for this story. ',
+    h('button', { class: 'chip pick', onclick: () => { setSpice({ heat: 'explicit', art: true }); S.notice = '🔞 Explicit pictures on (adults only).'; draw(); } },
+      sp.heat !== 'explicit' ? 'Switch to Explicit with 🔞 pictures' : 'Turn on 🔞 pictures'));
+}
+const tagList = (t) => String(t || '').split(',').map((x) => x.trim()).filter(Boolean);
+function toggleSexTag(group, tag) {
+  readPlanForm();
+  const p = S.sheet.plan, sx = p.sex ||= { act: '', position: '', details: '' };
+  const key = SEX_KEY[group];
+  const list = tagList(sx[key]);
+  sx[key] = (list.includes(tag) ? list.filter((x) => x !== tag) : [...list, tag]).join(', ');
+  if (!sx.act && !sx.position && !sx.details && !sx.camera) delete p.sex;
+  draw();
+}
+const SEX_KEY = { acts: 'act', positions: 'position', details: 'details', camera: 'camera' };
+function applyPreset(name) {
+  readPlanForm();
+  const p = S.sheet.plan, pr = SEX_PRESETS[name];
+  p.sex = { act: pr.act, position: pr.position, details: pr.details, ...(p.sex?.camera ? { camera: p.sex.camera } : {}) };
+  for (const x of p.people) if (!x.dress || x.dress === 'dressed') x.dress = name === 'Making out' ? 'partly' : 'nude';
+  draw();
+}
+
 function readPlanForm() {
   const p = S.sheet.plan;
   const g = (id) => document.getElementById(id)?.value ?? '';
   for (const k of ['moment', 'setting', 'camera', 'lighting', 'mood', 'natural']) if (document.getElementById(`sp_${k}`)) p[k] = g(`sp_${k}`);
+  if (document.getElementById('sp_extra')) p.extra = g('sp_extra');
   p.people.forEach((x, i) => {
     x.position = g(`pp_pos_${i}`) || x.position; x.pose = g(`pp_pose_${i}`); x.expression = g(`pp_expr_${i}`);
+    if (document.getElementById(`pp_dress_${i}`)) { x.dress = g(`pp_dress_${i}`) || x.dress; x.clothing = g(`pp_cloth_${i}`); }
     const tag = g(`pp_act_${i}`).trim();
     x.action = tag ? { tag, role: g(`pp_role_${i}`) || 'mutual' } : null;
   });
@@ -1704,10 +1756,12 @@ async function renderShot(variation) {
     const look = heroIn ? await ensureLook() : '';
     const portrait = currentPortrait();
     const useRef = heroIn && names.length === 1 && portrait && settings.useReference;
+    const edited = sh.step === 'prompt' && sh.edited ? sh.edited : null;
     const j = await imageApi({ action: 'render', kind: 'scene', plan, character: heroInfo(), cast: castPayload(names.filter((n) => n !== S.char.name)),
-      looks: heroIn ? { [S.char.name]: look } : {}, reference: useRef ? await referenceFrom(portrait.url) : undefined });
+      looks: heroIn ? { [S.char.name]: look } : {}, reference: useRef ? await referenceFrom(portrait.url) : undefined, ...(edited ? { edited } : {}) });
     const saved = await saveImage('scene', msg?.id, j.image, sh.result?.imageId || sh.replaceId);
-    S.sheet.result = { imageId: saved.id, url: saved.url, who: j.who, model: j.model, prompt: j.prompt };
+    achieve('picture');
+    S.sheet.result = { imageId: saved.id, url: saved.url, who: j.who, model: j.model, prompt: j.prompt, characters: j.characters };
     S.sheet.replaceId = null;
     S.sheet.step = 'result';
     if (j.modelNote) S.notice = j.modelNote;
@@ -1735,11 +1789,22 @@ function shotSheet() {
       ],
       h('button', { class: 'big', disabled: !!sh.busy, onclick: planIt }, 'Plan the shot →'));
   }
+  if (sh.step === 'prompt') {
+    const ed = sh.edited;
+    return sheet('Picture: the exact prompt', busy,
+      h('p', { class: 'muted small' }, 'This is exactly what goes to NovelAI. Edit any tag; tags are separated by commas. People who aren’t confirmed adults are always drawn clothed, whatever is typed.'),
+      h('label', { class: 'muted small' }, 'Scene (base prompt)'), h('textarea', { id: 'ep_base', rows: 6, class: 'mono', value: ed.base }),
+      ...ed.characters.map((c, i) => [h('label', { class: 'muted small' }, `${c.name}${c.name === S.char.name ? ' (you)' : ''}`),
+        h('textarea', { id: `ep_char_${i}`, rows: 3, class: 'mono', value: c.caption })]),
+      h('div', { class: 'row' },
+        h('button', { class: 'ghost', disabled: !!sh.busy, onclick: () => { sh.step = 'plan'; sh.edited = null; draw(); } }, '← The shot'),
+        h('button', { class: 'big grow', disabled: !!sh.busy, onclick: () => { readEdited(); renderShot(false); } }, '🎨 Paint with this prompt')));
+  }
   if (sh.step === 'plan') {
     const p = sh.plan;
     const pos = ['far left', 'left', 'center', 'right', 'far right'];
     const addable = [S.char.name, ...npcs().map((n) => n.name)].filter((n) => !p.people.some((x) => x.name === n));
-    return sheet('Picture: the shot', busy,
+    return sheet('Picture: the shot', busy, nsfwPicsNote(),
       h('label', { class: 'muted small' }, 'Moment'), h('textarea', { id: 'sp_moment', rows: 2, value: p.moment }),
       h('h3', {}, `Who’s in it (${p.people.length})`),
       ...p.people.map((x, i) => h('div', { class: 'personrow' },
@@ -1748,6 +1813,9 @@ function shotSheet() {
           h('button', { class: 'x', 'aria-label': `Remove ${x.name}`, onclick: () => { readPlanForm(); p.people.splice(i, 1); draw(); } }, '×')),
         h('input', { id: `pp_pose_${i}`, value: x.pose || '', placeholder: 'pose (e.g. leaning forward, arms crossed)' }),
         h('input', { id: `pp_expr_${i}`, value: x.expression || '', placeholder: 'expression (e.g. angry, blushing)' }),
+        spicy() && isAdultName(x.name) ? h('div', { class: 'row' },
+          h('select', { id: `pp_dress_${i}`, class: 'kind', title: 'State of dress' }, ...DRESS.map(([v, l]) => h('option', { value: v, selected: (x.dress || 'dressed') === v }, l))),
+          h('input', { id: `pp_cloth_${i}`, class: 'grow', value: x.clothing || '', placeholder: 'what they still wear (e.g. open shirt, stockings)' })) : null,
         h('div', { class: 'row' },
           h('input', { id: `pp_act_${i}`, class: 'grow', value: x.action?.tag || '', placeholder: 'shared action (e.g. hug, holding hands)' }),
           h('select', { id: `pp_role_${i}`, class: 'kind', title: 'Who does the action' },
@@ -1755,6 +1823,16 @@ function shotSheet() {
       addable.length && p.people.length < 4 ? h('select', { class: 'addperson', onchange: (e) => { if (!e.target.value) return; readPlanForm();
         p.people.push({ name: e.target.value, position: 'center', pose: '', expression: '', action: null }); draw(); } },
         h('option', { value: '' }, '+ Add someone'), ...addable.map((n) => h('option', { value: n }, n))) : null,
+      explicitPics() && p.people.length && p.people.every((x) => isAdultName(x.name)) ? h('details', { class: 'shotmore sextags', open: !!p.sex },
+        h('summary', {}, `🔞 Explicit tags${p.sex ? ` · ${[p.sex.act, p.sex.position, p.sex.details, p.sex.camera].filter(Boolean).join(', ')}` : ''}`),
+        h('div', { class: 'muted small' }, 'Quick presets (from the guides) — tap one, then fine-tune below'),
+        h('div', { class: 'chips' }, ...Object.keys(SEX_PRESETS).map((n) => h('button', { class: 'chip pick preset', onclick: () => applyPreset(n) }, n)),
+          p.sex ? h('button', { class: 'chip pick', onclick: () => { readPlanForm(); delete p.sex; draw(); } }, '✕ Clear') : null),
+        ...[['acts', 'What’s happening'], ['positions', 'Position'], ['details', 'Details & expressions'], ['camera', 'Camera']].map(([g, label]) => {
+          const on = tagList(p.sex?.[SEX_KEY[g]]);
+          return [h('div', { class: 'muted small' }, label), h('div', { class: 'chips' }, ...SEX_TAGS[g].map((t) => h('button', { class: `chip pick ${on.includes(t) ? 'on' : ''}`, onclick: () => toggleSexTag(g, t) }, t)))];
+        })) : null,
+      h('label', { class: 'muted small' }, 'Extra tags (added to the prompt)'), h('input', { id: 'sp_extra', value: p.extra || '', placeholder: 'e.g. rain, candlelight, from above, close-up' }),
       h('details', { class: 'shotmore' }, h('summary', {}, 'Scene, camera & lighting'),
         h('label', { class: 'muted small' }, 'Setting'), h('input', { id: 'sp_setting', value: p.setting }),
         h('label', { class: 'muted small' }, 'Camera'), h('input', { id: 'sp_camera', value: p.camera }),
@@ -1763,6 +1841,7 @@ function shotSheet() {
         h('label', { class: 'muted small' }, 'In plain words'), h('textarea', { id: 'sp_natural', rows: 2, value: p.natural })),
       h('div', { class: 'row' },
         h('button', { class: 'ghost', disabled: !!sh.busy, onclick: () => { readPlanForm(); sh.step = 'moment'; draw(); } }, '← Moment'),
+        h('button', { class: 'ghost', disabled: !!sh.busy, onclick: () => buildPrompt() }, '✎ Edit full prompt'),
         h('button', { class: 'big grow', disabled: !!sh.busy, onclick: () => renderShot(false) }, sh.result ? '🎨 Repaint' : '🎨 Paint it')),
       h('p', { class: 'muted small' }, settings.imageModel === 'v5' ? 'Model: V5 (falls back to V4.5 if unavailable)' : 'Model: V4.5'));
   }
@@ -1774,7 +1853,28 @@ function shotSheet() {
       h('button', { class: 'ghost', disabled: !!sh.busy, onclick: () => renderShot(true) }, '↻ Variation'),
       h('button', { class: 'ghost', disabled: !!sh.busy, onclick: () => { sh.step = 'plan'; draw(); } }, '✎ Edit the shot'),
       h('button', { onclick: () => { S.sheet = null; draw(); } }, '✓ Keep')),
-    h('details', { class: 'shotmore' }, h('summary', {}, 'Prompt sent'), h('p', { class: 'muted small mono' }, r.prompt || '')));
+    h('details', { class: 'shotmore' }, h('summary', {}, 'Prompt sent'), h('p', { class: 'muted small mono' }, r.prompt || ''),
+      r.characters?.length ? r.characters.map((c) => h('p', { class: 'muted small mono' }, `${c.name}: ${c.caption}`)) : null,
+      h('button', { class: 'ghost small', disabled: !!sh.busy, onclick: () => { sh.edited = { base: r.prompt || '', characters: (r.characters || []).map((c) => ({ ...c })) }; sh.step = 'prompt'; draw(); } }, '✎ Edit this prompt and repaint')));
+}
+
+// Ask the server to build the prompt from the shot (no painting), so it can be edited by hand.
+async function buildPrompt() {
+  readPlanForm();
+  const sh = S.sheet, plan = sh.plan, names = plan.people.map((p) => p.name), heroIn = names.includes(S.char.name);
+  sheetBusy('Building the prompt…');
+  try {
+    const look = heroIn ? await ensureLook() : '';
+    const j = await imageApi({ action: 'build', kind: 'scene', plan, character: heroInfo(), cast: castPayload(names.filter((n) => n !== S.char.name)), looks: heroIn ? { [S.char.name]: look } : {} });
+    sh.edited = { base: j.prompt || '', characters: j.characters || [] };
+    sh.step = 'prompt';
+  } catch (e) { S.error = e.message; }
+  if (S.sheet) S.sheet.busy = null; draw();
+}
+function readEdited() {
+  const ed = S.sheet.edited; if (!ed) return;
+  ed.base = document.getElementById('ep_base')?.value ?? ed.base;
+  ed.characters.forEach((c, i) => { c.caption = document.getElementById(`ep_char_${i}`)?.value ?? c.caption; });
 }
 
 // ---------- art ----------
@@ -1887,6 +1987,7 @@ async function pictureScene(msg = lastNarrator(), { plan: givenPlan = null, repl
     const j = await imageApi({ action: 'render', kind: 'scene', plan, character: heroInfo(), cast: castPayload(names.filter((n) => n !== S.char.name)),
       looks: heroIn ? { [S.char.name]: look } : {}, reference: useRef ? await referenceFrom(portrait.url) : undefined });
     const saved = await saveImage('scene', msg.id, j.image, replaceId);
+    achieve('picture');
     S.painting = null; S.notice = j.modelNote || null;
     S.lightbox = { url: saved.url, caption: plan.moment || (j.who || []).join(', ') || 'This scene',
       actions: [['↻ Another take', () => pictureScene(msg, { plan, replaceId: saved.id })],
@@ -2630,6 +2731,77 @@ function adultCheck() {
     ...unknown.map((e) => h('div', { class: 'row small' }, h('span', { class: 'grow' }, `⚠ ${e.name} — no age, so not included`), ageBox(e))));
 }
 
+// The last complete sentence of a passage that was cut off.
+function trimSentence(text) {
+  let t = String(text || '').replace(/\[\[[^\]]*$/, '').trimEnd();
+  const m = [...t.matchAll(/[.!?…]["”’)*_]*(?=\s|$)/g)].pop();
+  if (m && m.index + m[0].length > t.length * 0.4) t = t.slice(0, m.index + m[0].length);
+  return t;
+}
+
+// ---------- small bonuses, easter eggs & achievements ----------
+const evLabel = (e) => /^\p{Extended_Pictographic}/u.test(e) ? e : `⚡ ${e}`;
+const charmKey = () => `ff_charm_${S.char?.id}`;
+const hasCharm = () => { try { return localStorage.getItem(charmKey()) === '1'; } catch { return false; } };
+const setCharm = (on) => { try { on ? localStorage.setItem(charmKey(), '1') : localStorage.removeItem(charmKey()); } catch {} };
+const ACHIEVEMENTS = {
+  first: ['📖', 'Once upon a time', 'Played your first passage'], p50: ['📜', 'Storyteller', '50 passages in one story'], p100: ['🏛', 'Chronicler', '100 passages in one story'],
+  p250: ['👑', 'Living legend', '250 passages in one story'], nat20: ['🎯', 'Natural 20', 'Rolled a critical success'], nat1: ['💀', 'Natural 1', 'Rolled a critical failure (and lived)'],
+  charm: ['🍀', 'Lucky', 'Found a lucky charm'], egg: ['🥚', 'Curious mind', 'Found a hidden easter egg'], moment: ['🔥', 'In the moment', 'Shared an intimate moment'],
+  picture: ['🖼', 'Picture perfect', 'Pictured a scene'], dream: ['💭', 'Dreamer', 'Had a dream'], twenty3: ['🎰', 'Hot streak', 'Two critical successes in a row'],
+};
+const earned = () => { try { return JSON.parse(localStorage.getItem('ff_ach') || '{}'); } catch { return {}; } };
+function achieve(id) {
+  const a = ACHIEVEMENTS[id], got = earned();
+  if (!a || got[id]) return;
+  got[id] = Date.now();
+  try { localStorage.setItem('ff_ach', JSON.stringify(got)); } catch {}
+  // one at a time: each waits for the previous one to finish
+  const wait = Math.max(0, achQueueEnd - Date.now());
+  achQueueEnd = Date.now() + wait + 3600;
+  setTimeout(() => {
+    const el = h('div', { class: 'achpop', role: 'status' }, h('span', { class: 'achicon' }, a[0]),
+      h('div', {}, h('div', { class: 'muted small' }, 'Achievement unlocked'), h('strong', {}, a[1]), h('div', { class: 'small' }, a[2])));
+    document.body.append(el);
+    requestAnimationFrame(() => el.classList.add('show'));
+    setTimeout(() => { el.classList.remove('show'); setTimeout(() => el.remove(), 400); }, 3200);
+  }, wait);
+}
+let achQueueEnd = 0;
+function celebrate(kind) { // confetti for a natural 20, a shake for a natural 1
+  const box = document.createElement('div');
+  box.className = kind === 'nat20' ? 'confetti' : 'shake-flash';
+  if (kind === 'nat20') for (let i = 0; i < 36; i++) {
+    const p = document.createElement('i');
+    p.style.left = `${Math.random() * 100}%`; p.style.animationDelay = `${Math.random() * 0.4}s`;
+    p.style.background = ['#ffd166', '#ef476f', '#06d6a0', '#118ab2', '#f78c6b'][i % 5]; p.style.transform = `rotate(${Math.random() * 360}deg)`;
+    box.append(p);
+  }
+  document.body.append(box);
+  if (kind === 'nat1') document.body.classList.add('shake');
+  setTimeout(() => { box.remove(); document.body.classList.remove('shake'); }, 1800);
+}
+let lastCrit = false;
+function rewardsFrom(start, done) {
+  const r = start?.reward || done?.reward || {};
+  if (r.luck) { setCharm(true); achieve('charm'); S.notice = '🍀 Lucky charm: +2 on your next roll.'; }
+  if (done?.usedLuck) { setCharm(false); S.notice = '🍀 Your lucky charm added +2 to that roll.'; }
+  if (start?.event && /^\p{Extended_Pictographic}/u.test(start.event) && !r.luck && !r.trait && !r.npc && !/^[🍀🎁✨💌🌟]/u.test(start.event)) achieve('egg');
+  const roll = start?.roll;
+  if (roll?.d20 === 20) { celebrate('nat20'); achieve('nat20'); if (lastCrit) achieve('twenty3'); lastCrit = true; }
+  else if (roll) { lastCrit = false; if (roll.d20 === 1) { celebrate('nat1'); achieve('nat1'); } }
+  if (S.moment) achieve('moment');
+  if (done?.dream) achieve('dream');
+  const n = S.messages.filter((m) => m.role === 'narrator').length;
+  achieve('first');
+  if (n >= 50) achieve('p50'); if (n >= 100) achieve('p100'); if (n >= 250) achieve('p250');
+}
+function achievementsList() {
+  const got = earned();
+  return h('div', { class: 'achlist' }, ...Object.entries(ACHIEVEMENTS).map(([id, [icon, title, text]]) =>
+    h('div', { class: `ach ${got[id] ? 'got' : ''}` }, h('span', { class: 'achicon' }, got[id] ? icon : '🔒'), h('div', {}, h('strong', {}, got[id] ? title : '???'), h('div', { class: 'muted small' }, got[id] ? text : 'Keep playing…')))));
+}
+
 // ---------- "In the moment": opens by itself when an intimate scene is under way (adults only) ----------
 const presentAdults = () => npcs().filter((l) => l.present && isAdult(l));
 const MOMENT_STAGES = [['building', 'Building'], ['heated', 'Heated'], ['peak', 'Peak'], ['afterglow', 'Afterglow']];
@@ -2718,6 +2890,7 @@ function momentPanel() {
       h('strong', { class: 'grow' }, `🔥 In the moment with ${names}`),
       h('button', { class: 'ghost small', title: 'Make small', onclick: () => set({ min: true }) }, '–'),
       h('button', { class: 'ghost small', title: 'Close this panel', onclick: () => { set({ min: true, dismissed: true }); } }, '✕')),
+    nsfwPicsNote(),
     h('div', { class: 'stages' }, ...MOMENT_STAGES.map(([k, l], i) => {
       const at = MOMENT_STAGES.findIndex(([x]) => x === M.stage);
       return h('span', { class: `stage ${i < at ? 'past' : i === at ? 'now' : ''}` }, l);
@@ -2731,7 +2904,8 @@ function momentPanel() {
         setTimeout(() => document.getElementById('action')?.focus(), 50); } }, `💬 Say to ${first(n)}`)),
       h('button', { class: 'chip pick', disabled: busy, onclick: () => { S.inputMode = 'do'; S.draft = ''; expandComposer(); draw(); setTimeout(() => document.getElementById('action')?.focus(), 50); } }, '✋ Do something else')),
     h('div', { class: 'chips' }, step('build', '🐢 Build slowly'), step('next', '➜ Go further'), step('peak', '🔥 To the peak'), step('checkin', '💬 Check in'),
-      step('afterglow', '🌙 Afterglow'), step('fade', '🌑 Fade out'), step('end', '⏹ End it')),
+      step('afterglow', '🌙 Afterglow'), step('fade', '🌑 Fade out'), step('end', '⏹ End it'),
+      h('button', { class: 'chip pick', disabled: busy || !!S.painting, onclick: () => pictureScene() }, S.painting === 'scene' ? '📸 Picturing…' : '📸 Picture this')),
     h('button', { class: 'ghost small steer', onclick: () => set({ more: !M.more }) },
       M.more ? 'Hide ▴' : `🎚 Steer it${[M.focus, M.mood, M.thoughts && 'thoughts', M.ambient && 'ambience'].filter(Boolean).length ? ` · ${[M.focus, M.mood, M.thoughts && 'thoughts', M.ambient && 'ambience'].filter(Boolean).join(', ')}` : ''} ▾`),
     !M.more ? null : [...partners.map((e) => {
@@ -3324,6 +3498,8 @@ function settingsSheet() {
     h('label', { class: 'muted small block' }, h('input', { type: 'checkbox', checked: settings.paintNew, onchange: (e) => { settings.paintNew = e.target.checked; } }),
       'Paint a portrait for each new character automatically (free on Opus; otherwise uses Anlas)'),
     S.char ? [
+      h('h3', {}, `Achievements (${Object.keys(earned()).length}/${Object.keys(ACHIEVEMENTS).length})`),
+      h('details', {}, h('summary', { class: 'muted small' }, 'Show'), achievementsList()),
       h('h3', {}, 'Passage length'),
       segmented(settings.passageLength, [['short', 'Short'], ['medium', 'Medium'], ['long', 'Long']], (v) => { settings.passageLength = v; draw(); }),
       h('p', { class: 'muted small' }, 'Short ≈ 1–2 paragraphs, Medium ≈ 3–4, Long ≈ 5–7. If a passage runs out of room it carries on by itself, ending on a full sentence.'),
@@ -3760,7 +3936,7 @@ function drawJournal() {
         h('div', {}, d.d20 != null ? `🎲 ${d.summary}` : d.summary),
         d.d20 != null ? h('div', { class: `roll ${outcomeClass(d.outcome)}` },
           `${d.trait_used || 'Unskilled'}: ${d.d20} ${d.modifier >= 0 ? '+' : '−'} ${Math.abs(d.modifier)} = ${d.total} vs ${d.dc} — ${d.outcome}`) : null,
-        d.random_event ? h('div', { class: 'event' }, `⚡ ${d.random_event}`) : null,
+        d.random_event ? h('div', { class: 'event' }, evLabel(d.random_event)) : null,
         changeChips(d.trait_changes)))));
 }
 

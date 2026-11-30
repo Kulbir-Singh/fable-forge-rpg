@@ -42,6 +42,46 @@ export function placePeople(people) {
   });
 }
 
+// ---- explicit scenes (adults only, explicit pictures on): danbooru tags NovelAI knows ----
+export const SEX_TAGS = {
+  acts: ['sex', 'vaginal', 'anal', 'penetration', 'implied sex', 'after sex', 'kissing', 'french kiss', 'deep kiss', 'tongue', 'groping', 'breast grab', 'ass grab',
+    'fingering', 'handjob', 'fellatio', 'deepthroat', 'cunnilingus', 'paizuri', '69', 'facesitting', 'tribadism', 'scissoring', 'masturbation', 'mutual masturbation',
+    'grinding', 'licking', 'nipple licking', 'neck kiss', 'hickey', 'cum', 'cum in pussy', 'cum on body', 'cum on breasts', 'creampie', 'orgasm', 'squirting', 'ejaculation',
+    'penis in vagina', 'cowgirl sex', 'missionary sex', 'doggystyle sex', 'pronebone sex'],
+  positions: ['missionary', 'cowgirl position', 'reverse cowgirl position', 'doggystyle', 'sex from behind', 'prone bone', 'spooning', 'standing sex', 'against wall',
+    'suspended congress', 'lotus position', 'mating press', 'girl on top', 'boy on top', 'straddling', 'lying on person', 'on back', 'on stomach', 'all fours', 'kneeling',
+    'legs up', 'spread legs', 'leg lock', 'sitting on lap', 'bent over', 'face-to-face', 'pov',
+    'sit astride', 'upside-down', 'bend down', 'lying', 'wide spread legs', 'wide spread knees', 'leg grab'],
+  details: ['sweat', 'heavy breathing', 'blush', 'ahegao', 'rolling eyes', 'tongue out', 'open mouth', 'moaning', 'trembling', 'saliva', 'saliva trail', 'motion lines',
+    'steam', 'torn clothes', 'clothes pull', 'skirt lift', 'shirt lift', 'panties aside', 'clothed sex', 'bedroom', 'on bed', 'messy sheets', 'pillow grab', 'sheet grab', 'hand on another\'s hip', 'holding hands', 'interlocked fingers',
+    'sweating', 'excited', 'sexual', 'heart-shaped pupils', 'light smile', 'beautiful body', 'midriff', 'bed', 'pillow', 'head on pillow', 'see-through', 'messy hair', 'disheveled hair', 'hyperrealistic lighting'],
+  camera: ['dynamic angle', 'full body', 'upper body', 'cowboy shot', 'close-up', 'from above', 'from below', 'from side', 'from behind', 'pov', 'dutch angle', 'extreme light and shadow', 'game cg'],
+};
+// one-tap combinations, built from the example prompts in the guides
+export const SEX_PRESETS = {
+  Cowgirl: { act: 'sex, penis in vagina', position: 'cowgirl position, girl on top, straddling', details: 'sweating, excited' },
+  Missionary: { act: 'sex, penis in vagina', position: 'missionary, on back, spread legs', details: 'bed, pillow, head on pillow, sweating' },
+  'From behind': { act: 'sex, penis in vagina', position: 'doggystyle, sex from behind, bent over', details: 'sweating, heavy breathing' },
+  'Prone bone': { act: 'sex', position: 'prone bone, lying, on stomach', details: 'bed, head on pillow, sheet grab' },
+  Spooning: { act: 'sex', position: 'spooning, lying', details: 'on bed, messy sheets, blush' },
+  'Against the wall': { act: 'sex', position: 'standing sex, against wall, leg grab', details: 'sweating, open mouth' },
+  'Making out': { act: 'french kiss, groping', position: 'face-to-face', details: 'blush, heavy breathing, saliva trail' },
+  Afterglow: { act: 'after sex', position: 'lying, on back', details: 'on bed, messy sheets, sweat, light smile' },
+};
+const SEX_VOCAB = new Set([...SEX_TAGS.acts, ...SEX_TAGS.positions, ...SEX_TAGS.details, ...SEX_TAGS.camera].map((x) => x.toLowerCase()));
+// pairing tag from who is in it
+export function pairingTag(sexes = []) {
+  const g = sexes.filter((x) => x === 'girl').length, b = sexes.filter((x) => x === 'boy').length;
+  return g && b ? 'hetero' : g >= 2 ? 'yuri' : b >= 2 ? 'yaoi' : '';
+}
+// keep the planner's sex tags to the known vocabulary (plus nothing on the banned list)
+export function cleanSex(x) {
+  if (!x || typeof x !== 'object') return null;
+  const pick = (t) => String(t || '').split(',').map((y) => y.trim().toLowerCase()).filter((y) => y && SEX_VOCAB.has(y) && !BANNED.test(y));
+  const act = pick(x.act), position = pick(x.position), details = pick(x.details), camera = pick(x.camera);
+  return act.length || position.length ? { act: act.slice(0, 6).join(', '), position: position.slice(0, 4).join(', '), details: details.slice(0, 8).join(', '), ...(camera.length ? { camera: camera.slice(0, 3).join(', ') } : {}) } : null;
+}
+
 // ---- state of dress: what someone is (not) wearing in THIS moment ----
 export const DRESS = ['dressed', 'partly', 'underwear', 'topless', 'nude', 'covered'];
 const UPPER = 'shirt|t-shirt|tee|blouse|top|crop top|tank top|camisole|sweater|jumper|hoodie|cardigan|jacket|coat|blazer|vest|waistcoat|tunic|bodice|corset|robe|cloak|cape|kimono|uniform|serafuku|sailor collar|necktie|tie|bow tie|collared shirt|dress shirt|turtleneck|sweatshirt|armor|armour|breastplate|bra|sports bra|bikini top|dress|gown|sundress|jumpsuit|overalls|leotard|bodysuit|apron|scarf|shawl|sleeves|collar|neckline';
@@ -81,8 +121,11 @@ export function planToPrompt(plan, looks = {}, { nsfw = false } = {}) {
     return { name: p.name, sex: look.sex, caption, x: p.x, y: 0.5 };
   });
   const actionTags = [...new Set(people.map((p) => p.action?.tag && clip(p.action.tag, 40).trim()).filter(Boolean))];
+  const sexTags = nsfw && plan.sex ? [...new Set([pairingTag(chars.map((c) => c.sex)), ...tags(plan.sex.act), ...tags(plan.sex.position), ...tags(plan.sex.details), ...tags(plan.sex.camera)].filter(Boolean))] : [];
+  const extraTags = tags(plan.extra); // tags the player added themselves
   const base = [
     chars.length ? countTags(chars.map((c) => c.sex)) : 'no humans',
+    ...sexTags, ...extraTags,
     ...tags(plan.setting), ...tags(plan.camera), ...tags(plan.lighting), ...tags(plan.mood), ...actionTags,
   ].filter(Boolean).join(', ');
   const natural = clip(plan.natural || plan.moment || '', 300).replace(/\s+/g, ' ').trim();
@@ -91,10 +134,17 @@ export function planToPrompt(plan, looks = {}, { nsfw = false } = {}) {
 
 // Never in any picture: anything child-like or non-consensual (stripped from every plan, whatever the planner wrote).
 const BANNED = /\b(?:loli\w*|shota\w*|child\w*|kids?|toddler|infant|underage|minors?|preteen|teen\w*|young (?:girl|boy)|little (?:girl|boy)|schoolgirl|school uniform|elementary|aged down|petite child|rape\w*|non-?con\w*|forced|unwilling|unconscious|asleep sex|sleep sex|drugged|crying|tears|struggling|restrained against will)\b/i;
-const cleanTags = (t, n) => String(t ?? '').split(',').map((x) => x.trim()).filter((x) => x && !BANNED.test(x)).join(', ').slice(0, n);
+export const cleanTags = (t, n) => String(t ?? '').split(',').map((x) => x.trim()).filter((x) => x && !BANNED.test(x)).join(', ').slice(0, n);
+
+// A prompt the player typed: drop banned tags always; drop sexual/undressing tags too unless explicit is allowed.
+const NSFW_WORDS = /\b(?:nsfw|nude|naked|topless|bottomless|lingerie|underwear|panties|bra|nipples?|areolae|breasts? (?:out|grab)|sex|vaginal|anal|penis|pussy|vagina|cum\w*|creampie|fellatio|cunnilingus|paizuri|handjob|fingering|masturbat\w*|orgasm|ahegao|straddl\w*|spread legs|undress\w*|missionary|doggystyle|cowgirl position|hetero|yuri|yaoi|penetration|erection|testicles|ejaculation|squirting)\b/i;
+export function cleanPromptText(text, { explicit = false, max = 1600 } = {}) {
+  return String(text || '').split(',').map((x) => x.trim()).filter((x) => x && !BANNED.test(x) && (explicit || !NSFW_WORDS.test(x))).join(', ').slice(0, max);
+}
 
 export function cleanPlan(raw, allowed = []) {
   const p = raw && typeof raw === 'object' ? raw : {};
+  const sex = cleanSex(p.sex);
   const names = new Map(allowed.map((n) => [String(n).toLowerCase(), n]));
   const firstNames = new Map(allowed.map((n) => [String(n).split(/\s+/)[0].toLowerCase(), n]));
   const people = [];
@@ -114,5 +164,7 @@ export function cleanPlan(raw, allowed = []) {
   return {
     moment: clip(p.moment, 300), setting: cleanTags(p.setting, 300), camera: cleanTags(p.camera, 120), lighting: cleanTags(p.lighting, 120),
     mood: cleanTags(p.mood, 120), natural: BANNED.test(p.natural || '') ? '' : clip(p.natural, 300), people,
+    ...(sex && people.length ? { sex } : {}),
+    ...(p.extra ? { extra: cleanTags(p.extra, 400) } : {}),
   };
 }

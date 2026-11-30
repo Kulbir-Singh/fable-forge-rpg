@@ -476,3 +476,28 @@ body.inmoment::before { content: ''; position: fixed; inset: 0; pointer-events: 
 .momentpill.writing { display: none; }
 body:not(.reading) .moment { display: none; }
 body:not(.reading) .momentpill.writing { display: block; }
+
+/* v33 — bonuses, easter eggs, achievements */
+.event.bonus { background: rgba(255, 209, 102, .14); border-color: rgba(255, 209, 102, .45); }
+.chip.charm { background: rgba(6, 214, 160, .15); border: 1px solid rgba(6, 214, 160, .45); }
+.confetti { position: fixed; inset: 0; pointer-events: none; z-index: 9999; overflow: hidden; }
+.confetti i { position: absolute; top: -12px; width: 8px; height: 14px; border-radius: 2px; animation: confetti-fall 1.6s ease-in forwards; }
+@keyframes confetti-fall { to { top: 105%; transform: rotate(720deg) translateX(40px); opacity: .7; } }
+body.shake { animation: shake .45s ease-in-out; }
+@keyframes shake { 0%,100% { transform: none } 20% { transform: translateX(-6px) } 40% { transform: translateX(6px) } 60% { transform: translateX(-4px) } 80% { transform: translateX(3px) } }
+.shake-flash { position: fixed; inset: 0; pointer-events: none; z-index: 9998; background: radial-gradient(transparent 50%, rgba(160, 20, 20, .35)); animation: flash .9s ease-out forwards; }
+@keyframes flash { to { opacity: 0 } }
+.achpop { position: fixed; left: 50%; top: 14px; transform: translate(-50%, -140%); z-index: 9999; display: flex; gap: 10px; align-items: center;
+  background: #2a2418; border: 1px solid #d4a64a; color: #fff; border-radius: 14px; padding: 10px 14px; box-shadow: 0 8px 24px rgba(0,0,0,.4);
+  transition: transform .35s ease; max-width: 92vw; }
+.achpop.show { transform: translate(-50%, 0); }
+.achpop .achicon, .ach .achicon { font-size: 26px; }
+.achlist { display: grid; gap: 8px; margin: 8px 0; }
+.ach { display: flex; gap: 10px; align-items: center; opacity: .55; }
+.ach.got { opacity: 1; }
+
+/* v34 — prompt editing */
+.sextags .chips { display: flex; flex-wrap: wrap; gap: 5px; margin: 4px 0 8px; }
+textarea.mono { font-family: ui-monospace, Menlo, monospace; font-size: 12px; }
+.sextags .preset { border-color: rgba(255, 110, 140, .5); }
+.nsfwnote { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 6px 8px; margin: 4px 0 8px; border-radius: 10px; background: rgba(255, 110, 140, .10); border: 1px dashed rgba(255, 110, 140, .45); }

@@ -6,14 +6,14 @@
 // actually interact. A precise reference (your portrait) is only used when you're the only person drawn.
 import { env, json, verifyUser, naiHeaders, firstFileFromZip, naiChat, replyText } from '../lib/common.mjs';
 import { stripThink } from '../lib/game.mjs';
-import { characterCaption, countTags, planToPrompt, cleanPlan } from '../lib/art.mjs';
+import { characterCaption, countTags, planToPrompt, cleanPlan, SEX_TAGS, cleanPromptText } from '../lib/art.mjs';
 
 const NEGATIVE = 'lowres, bad anatomy, bad hands, missing fingers, extra digits, text, signature, watermark, username, ' +
-  'error, worst quality, low quality, jpeg artifacts, blurry, merged bodies, extra arms';
+  'error, worst quality, low quality, normal quality, jpeg artifacts, blurry, cropped, poorly drawn face, merged bodies, extra arms';
 const SFW_NEG = 'nsfw, nude, nudity, nipples, explicit, sex, ';
 const ADULT_NEG = 'loli, shota, child, kid, toddler, teenage, young child, petite child body, aged down, school uniform, ';
 const NSFW_NEG = 'mutation, bad hands, extra digit, fewer digits, bad proportions, deformed, disfigured, extra limbs, fused fingers, ';
-const QUALITY = 'masterpiece, best quality, highly detailed, very aesthetic, no text';
+const QUALITY = 'masterpiece, best quality, highly detailed, absurdres, very aesthetic, no text';
 const MODELS = { v45: 'nai-diffusion-4-5-full', v5: 'nai-diffusion-5-full' };
 const clip = (s, n) => String(s ?? '').slice(0, n);
 
@@ -36,14 +36,17 @@ async function appearanceTags(character) {
   return out.replace(/^["'\s]+|["'\s]+$/g, '');
 }
 
-async function planShot({ character, moment, passage, cast, only, adults = null }) {
+async function planShot({ character, moment, passage, cast, only, adults = null, explicit = false }) {
   const outfits = [character.outfit ? `${character.name}: ${clip(character.outfit, 120)}` : '', ...cast.filter((c) => c.outfit).map((c) => `${c.name}: ${clip(c.outfit, 120)}`)].filter(Boolean).join('; ');
   const names = [character.name, ...cast.map((c) => c.name)].filter(Boolean);
   const spicy = Array.isArray(adults) && adults.length;
   const nsfwGuide = spicy ? '\nThis picture may be sensual or explicit. Only these people may be shown undressed or intimate: ' + adults.join(', ') +
     ' (all adults); everyone else stays fully clothed and non-sexual. Only consensual, affectionate or passionate moments. Add to each person "clothing": tags for their state of dress ' +
     '(e.g. fully clothed, lingerie, open shirt, topless, nude, towel). Use pose tags (e.g. lying on bed, on back, straddling, kneeling, sitting on lap, embrace), expression tags ' +
-    '(e.g. blush, seductive smile, parted lips, half-closed eyes, embarrassed) and a camera angle (e.g. from above, from below, from behind, pov, close-up).' : '';
+    '(e.g. blush, seductive smile, parted lips, half-closed eyes, embarrassed) and a camera angle (e.g. from above, from below, from behind, pov, close-up).' +
+    (explicit ? '\nIf in this moment they are having sex or are sexually intimate, add "sex": {"act": "tags", "position": "tags", "details": "tags", "camera": "tags"} describing exactly what the passage shows, ' +
+      'using the closest tags from these lists — act: ' + SEX_TAGS.acts.join(', ') + '; position: ' + SEX_TAGS.positions.join(', ') + '; details: ' + SEX_TAGS.details.join(', ') + '; camera: ' + SEX_TAGS.camera.join(', ') +
+      '. The story is explicit: draw sexual moments as they are, undressed as described, with explicit tags — do not tone them down, cover them up or cut away. Give the two people involved one shared action tag for it (e.g. "sex", "fellatio", "cunnilingus", "kissing") with source/target as fits. Set their "dress" to match (often nude or partly). Leave "sex" out if nothing sexual is happening.' : '') : '';
   const out = await glm(
     'You are a storyboard artist planning ONE illustration of a story moment for NovelAI Diffusion. Reply with JSON only:\n' +
     '{"moment": "one sentence: exactly what is happening", "setting": "tags: place, time of day, weather, key props", "camera": "tags: shot type and angle (e.g. cowboy shot, from side, close-up)", ' +
@@ -121,7 +124,7 @@ export default async (req) => {
     const ages = { ...(b.ages || {}) };
     if (b.protagonist && String(b.protagonist) === character.name) ages[character.name] = Number(b.protagonistAge) || ages[character.name] || 18;
     const adults = b.nsfw ? [character.name, ...cast.map((c) => c.name)].filter((n) => Number(ages[n]) >= 18) : null;
-    if (action === 'plan') return json({ plan: await planShot({ character, moment: b.moment || description, passage: text, cast, only, adults }) });
+    if (action === 'plan') return json({ plan: await planShot({ character, moment: b.moment || description, passage: text, cast, only, adults, explicit: !!b.nsfw }) });
 
     let input, chars = [], plan = null;
     if (kind === 'portrait') {
@@ -131,7 +134,7 @@ export default async (req) => {
       ref = null;
     } else {
       plan = b.plan ? cleanPlan(b.plan, [character.name, ...cast.map((c) => c.name)])
-        : await planShot({ character, moment: b.moment || description, passage: text, cast, only, adults });
+        : await planShot({ character, moment: (b.moment || description) + (b.intimate && b.nsfw ? ' (an intimate, sexual moment is under way — draw it explicitly)' : ''), passage: text, cast, only, adults, explicit: !!b.nsfw });
       const looks = { ...(b.looks || {}) };
       const shown = new Set(plan.people.map((p) => p.name));
       // a character with only a prose description gets it turned into picture tags first (prose makes the model guess)
@@ -144,22 +147,43 @@ export default async (req) => {
       if (plan.people.some((p) => p.name === character.name) && !looks[character.name]) looks[character.name] = await appearanceTags(character);
       // explicit pictures only when asked for AND everyone in them is a confirmed adult
       const explicitOk = !!b.nsfw && plan.people.length > 0 && plan.people.every((p) => Number(ages[p.name]) >= 18);
+      if (!explicitOk) delete plan.sex; // sex tags only when every person shown is a confirmed adult and explicit pictures are on
+      // an intimate moment is under way but the planner played it safe: draw what the stage says
+      if (explicitOk && b.intimate && !b.plan && plan.people.length >= 1) {
+        const st = String(b.stage || 'heated');
+        if (!plan.sex && st !== 'building') plan.sex = st === 'afterglow' ? { act: 'after sex', position: 'lying', details: 'on bed, messy sheets, sweat' }
+          : plan.people.length >= 2 ? { act: 'sex', position: '', details: 'sweat, blush, heavy breathing' + (st === 'peak' ? ', orgasm' : '') } : null;
+        if (!plan.sex) delete plan.sex;
+        if (st !== 'building') for (const p of plan.people) if (!p.dress || p.dress === 'dressed') p.dress = st === 'afterglow' ? 'covered' : 'nude';
+      }
       for (const p of plan.people) if (!(Number(ages[p.name]) >= 18)) p.dress = 'dressed'; // anyone not a confirmed adult is always fully dressed
       if (!explicitOk) for (const p of plan.people) { // keep it safe: no undressing or sexual poses (adults out of their clothes are shown covered)
         const safe = (t) => String(t || '').split(',').map((x) => x.trim()).filter((x) => x && !/\b(?:nude|naked|topless|bottomless|lingerie|underwear|panties|bra|nipples?|sex|straddl\w*|spread legs|undress\w*|towel)\b/i.test(x)).join(', ');
         p.clothing = safe(p.clothing); p.pose = safe(p.pose);
         if (p.dress !== 'dressed' && !(b.spicy && Number(ages[p.name]) >= 18)) p.dress = 'dressed';
       }
+      if (plan.extra) plan.extra = cleanPromptText(plan.extra, { explicit: explicitOk, max: 400 });
       const built = planToPrompt(plan, looks, { nsfw: explicitOk });
       chars = built.chars;
       // rating first, then who/what, then quality (the order NovelAI responds to best)
       input = explicitOk ? `nsfw, ${built.base}, ${QUALITY}` : `${built.base}, very aesthetic, masterpiece, no text`;
       if (!(chars.length === 1 && chars[0].name === character.name)) ref = null; // references blend into everyone
+      // the player edited the full prompt: use their text (still adults-only, still no banned tags)
+      if (b.edited && typeof b.edited === 'object') {
+        const base = cleanPromptText(b.edited.base, { explicit: explicitOk });
+        if (base) input = base;
+        for (const c of chars) {
+          const e = (Array.isArray(b.edited.characters) ? b.edited.characters : []).find((x) => x && x.name === c.name);
+          if (e && typeof e.caption === 'string') c.caption = cleanPromptText(e.caption, { explicit: explicitOk, max: 900 }) || c.caption;
+        }
+      }
+      if (action === 'build') return json({ prompt: input, nsfw: explicitOk, plan, characters: chars.map((c) => ({ name: c.name, caption: c.caption, x: c.x })) });
     }
     const shown = kind === 'portrait' ? [character.name] : chars.map((c) => c.name);
     const nsfw = !!b.nsfw && kind !== 'portrait' && shown.length > 0 && shown.every((n) => Number(ages[n]) >= 18);
     const out = await render({ input, chars, kind, ref, model, positions: true, nsfw });
-    return json({ ...out, nsfw, prompt: input, plan, characters: chars.map((c) => ({ name: c.name, caption: c.caption, x: c.x })),
+    const notAdult = b.nsfw && kind !== 'portrait' ? shown.filter((n) => !(Number(ages[n]) >= 18)) : [];
+    return json({ ...out, nsfw, ...(notAdult.length ? { notAdult } : {}), prompt: input, plan, characters: chars.map((c) => ({ name: c.name, caption: c.caption, x: c.x })),
       who: kind === 'portrait' ? [character.name] : chars.map((c) => c.name),
       referenceNote: out.notes.find((n) => n.startsWith('Reference')) || null, modelNote: out.notes.find((n) => n.startsWith('V5')) || null });
   } catch (e) {

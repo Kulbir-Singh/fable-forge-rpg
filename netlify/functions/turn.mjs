@@ -6,7 +6,7 @@ import { env, json, verifyUser, rollSecret, naiHeaders, naiChat, replyText } fro
 import { readScene } from '../lib/scene.mjs';
 import { resolveRoll, signRoll, verifyRoll, maybeEvent, storyEvent, RANDOM_EVENT_CHANCE, buildSystem, instructionFor, buildMessages,
   parseSegment, keywordChanges, pickTrait, talkDifficulty, d, involvedCharacters, sanitizeJudgement, fallbackChanges,
-  judgeMessages, ledgerMessages, sanitizeLedger, optionsMessages, findTrait, actingCharacters, sceneCast, castMoves, resolveCast, presenceMessages, sanitizePresence, sceneStartCast, HEAT, PACE, momentInstruction, inferAge, momentEvent, intimateDifficulty, isAdult, dreamInstruction, initiativeEvent } from '../lib/game.mjs';
+  judgeMessages, ledgerMessages, sanitizeLedger, optionsMessages, findTrait, actingCharacters, sceneCast, castMoves, resolveCast, presenceMessages, sanitizePresence, sceneStartCast, HEAT, PACE, momentInstruction, inferAge, momentEvent, intimateDifficulty, isAdult, bonusEvent, easterEgg, BONUS_CHANCE, dreamInstruction, initiativeEvent } from '../lib/game.mjs';
 
 // Cut a passage back to its last complete sentence (and drop a half-written [[tag]]).
 export function trimToSentence(text) {
@@ -51,16 +51,18 @@ export default async (req) => {
   if (mode === 'act' && !String(input).trim()) return json({ error: 'Write an action first' }, 400);
 
   const secret = rollSecret();
-  let roll = null, sig = null, event = null, eventDetail = null;
+  let roll = null, sig = null, event = null, eventDetail = null, reward = null;
   if (mode === 'roll') {
     if (fixedRoll && verifyRoll(fixedRoll.roll, fixedRoll.sig, secret)) ({ roll, sig } = fixedRoll); // retry: same dice
-    else { roll = resolveRoll({ request, traits }); sig = signRoll(roll, secret); }
+    else { roll = resolveRoll({ request, traits, luck: b.luck ? 2 : 0 }); sig = signRoll(roll, secret); }
   } else if (mode !== 'begin' && mode !== 'dream') {
-    if ('event' in b) { event = b.event ? String(b.event).slice(0, 200) : null; eventDetail = b.eventDetail ? String(b.eventDetail).slice(0, 600) : null; } // retries keep their event
+    const egg = !('event' in b) && mode === 'act' ? easterEgg(input) : null; // a hidden phrase always wins
+    if (egg) ({ label: event, detail: eventDetail } = egg);
+    else if ('event' in b) { event = b.event ? String(b.event).slice(0, 200) : null; eventDetail = b.eventDetail ? String(b.eventDetail).slice(0, 600) : null; } // retries keep their event
     else if (partners.length && !pace && !['afterglow', 'end', 'fade'].includes(b.moment.step) && d(100) <= Math.max(0, Math.min(60, Number(b.moment.surprise ?? 25)))) {
       const ev = momentEvent({ partners, cast, stage: b.moment.stage }); // something happens in the moment
       if (ev) ({ label: event, detail: eventDetail } = ev);
-    } else if (d(100) <= RANDOM_EVENT_CHANCE) {
+    } else if (d(100) <= Number(env('EVENT_CHANCE', String(RANDOM_EVENT_CHANCE)))) {
       const ev = storyEvent({ cast, lore }); // a surprise that grows out of this story
       if (ev) ({ label: event, detail: eventDetail } = ev);
     }
@@ -70,13 +72,20 @@ export default async (req) => {
         age: lore.find((l) => l.npc === c.name)?.age ?? c.age }));
       event = initiativeEvent(cand);
     }
+    // easter eggs (a hidden phrase, a special day) and, now and then, a small bonus
+    if (!('event' in b) && !event && !b.resume) {
+      if (d(100) <= Number(env('BONUS_CHANCE', String(BONUS_CHANCE)))) {
+        const bonus = bonusEvent({ traits, cast });
+        if (bonus) { ({ label: event, detail: eventDetail } = bonus); reward = bonus.reward; }
+      }
+    }
     if (mode === 'act') {
       if (fixedRoll && verifyRoll(fixedRoll.roll, fixedRoll.sig, secret)) ({ roll, sig } = fixedRoll); // retry keeps its dice
       else if (partners.length && b.moment.dice !== false && !b.noSurprise && d(100) <= Number(env('MOMENT_ROLL_CHANCE', '60'))) {
         // in an intimate moment: the partner's reaction to your move is up to the dice
         const p = partners.find((x) => new RegExp(`\\b${x.npc.split(/\s+/)[0]}\\b`, 'i').test(input)) || partners[0];
         const trait = pickTrait(input, traits, { talk: !!talkTo, intimate: true });
-        roll = resolveRoll({ traits, request: { trait: trait?.name, difficulty: intimateDifficulty(p, input), reason: String(input).replace(/^>\s*/, '').slice(0, 200) } });
+        roll = resolveRoll({ traits, luck: b.luck ? 2 : 0, request: { trait: trait?.name, difficulty: intimateDifficulty(p, input), reason: String(input).replace(/^>\s*/, '').slice(0, 200) } });
         roll.surprise = true; roll.intimate = true;
         sig = signRoll(roll, secret);
       } else if (!b.noSurprise && d(100) <= surpriseChance) {
@@ -84,7 +93,7 @@ export default async (req) => {
         const talk = !!talkTo;
         const trait = pickTrait(input, traits, { talk });
         const npc = talk ? lore.find((l) => l.npc && l.npc.toLowerCase() === String(talkTo).toLowerCase()) : null;
-        roll = resolveRoll({ traits, request: {
+        roll = resolveRoll({ traits, luck: b.luck ? 2 : 0, request: {
           trait: trait?.name, difficulty: talk ? talkDifficulty(npc?.stats) : 'normal',
           reason: String(input).replace(/^>\s*/, '').slice(0, 200) } });
         roll.surprise = true;
@@ -99,7 +108,7 @@ export default async (req) => {
   const involved = mode === 'act' ? involvedCharacters(input, talkTo, lore)
     : mode === 'roll' ? involvedCharacters(`${roll?.reason || ''}`, null, lore) : [];
   // passage length (Settings): words to aim for, and enough room for them plus the end-of-passage tags
-  const LENGTHS = { short: ['1-2 paragraphs (about 150 words)', 800], medium: ['3-4 paragraphs (about 300 words)', 1400], long: ['5-7 paragraphs (about 550 words)', 2200] };
+  const LENGTHS = { short: ['1-2 paragraphs (about 150 words)', 800, 150], medium: ['3-4 paragraphs (about 300 words)', 1400, 300], long: ['5-7 paragraphs (about 550 words)', 2200, 550] };
   const length = LENGTHS[b.length] ? b.length : 'medium';
   const maxTokens = Number(env('NOVELAI_MAX_TOKENS', '0')) || LENGTHS[length][1];
   const resumeOf = b.resume ? String(b.resume).slice(-1500) : '';
@@ -107,7 +116,7 @@ export default async (req) => {
     : instructionFor({ mode, input, roll, event: eventDetail || event, talkTo, introduce, involved }) + (pace ? `\n\n${PACE[pace]}` : '')
       + (momentOn ? `\n\n${momentInstruction({ ...b.moment, roll: roll && (partners.length ? roll.outcome : null) }, lore)}`.trimEnd() : '')
       + (mode === 'dream' ? '' : `\n\nLength: ${LENGTHS[length][0]}.`)
-      + (resumeOf ? `\n\nThe previous passage ran out of room and stopped here: "…${resumeOf.slice(-300)}". Carry on seamlessly from exactly that point — same scene, same moment, no recap and no repeated lines — and finish it properly.` : '');
+      + (resumeOf ? `\n\nThe previous passage ran out of room and stopped here: "…${resumeOf.slice(-300)}". Carry on seamlessly from exactly that point — same scene, same moment, no recap and no repeated lines. Wrap it up in at most 1-2 short paragraphs and stop as soon as it's the protagonist's turn to act. Don't start anything new.` : '');
   const { messages, trimmed } = buildMessages({
     system, history, authorsNote, instruction,
     budget: Number(env('NOVELAI_CONTEXT_TOKENS', '26000')), reserve: maxTokens,
@@ -119,7 +128,7 @@ export default async (req) => {
   // Bookkeeping calls get a deadline so the passage always finishes inside the function's time limit
   // (when one runs out, the rule-based reading of the text still decides who's in the scene).
   const deadline = (ms) => {
-    const left = Math.max(3000, Math.min(ms, T0 + Number(env('TURN_BUDGET_MS', '28000')) - Date.now()));
+    const left = Math.max(400, Math.min(ms, T0 + Number(env('TURN_BUDGET_MS', '25000')) - Date.now()));
     return typeof AbortSignal.any === 'function' ? AbortSignal.any([upstream.signal, AbortSignal.timeout(left)]) : upstream.signal;
   };
   const ai = await naiChat({
@@ -141,13 +150,13 @@ export default async (req) => {
     cancel() { upstream.abort(); },
     async start(controller) {
       const send = (obj) => { try { controller.enqueue(enc.encode(`data: ${JSON.stringify(obj)}\n\n`)); } catch { upstream.abort(); } };
-      send({ type: 'start', roll, sig, event, eventDetail, trimmed });
+      send({ type: 'start', roll, sig, event, eventDetail, trimmed, ...(reward ? { reward } : {}) });
       let full = '', buf = '', finish = null, cutByTime = false;
       const dec = new TextDecoder();
       const reader = ai.body.getReader();
       // Netlify stops a request at ~30 s: stop writing in time to save the passage (the app continues it in a new request)
-      const narrLeft = Number(env('NARRATION_BUDGET_MS', '21000')) - (Date.now() - T0);
-      const timer = setTimeout(() => { cutByTime = true; try { reader.cancel(); } catch {} }, Math.max(8000, narrLeft));
+      const narrLeft = Number(env('NARRATION_BUDGET_MS', '18000')) - (Date.now() - T0);
+      const timer = setTimeout(() => { cutByTime = true; try { reader.cancel(); } catch {} }, Math.max(6000, narrLeft));
       try {
         for (;;) {
           const { value, done } = await reader.read().catch((e) => { if (cutByTime) return { done: true }; throw e; });
@@ -172,8 +181,11 @@ export default async (req) => {
         clearTimeout(timer);
         if (cutByTime) upstream.abort();
         // ran out of room or time mid-way: keep it to the last complete sentence and let the app carry on
-        const cut = cutByTime || finish === 'length';
-        if (cut) full = trimToSentence(full);
+        // only carry on when it stopped clearly short of the length asked for (not when it's long enough already),
+        // and never chain a continuation onto a continuation
+        const words = full.replace(/\[\[[^\]]*\]\]?/g, '').split(/\s+/).filter(Boolean).length;
+        const cut = (cutByTime || finish === 'length') && !resumeOf && words < LENGTHS[length][2] * 0.8;
+        if (cutByTime || finish === 'length') full = trimToSentence(full);
         const seg = parseSegment(full, traits, lore);
         let traitChanges = mode === 'act' ? keywordChanges(input, traits, seg.traitChanges)
           : mode === 'roll' ? seg.traitChanges : {};
@@ -304,7 +316,10 @@ export default async (req) => {
             seg.rollRequest.options = [{ text: seg.rollRequest.reason, trait: seg.rollRequest.trait, difficulty: seg.rollRequest.difficulty }];
           }
         }
-        send({ type: 'done', narrative: seg.narrative, ...(cut ? { cut: true } : {}), rollRequest: seg.rollRequest, traitChanges, npcChanges, involved: affected, source,
+        if (reward?.trait) { const t = findTrait(traits, reward.trait); if (t) traitChanges = { ...traitChanges, [t.name]: Math.max(1, Number(traitChanges[t.name]) || 0) }; }
+        if (reward?.npc) { const st = lore.find((l) => l.npc === reward.npc)?.stats || {}; const k = Object.keys(st).find((x) => /affection|trust|friend/i.test(x)) || 'affection';
+          npcChanges[reward.npc] = { ...(npcChanges[reward.npc] || {}), [k]: Math.max(1, Number(npcChanges[reward.npc]?.[k]) || 0) }; }
+        send({ type: 'done', narrative: seg.narrative, ...(cut ? { cut: true } : {}), ...(reward ? { reward } : {}), ...(roll?.luck ? { usedLuck: true } : {}), rollRequest: seg.rollRequest, traitChanges, npcChanges, involved: affected, source,
           cast: castUpdate, scene, outfits: seg.outfits, ...(spice && spice.heat !== 'fade' && seg.moment ? { moment: seg.moment } : {}), ...(spice && spice.heat !== 'fade' && seg.actions?.length ? { actions: seg.actions } : {}) });
       } catch (e) {
         if (upstream.signal.aborted) return; // player cancelled
