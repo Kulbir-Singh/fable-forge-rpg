@@ -77,6 +77,8 @@ const settings = {
   set trackCast(v) { try { localStorage.setItem('ff_track', v ? '1' : '0'); } catch {} },
   get paintNew() { try { return localStorage.getItem('ff_paintnew') === '1'; } catch { return false; } },
   set paintNew(v) { try { localStorage.setItem('ff_paintnew', v ? '1' : '0'); } catch {} },
+  get wardrobe() { try { return localStorage.getItem('ff_wardrobe') !== 'off'; } catch { return true; } },
+  set wardrobe(v) { try { localStorage.setItem('ff_wardrobe', v ? 'on' : 'off'); } catch {} },
   get autoPicture() { try { return localStorage.getItem('ff_autopic') || 'every'; } catch { return 'every'; } },
   set autoPicture(v) { try { localStorage.setItem('ff_autopic', v); } catch {} },
   get artStyle() { try { return localStorage.getItem('ff_artstyle') || 'anime'; } catch { return 'anime'; } },
@@ -1174,6 +1176,7 @@ function composerBox() {
         .map(([k, l]) => h('button', { class: 'chip pick', disabled: !S.messages.length, onclick: () => runTurn('continue', { pace: k }) }, l)),
       spicy() && !S.moment && presentAdults().length ? h('button', { class: 'chip pick', onclick: () => startMoment(presentAdults().map((l) => l.name), 'building', true) }, '🔥 In the moment') : null,
       h('button', { class: 'chip pick', onclick: () => { S.sheet = { type: 'dream' }; draw(); } }, '💭 Dream'),
+      h('button', { class: 'chip pick', onclick: () => { S.sheet = { type: 'wardrobe' }; draw(); } }, '👗 Wardrobe'),
       hasCharm() ? h('span', { class: 'chip charm', title: 'Lucky charm: +2 on your next roll' }, '🍀 +2') : null),
     h('textarea', { id: 'action', rows: S.inputMode === 'story' ? 4 : 2, value: draft, placeholder,
       oninput: (e) => { S.draft = e.target.value; },
@@ -1429,7 +1432,7 @@ async function runTurn(mode, opts = {}) {
     rewardsFrom(start, done);
     if (mode !== 'dream' && !done.cut) setTimeout(() => maybeChapter().catch(() => {}), 2500);
     if (mode !== 'dream' && !cancelled) autoPicture(narr, done);
-    if (mode !== 'dream') trackUndress(done.narrative, done.outfits || {});
+    if (mode !== 'dream' && settings.wardrobe) { applyWearing(done.cast?.wearing || {}); trackUndress(done.narrative, { ...(done.outfits || {}), ...(done.cast?.wearing || {}) }); }
     for (const [n, outfit] of Object.entries(done.outfits || {})) { // the narrator changed someone's clothes
       if (n.toLowerCase() === S.char.name.toLowerCase() || /^(you|yourself|the protagonist)$/i.test(n)) { setYouOutfit(outfit); continue; }
       const e = S.lore.find((l) => l.kind === 'character' && l.name.toLowerCase() === n.toLowerCase());
@@ -1635,6 +1638,36 @@ async function saveEdit(m) {
 const lookKey = () => `ff_ptags_${S.char?.id}`;
 const savedLook = () => { try { return localStorage.getItem(lookKey()) || ''; } catch { return ''; } };
 const setLook = (v) => { try { v ? localStorage.setItem(lookKey(), v) : localStorage.removeItem(lookKey()); } catch {} };
+// ---------- 👗 Wardrobe: what everyone has on right now (pictures draw exactly this) ----------
+const CLOTH_RE = /\b(shirt|t-shirt|blouse|top|crop top|tank top|camisole|sweater|hoodie|cardigan|jacket|coat|blazer|vest|uniform|serafuku|tie|necktie|dress|gown|sundress|skirt|miniskirt|pants|trousers|jeans|shorts|leggings|tights|pantyhose|stockings|thighhighs|socks|shoes|boots|sneakers|heels|sandals|robe|kimono|apron|armor|armour|cloak|cape|scarf|gloves|hat|cap|bra|panties|underwear|lingerie|bikini|swimsuit|pajamas|nightgown|towel)s?\b/i;
+const usualClothes = (e) => String(e?.imagePrompt || '').split(',').map((x) => x.trim()).filter((x) => CLOTH_RE.test(x)).join(', ');
+function applyWearing(wearing) {
+  for (const [who, tags] of Object.entries(wearing || {})) {
+    if (who === '__you__') { if (!UNDRESSED.test(tags) || youAdult()) setYouOutfit(tags); continue; }
+    const e = S.lore.find((l) => l.name === who);
+    if (!e || (UNDRESSED.test(tags) && !isAdult(e)) || e.outfit === tags) continue;
+    const { id, ...rest } = e; e.outfit = tags;
+    persistLore({ id, ...rest, outfit: tags }).catch(() => {});
+  }
+}
+function wardrobeSheet() {
+  const here = npcs().filter((l) => l.present), others = npcs().filter((l) => !l.present);
+  const row = (name, current, usual, adult, save) => h('div', { class: 'wardrow' },
+    h('div', { class: 'row' }, h('strong', { class: 'grow' }, name), current ? h('span', { class: 'muted small' }, UNDRESSED.test(current) ? '🔥' : '👕') : h('span', { class: 'muted small' }, 'usual')),
+    h('input', { value: current || '', placeholder: usual ? `usual: ${usual}` : 'what they’re wearing (tags, e.g. red sundress, sandals)', onchange: (ev) => save(ev.target.value.trim()) }),
+    h('div', { class: 'chips' },
+      ...(adult ? [['nude', 'Nude'], ['underwear only', 'Underwear'], ['topless', 'Topless'], ['towel', 'Towel']] : []).map(([v, l]) => h('button', { class: `chip pick ${current === v ? 'on' : ''}`, onclick: () => save(v) }, l)),
+      h('button', { class: 'chip pick', onclick: () => save('') }, '↺ Usual clothes')));
+  const saveNpc = (e) => async (v) => { const { id, ...rest } = e; try { await persistLore({ id, ...rest, outfit: v || undefined }); e.outfit = v || undefined; draw(); } catch (err) { fail(err); } };
+  return sheet('👗 Wardrobe',
+    h('p', { class: 'muted small' }, 'What everyone has on right now. It updates from the story as people change, undress or dress again — and pictures draw exactly this, instead of their usual clothes. Edit anything.'),
+    h('label', { class: 'muted small block' }, h('input', { type: 'checkbox', checked: settings.wardrobe, onchange: (ev) => { settings.wardrobe = ev.target.checked; draw(); } }), ' Keep track of clothing and use it in pictures'),
+    row(`You (${S.char.name})`, youOutfit(), '', youAdult(), (v) => { setYouOutfit(v); draw(); }),
+    ...here.map((e) => row(e.name, e.outfit, usualClothes(e), isAdult(e), saveNpc(e))),
+    others.length ? h('details', {}, h('summary', { class: 'muted small' }, `Not in the scene (${others.length})`), ...others.map((e) => row(e.name, e.outfit, usualClothes(e), isAdult(e), saveNpc(e)))) : null,
+    h('button', { class: 'big', onclick: () => { S.sheet = null; draw(); } }, 'Done'));
+}
+
 // Who is (un)dressed: read from the passage itself, so a character who got naked stays naked in pictures until they dress again.
 const UNDRESS_CUE = /\b(naked|nude|undress(?:es|ed|ing)?|strip(?:s|ped|ping)?(?: off| down| naked)?|bare[- ]naked|takes? off (?:all )?(?:her|his|their|your) clothes|took off (?:all )?(?:her|his|their|your) clothes|slips? out of (?:her|his|their|your) (?:clothes|dress|robe|towel)|slipped out of (?:her|his|their|your) (?:clothes|dress|robe|towel)|wearing nothing|nothing but (?:a|the) (?:sheet|towel|blanket)|(?:her|his|your|their) clothes (?:fall|fell|pool|pooled|lie|lay) (?:to|on) the floor)\b/i;
 const DRESS_CUE = /\b(gets? dressed|got dressed|getting dressed|dress(?:es|ed)? (?:herself|himself|themselves|yourself)|pulls? (?:on|her|his|their|your) (?:clothes|dress|shirt|jeans|pants|robe|hoodie)|pulled (?:on|her|his|their|your) (?:clothes|dress|shirt|jeans|pants|robe|hoodie)|puts? (?:her|his|their|your) clothes (?:back )?on|put (?:her|his|their|your) clothes (?:back )?on|clothes back on|redress\w*|buttons? (?:up )?(?:her|his|their|your) (?:shirt|blouse))\b/i;
@@ -1680,9 +1713,9 @@ async function imageApi(body) {
   if (body.action === 'render') explainSfw(j);
   return j;
 }
-const heroInfo = () => ({ name: S.char.name, genre: S.char.genre, appearance: S.char.appearance, backstory: S.char.backstory, ...(youOutfit() ? { outfit: youOutfit() } : {}) });
+const heroInfo = () => ({ name: S.char.name, genre: S.char.genre, appearance: S.char.appearance, backstory: S.char.backstory, ...(settings.wardrobe && youOutfit() ? { outfit: youOutfit() } : {}) });
 const castPayload = (names) => npcs().filter((n) => !names || names.includes(n.name))
-  .map((n) => ({ name: n.name, outfit: n.outfit || undefined, imagePrompt: [n.imagePrompt || '', n.outfit && !UNDRESSED.test(n.outfit) ? `wearing ${n.outfit}` : ''].filter(Boolean).join(', '),
+  .map((n) => ({ name: n.name, outfit: settings.wardrobe && n.outfit ? n.outfit : undefined, imagePrompt: n.imagePrompt || '',
     text: n.imagePrompt ? '' : fillNames(n.text, S.char.name, n.name).slice(0, 400) }));
 // ---------- selfies: a character sends you a picture of themselves, in the current scene, in their current mood ----------
 const NO_PHONES = /fantasy|medieval|middle ages|historical|victorian|regency|ancient|roman|viking|western|pirate|samurai|feudal|1[0-8]\d\ds/i;
@@ -3072,7 +3105,8 @@ function momentPanel() {
       h('button', { class: 'chip pick', disabled: busy, onclick: () => { S.inputMode = 'do'; S.draft = ''; expandComposer(); draw(); setTimeout(() => document.getElementById('action')?.focus(), 50); } }, '✋ Do something else')),
     h('div', { class: 'chips' }, step('build', '🐢 Build slowly'), step('next', '➜ Go further'), step('peak', '🔥 To the peak'), step('checkin', '💬 Check in'),
       step('afterglow', '🌙 Afterglow'), step('fade', '🌑 Fade out'), step('end', '⏹ End it'),
-      h('button', { class: 'chip pick', disabled: busy || !!S.painting, onclick: () => pictureScene() }, S.painting === 'scene' ? '📸 Picturing…' : '📸 Picture this')),
+      h('button', { class: 'chip pick', disabled: busy || !!S.painting, onclick: () => pictureScene() }, S.painting === 'scene' ? '📸 Picturing…' : '📸 Picture this'),
+      h('button', { class: 'chip pick', onclick: () => { S.sheet = { type: 'wardrobe' }; draw(); } }, '👗 Wardrobe')),
     h('button', { class: 'ghost small steer', onclick: () => set({ more: !M.more }) },
       M.more ? 'Hide ▴' : `🎚 Steer it${[M.focus, M.mood, M.thoughts && 'thoughts', M.ambient && 'ambience'].filter(Boolean).length ? ` · ${[M.focus, M.mood, M.thoughts && 'thoughts', M.ambient && 'ambience'].filter(Boolean).join(', ')}` : ''} ▾`),
     !M.more ? null : [...partners.map((e) => {
@@ -3639,6 +3673,7 @@ function overlays() {
   if (S.sheet?.type === 'npc') return npcCard(S.sheet.name);
   if (S.sheet?.type === 'who') return whoSheet();
   if (S.sheet?.type === 'dream') return dreamSheet();
+  if (S.sheet?.type === 'wardrobe') return wardrobeSheet();
   if (S.sheet?.type === 'shot') return shotSheet();
   return null;
 }

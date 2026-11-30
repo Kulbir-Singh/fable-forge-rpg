@@ -1258,3 +1258,21 @@ test('explicit pictures are uncensored and anatomical (adults with explicit on o
   assert.match(out.base, /uncensored, penis, pussy, motion lines/); assert.match(out.base, /bouncing breasts, motion blur/);
   assert.ok(!/uncensored|penis|pussy/.test(planToPrompt(plan, { A: '1girl, red hair', B: '1boy, black hair' }, { nsfw: false }).base + JSON.stringify(planToPrompt(plan, { A: '1girl', B: '1boy' }, { nsfw: false }).chars)));
 });
+
+test('wardrobe: the cast check reports outfits; a known outfit replaces the usual clothes in pictures (never both)', async () => {
+  const { sanitizeLedger } = await import('../netlify/lib/game.mjs');
+  const cast = [{ name: 'Mindy Knowles', present: true }, { name: 'Bianca Ruiz', present: true }];
+  const l = sanitizeLedger({ here: ['Mindy Knowles'], wearing: { you: 'grey hoodie, jeans', Mindy: 'red sundress, sandals', Bianca: 'unchanged', Nobody: 'hat' } }, { cast, protagonist: 'Janice' });
+  assert.deepEqual(l.wearing, { __you__: 'grey hoodie, jeans', 'Mindy Knowles': 'red sundress, sandals' });
+  const { wearOutfit } = await import('../netlify/functions/image.mjs');
+  assert.equal(wearOutfit('1girl, blonde hair, blue eyes, pink hoodie, denim shorts, sneakers, glasses', 'red sundress, sandals'), '1girl, blonde hair, blue eyes, glasses, red sundress, sandals');
+  assert.equal(wearOutfit('1girl, pink hoodie', 'nude'), '1girl, pink hoodie', 'nude is handled by the state of dress');
+  globalThis.planJson = { moment: 'x', people: [{ name: 'Mindy Knowles', dress: 'dressed', clothing: 'school uniform' }, { name: 'Janice', dress: 'dressed' }] };
+  try {
+    const j = await (await image(req('/api/image', 'good', { action: 'build', kind: 'scene', character: { name: 'Janice', outfit: 'black leather jacket, ripped jeans' },
+      looks: { Janice: '1girl, short black hair, white t-shirt, skirt' }, cast: [{ name: 'Mindy Knowles', imagePrompt: '1girl, blonde hair, pink hoodie, denim shorts', outfit: 'red sundress, sandals' }] }))).json();
+    const all = JSON.stringify(j.characters);
+    assert.ok(!/pink hoodie|denim shorts|school uniform|white t-shirt|skirt\b/.test(all), all);
+    assert.match(all, /red sundress, sandals/); assert.match(all, /black leather jacket, ripped jeans/);
+  } finally { globalThis.planJson = null; }
+});

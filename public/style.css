@@ -513,3 +513,7 @@ textarea.mono { font-family: ui-monospace, Menlo, monospace; font-size: 12px; }
 .pictools .tool { font-size: 13px; padding: 4px 10px; }
 .artwrap.veiled .pictools { filter: none; }
 .artwrap .pictools { position: relative; z-index: 2; }
+
+/* v36 — wardrobe */
+.wardrow { border-top: 1px solid rgba(255,255,255,.08); padding: 8px 0; display: grid; gap: 5px; }
+.wardrow .chips { display: flex; flex-wrap: wrap; gap: 5px; }

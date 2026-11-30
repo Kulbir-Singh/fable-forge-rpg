@@ -6,7 +6,7 @@
 // actually interact. A precise reference (your portrait) is only used when you're the only person drawn.
 import { env, json, verifyUser, naiHeaders, firstFileFromZip, naiChat, replyText } from '../lib/common.mjs';
 import { stripThink } from '../lib/game.mjs';
-import { characterCaption, countTags, planToPrompt, cleanPlan, SEX_TAGS, cleanPromptText } from '../lib/art.mjs';
+import { characterCaption, countTags, planToPrompt, cleanPlan, SEX_TAGS, cleanPromptText, undress } from '../lib/art.mjs';
 
 const NEGATIVE = 'lowres, bad anatomy, bad hands, missing fingers, extra digits, text, signature, watermark, username, ' +
   'error, worst quality, low quality, normal quality, jpeg artifacts, blurry, cropped, poorly drawn face, merged bodies, extra arms';
@@ -23,6 +23,12 @@ export const ART_STYLES = {
   manga: { tags: 'manga, monochrome, greyscale, screentones, ink lineart', neg: 'color, realistic, photo, 3d, ' },
   semireal: { tags: 'semi-realistic, detailed shading, realistic lighting, painterly', neg: '3d render, ' },
 };
+// The wardrobe: a known outfit replaces whatever clothes are in someone's usual look (so the two never mix).
+export function wearOutfit(look, outfit) {
+  const o = String(outfit || '').trim();
+  if (!o || dressFromOutfit(o)) return look; // nude / towel / underwear are handled by the state of dress
+  return [undress(look, 'nude'), o.replace(/^wearing\s+/i, '')].filter(Boolean).join(', ');
+}
 // what an outfit note means for the picture
 export function dressFromOutfit(o) {
   const t = String(o || '').toLowerCase();
@@ -160,11 +166,12 @@ export default async (req) => {
       plan = b.plan ? cleanPlan(b.plan, [character.name, ...cast.map((c) => c.name)])
         : await planShot({ character, moment: (b.moment || description) + (b.intimate && b.nsfw ? ' (an intimate, sexual moment is under way — draw it explicitly)' : ''), passage: text, cast, only, adults, explicit: !!b.nsfw });
       const looks = { ...(b.looks || {}) };
+      if (character.outfit && looks[character.name]) looks[character.name] = wearOutfit(looks[character.name], character.outfit);
       const shown = new Set(plan.people.map((p) => p.name));
       // a character with only a prose description gets it turned into picture tags first (prose makes the model guess)
       await Promise.all(cast.filter((c) => !looks[c.name] && shown.has(c.name)).map(async (c) => {
         const outfitOnly = /^wearing /i.test(c.prompt);
-        if (c.prompt && !outfitOnly) { looks[c.name] = c.prompt; return; }
+        if (c.prompt && !outfitOnly) { looks[c.name] = wearOutfit(c.prompt, c.outfit); return; }
         const t = c.text ? await appearanceTags({ name: c.name, genre: character.genre, appearance: c.text }).catch(() => c.text) : '';
         looks[c.name] = [t, outfitOnly ? c.prompt : ''].filter(Boolean).join(', ');
       }));
@@ -185,6 +192,7 @@ export default async (req) => {
       for (const p of plan.people) {
         const d = dressFromOutfit(outfitOf(p.name));
         if (d && (!p.dress || p.dress === 'dressed')) { p.dress = d; if (d !== 'partly') p.clothing = ''; }
+        else if (!d && outfitOf(p.name) && (!p.dress || p.dress === 'dressed')) p.clothing = ''; // the wardrobe already says what they wear
       }
       for (const p of plan.people) if (!(Number(ages[p.name]) >= 18)) p.dress = 'dressed'; // anyone not a confirmed adult is always fully dressed
       if (!explicitOk) for (const p of plan.people) { // keep it safe: no undressing or sexual poses (adults out of their clothes are shown covered)

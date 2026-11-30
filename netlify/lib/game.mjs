@@ -670,7 +670,9 @@ export function ledgerMessages({ protagonist, cast = [], passage, action, judge 
       '"scene": set "new" to true only if this passage moves to a different place or jumps forward in time (a new scene, not the same conversation continuing); then give a short evocative "title" and list in "present" EVERY named character who is with the protagonist in the new scene (known or new). ' +
       '"here": go through every known character and list EVERY one who is still physically with the protagonist at the END of the passage (someone who walked out, was left behind or went elsewhere is not here; someone only on the phone, texting, remembered or talked about is not here; someone silent but still in the room is). ' +
       '"entered": known characters who arrive or are clearly present and active in this passage but were not marked in the scene. "left": characters who clearly leave, are sent away, or are no longer with the protagonist. ' +
-      `"new": named characters who appear for the first time and speak or act (never ${clip(protagonist, 60)}, never someone on the known list, never unnamed extras like "a guard"). For each: summary = 2-3 sentences on who they are, personality, and attitude toward ${clip(protagonist, 60)}; appearance = 2-3 sentences describing how they look (face, hair, eyes, build, height, how they dress, anything distinctive) — invent fitting details if the passage gives none; image_prompt = NovelAI tags starting with 1girl/1boy/1other then age range, build, hair, eyes, clothing; stats = 4-7 integers 0-10 that fit them, always including trust and hostility; keys = names/nicknames they are called. Use [] when nothing applies.${judgePart}` },
+      `"new": named characters who appear for the first time and speak or act (never ${clip(protagonist, 60)}, never someone on the known list, never unnamed extras like "a guard"). For each: summary = 2-3 sentences on who they are, personality, and attitude toward ${clip(protagonist, 60)}; appearance = 2-3 sentences describing how they look (face, hair, eyes, build, height, how they dress, anything distinctive) — invent fitting details if the passage gives none; image_prompt = NovelAI tags starting with 1girl/1boy/1other then age range, build, hair, eyes, clothing; stats = 4-7 integers 0-10 that fit them, always including trust and hostility; keys = names/nicknames they are called. Use [] when nothing applies. ` +
+      '"wearing": {"Name": "what they have on at the END of the passage, as short tags (e.g. white blouse, black pencil skirt, stockings) — or exactly \'nude\', \'underwear only\', \'topless\' or \'towel\'"} for the protagonist (key "you") and for every character whose clothing is described, changed, removed or put back on in this passage; leave out anyone whose clothes are not mentioned.' +
+      `${judgePart}` },
     { role: 'user', content: `Known characters:\n${list}\n\n${action ? `Protagonist's action: ${clip(action, 500)}\n\n` : ''}Passage:\n${clip(passage, 3500)}\n\nJSON: /nothink` },
   ];
 }
@@ -706,7 +708,15 @@ export function sanitizeLedger(j, { cast = [], protagonist = '' } = {}) {
     scene = { title, present: (Array.isArray(sc.present) ? sc.present : []).map((n) => clip(String(n), 60)).slice(0, 12) };
   }
   const here = Array.isArray(j?.here) ? [...new Set(j.here.map((n) => matchCast(n, cast)?.name).filter(Boolean))] : null;
-  return { entered, left, fresh, scene, here };
+  // the wardrobe: what people have on now (only those the passage says something about)
+  const wearing = {};
+  for (const [k, v] of Object.entries(j?.wearing && typeof j.wearing === 'object' ? j.wearing : {})) {
+    const tags = clip(String(v || '').replace(/["{}\[\]]/g, '').trim(), 160);
+    if (!tags || /^(unchanged|same|unknown|n\/a)$/i.test(tags)) continue;
+    const who = /^(you|yourself|the protagonist|protagonist)$/i.test(String(k).trim()) || norm2(k) === norm2(protagonist) ? '__you__' : matchCast(k, cast)?.name || fresh.find((f) => norm2(f.name) === norm2(k))?.name;
+    if (who) wearing[who] = tags;
+  }
+  return { entered, left, fresh, scene, here, ...(Object.keys(wearing).length ? { wearing } : {}) };
 }
 
 // A new scene replaces who's present: exactly the people named for it (plus anyone new), everyone else has left.
