@@ -1232,3 +1232,17 @@ test('other characters: judged when you only say "her", and on Continue passages
     assert.deepEqual(ev.at(-1).npcChanges, {});
   } finally { globalThis.ledgerReply = null; }
 });
+
+test('naked stays naked: an undressed outfit note overrides a planner that forgot (adults only)', async () => {
+  const { dressFromOutfit } = await import('../netlify/functions/image.mjs');
+  assert.equal(dressFromOutfit('nude'), 'nude'); assert.equal(dressFromOutfit('towel'), 'covered'); assert.equal(dressFromOutfit('lingerie'), 'underwear'); assert.equal(dressFromOutfit('red dress'), null);
+  globalThis.planJson = { moment: 'x', people: [{ name: 'Mindy Knowles', dress: 'dressed', clothing: 'pink hoodie' }, { name: 'Theo Park', dress: 'dressed' }] };
+  try {
+    const cast = [{ name: 'Mindy Knowles', imagePrompt: '1girl, blonde hair, pink hoodie', outfit: 'nude' }, { name: 'Theo Park', imagePrompt: '1boy, school uniform', outfit: 'nude' }];
+    const j = await (await image(req('/api/image', 'good', { action: 'build', kind: 'scene', character: { name: 'Janice' }, nsfw: true, spicy: true, protagonist: 'Janice',
+      ages: { 'Mindy Knowles': 21, 'Theo Park': 16 }, cast }))).json();
+    const mindy = j.characters.find((c) => /blonde/.test(c.caption)), theo = j.characters.find((c) => /1boy|boy,/.test(c.caption));
+    assert.ok(!/hoodie/.test(mindy.caption), mindy.caption);
+    assert.ok(/school uniform/.test(theo.caption) && !/nude/.test(theo.caption), 'a minor is never undressed');
+  } finally { globalThis.planJson = null; }
+});

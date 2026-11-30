@@ -23,6 +23,16 @@ export const ART_STYLES = {
   manga: { tags: 'manga, monochrome, greyscale, screentones, ink lineart', neg: 'color, realistic, photo, 3d, ' },
   semireal: { tags: 'semi-realistic, detailed shading, realistic lighting, painterly', neg: '3d render, ' },
 };
+// what an outfit note means for the picture
+export function dressFromOutfit(o) {
+  const t = String(o || '').toLowerCase();
+  if (!t) return null;
+  if (/\b(nude|naked|nothing|undressed|bare)\b/.test(t)) return 'nude';
+  if (/\b(towel|sheet|blanket|covers)\b/.test(t)) return 'covered';
+  if (/\btopless\b/.test(t)) return 'topless';
+  if (/\b(underwear|lingerie|bra|panties|boxers|briefs)\b/.test(t)) return 'underwear';
+  return null;
+}
 const styleOf = (k) => ART_STYLES[k] || ART_STYLES.anime;
 const MODELS = { v45: 'nai-diffusion-4-5-full', v5: 'nai-diffusion-5-full' };
 const clip = (s, n) => String(s ?? '').slice(0, n);
@@ -169,6 +179,12 @@ export default async (req) => {
           : plan.people.length >= 2 ? { act: 'sex', position: '', details: 'sweat, blush, heavy breathing' + (st === 'peak' ? ', orgasm' : '') } : null;
         if (!plan.sex) delete plan.sex;
         if (st !== 'building') for (const p of plan.people) if (!p.dress || p.dress === 'dressed') p.dress = st === 'afterglow' ? 'covered' : 'nude';
+      }
+      // who the story says is out of their clothes stays that way, even if the planner forgot
+      const outfitOf = (n) => n === character.name ? character.outfit : cast.find((c) => c.name === n)?.outfit;
+      for (const p of plan.people) {
+        const d = dressFromOutfit(outfitOf(p.name));
+        if (d && (!p.dress || p.dress === 'dressed')) { p.dress = d; if (d !== 'partly') p.clothing = ''; }
       }
       for (const p of plan.people) if (!(Number(ages[p.name]) >= 18)) p.dress = 'dressed'; // anyone not a confirmed adult is always fully dressed
       if (!explicitOk) for (const p of plan.people) { // keep it safe: no undressing or sexual poses (adults out of their clothes are shown covered)

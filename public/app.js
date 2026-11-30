@@ -998,6 +998,8 @@ function drawStory() {
       m.meta?.roll ? h('div', { class: `roll ${outcomeClass(m.meta.roll.outcome)}` }, rollLine(m.meta.roll),
         m.meta.roll.reason ? h('div', { class: 'muted small' }, m.meta.roll.reason) : null) : null,
       m.meta?.event ? h('div', { class: `event${/^\p{Extended_Pictographic}/u.test(m.meta.event) ? ' bonus' : ''}` }, evLabel(m.meta.event)) : null,
+      editing ? editorFor(m) : h('div', { class: 'prose' }, m.text),
+      // pictures go under the passage they show
       ...pics.map((p) => h('figure', { class: `artwrap${spice().art && !(S.revealed || new Set()).has(p.id) ? ' veiled' : ''}`,
         onclick: (ev) => { if (!ev.currentTarget.classList.contains('veiled')) return; ev.stopPropagation(); (S.revealed ||= new Set()).add(p.id); ev.currentTarget.classList.remove('veiled'); } },
         h('img', { class: 'art', src: p.url, alt: m.meta?.selfies?.[p.id] ? `Selfie from ${m.meta.selfies[p.id]}` : 'Scene illustration',
@@ -1007,7 +1009,6 @@ function drawStory() {
           h('button', { class: 'tool', onclick: () => { S.lightbox = { url: p.url, caption: 'Scene' }; draw(); } }, '⤢ View'),
           h('button', { class: 'tool', onclick: () => illustrate(m, p.id) }, '↻ Regenerate picture'),
           h('button', { class: 'tool', onclick: () => deleteImage(p.id) }, '🗑 Delete picture')) : null)),
-      editing ? editorFor(m) : h('div', { class: 'prose' }, m.text),
       m.meta?.cancelled && !editing ? h('div', { class: 'muted small' }, '■ stopped early') : null,
       m.meta?.selfieFrom && !Object.values(m.meta.selfies || {}).includes(m.meta.selfieFrom) && !editing
         ? h('button', { class: 'selfiebtn', disabled: !!S.painting, onclick: (ev) => { ev.stopPropagation(); askSelfie(m.meta.selfieFrom, m); } },
@@ -1417,6 +1418,7 @@ async function runTurn(mode, opts = {}) {
     if (mode !== 'dream') momentFromTurn(done);
     rewardsFrom(start, done);
     if (mode !== 'dream' && !done.cut) setTimeout(() => maybeChapter().catch(() => {}), 2500);
+    if (mode !== 'dream') trackUndress(done.narrative, done.outfits || {});
     for (const [n, outfit] of Object.entries(done.outfits || {})) { // the narrator changed someone's clothes
       if (n.toLowerCase() === S.char.name.toLowerCase() || /^(you|yourself|the protagonist)$/i.test(n)) { setYouOutfit(outfit); continue; }
       const e = S.lore.find((l) => l.kind === 'character' && l.name.toLowerCase() === n.toLowerCase());
@@ -1622,6 +1624,32 @@ async function saveEdit(m) {
 const lookKey = () => `ff_ptags_${S.char?.id}`;
 const savedLook = () => { try { return localStorage.getItem(lookKey()) || ''; } catch { return ''; } };
 const setLook = (v) => { try { v ? localStorage.setItem(lookKey(), v) : localStorage.removeItem(lookKey()); } catch {} };
+// Who is (un)dressed: read from the passage itself, so a character who got naked stays naked in pictures until they dress again.
+const UNDRESS_CUE = /\b(naked|nude|undress(?:es|ed|ing)?|strip(?:s|ped|ping)?(?: off| down| naked)?|bare[- ]naked|takes? off (?:all )?(?:her|his|their|your) clothes|took off (?:all )?(?:her|his|their|your) clothes|slips? out of (?:her|his|their|your) (?:clothes|dress|robe|towel)|slipped out of (?:her|his|their|your) (?:clothes|dress|robe|towel)|wearing nothing|nothing but (?:a|the) (?:sheet|towel|blanket)|(?:her|his|your|their) clothes (?:fall|fell|pool|pooled|lie|lay) (?:to|on) the floor)\b/i;
+const DRESS_CUE = /\b(gets? dressed|got dressed|getting dressed|dress(?:es|ed)? (?:herself|himself|themselves|yourself)|pulls? (?:on|her|his|their|your) (?:clothes|dress|shirt|jeans|pants|robe|hoodie)|pulled (?:on|her|his|their|your) (?:clothes|dress|shirt|jeans|pants|robe|hoodie)|puts? (?:her|his|their|your) clothes (?:back )?on|put (?:her|his|their|your) clothes (?:back )?on|clothes back on|redress\w*|buttons? (?:up )?(?:her|his|their|your) (?:shirt|blouse))\b/i;
+function trackUndress(text, tagged = {}) {
+  if (!text || !S.char) return;
+  const sentences = String(text).replace(/[“"][^”"]*[”"]/g, ' ').split(/(?<=[.!?…])\s+/); // ignore dialogue
+  const here = npcs().filter((l) => l.present);
+  const already = new Set(Object.keys(tagged).map((n) => n.toLowerCase()));
+  let lastNamed = [];
+  for (const sent of sentences) {
+    const named = here.filter((l) => [l.name, l.name.split(/\s+/)[0], ...(l.keys || [])].some((k) => k && k.length > 2 && new RegExp(`\\b${k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(sent)));
+    const both = /\b(you both|both of you|the two of you|together|each other)\b/i.test(sent);
+    const you = /^\s*(you|your)\b/i.test(sent) || /\byou (?:strip|undress|slip|take|get|pull|put|button)/i.test(sent) || both;
+    const who = named.length ? named : /\b(she|her|he|his|him|they|their)\b/i.test(sent) ? lastNamed : [];
+    if (named.length) lastNamed = named;
+    const undress = UNDRESS_CUE.test(sent), dress = DRESS_CUE.test(sent);
+    if (!undress && !dress) continue;
+    const set = dress ? '' : 'nude';
+    for (const e of (both ? here : who)) {
+      if (already.has(e.name.toLowerCase()) || (set && !isAdult(e)) || (e.outfit || '') === set) continue;
+      const { id, ...rest } = e; e.outfit = set || undefined;
+      persistLore({ id, ...rest, outfit: set || undefined }).catch(() => {});
+    }
+    if (you && (set ? youAdult() : true) && !already.has(S.char.name.toLowerCase())) setYouOutfit(set);
+  }
+}
 // outfits that mean "out of their clothes" — the picture takes the clothes off their usual look instead
 const UNDRESSED = /\b(nude|naked|undressed|topless|underwear|lingerie|towel|bra and panties|nothing)\b/i;
 const youOutfit = () => { try { return localStorage.getItem(`ff_poutfit_${S.char?.id}`) || ''; } catch { return ''; } };
