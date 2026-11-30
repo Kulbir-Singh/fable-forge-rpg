@@ -12,7 +12,7 @@ const NEGATIVE = 'lowres, bad anatomy, bad hands, missing fingers, extra digits,
   'error, worst quality, low quality, normal quality, jpeg artifacts, blurry, cropped, poorly drawn face, merged bodies, extra arms';
 const SFW_NEG = 'nsfw, nude, nudity, nipples, explicit, sex, ';
 const ADULT_NEG = 'loli, shota, child, kid, toddler, teenage, young child, petite child body, aged down, school uniform, ';
-const NSFW_NEG = 'mutation, bad hands, extra digit, fewer digits, bad proportions, deformed, disfigured, extra limbs, fused fingers, ';
+const NSFW_NEG = 'censored, mosaic censoring, bar censor, convenient censoring, mutation, bad hands, extra digit, fewer digits, bad proportions, deformed, disfigured, extra limbs, fused fingers, ';
 const QUALITY = 'masterpiece, best quality, highly detailed, absurdres, very aesthetic, no text';
 // Art styles (Settings → Art style). Anime by default.
 export const ART_STYLES = {
@@ -66,7 +66,7 @@ async function planShot({ character, moment, passage, cast, only, adults = null,
     '(e.g. blush, seductive smile, parted lips, half-closed eyes, embarrassed) and a camera angle (e.g. from above, from below, from behind, pov, close-up).' +
     (explicit ? '\nIf in this moment they are having sex or are sexually intimate, add "sex": {"act": "tags", "position": "tags", "details": "tags", "camera": "tags"} describing exactly what the passage shows, ' +
       'using the closest tags from these lists — act: ' + SEX_TAGS.acts.join(', ') + '; position: ' + SEX_TAGS.positions.join(', ') + '; details: ' + SEX_TAGS.details.join(', ') + '; camera: ' + SEX_TAGS.camera.join(', ') +
-      '. The story is explicit: draw sexual moments as they are, undressed as described, with explicit tags — do not tone them down, cover them up or cut away. Give the two people involved one shared action tag for it (e.g. "sex", "fellatio", "cunnilingus", "kissing") with source/target as fits. Set their "dress" to match (often nude or partly). Leave "sex" out if nothing sexual is happening.' : '') : '';
+      '. The story is explicit: draw sexual moments as they are, undressed as described, with explicit, uncensored tags (nipples, pussy, penis, motion lines and the like where they would show) — do not tone them down, cover them up or cut away. Give the two people involved one shared action tag for it (e.g. "sex", "fellatio", "cunnilingus", "kissing") with source/target as fits. Set their "dress" to match (often nude or partly). Leave "sex" out if nothing sexual is happening.' : '') : '';
   const out = await glm(
     'You are a storyboard artist planning ONE anime-style illustration of a story moment for NovelAI Diffusion. Work in two steps inside one JSON reply.\n' +
     'Step 1 — "summary": re-read the passage and describe the exact frame to draw in 3-5 plain sentences: where it is (room, objects, time of day, weather), ' +

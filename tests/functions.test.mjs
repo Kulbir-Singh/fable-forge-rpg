@@ -1103,7 +1103,7 @@ test('picture prompts: chosen 🔞 tags and extra tags are used; the full prompt
   // build: returns the prompt without painting
   calls = [];
   let j = await (await image(req('/api/image', 'good', { ...base, ages: { 'Mindy Knowles': 21, 'Theo Park': 24 } }))).json();
-  assert.match(j.prompt, /^nsfw, 1girl, 1boy, hetero, sex, cowgirl position, candlelight, from below/);
+  assert.match(j.prompt, /^nsfw, 1girl, 1boy, hetero, sex, cowgirl position, uncensored, penis, pussy, motion lines, candlelight, from below/);
   assert.ok(!calls.some((c) => /image\.novelai\.net/.test(c.url)), 'build does not paint');
   // with a minor in the shot: no explicit tags, even typed ones
   j = await (await image(req('/api/image', 'good', { ...base, ages: { 'Mindy Knowles': 21, 'Theo Park': 16 }, plan: { ...plan, extra: 'nude, candlelight' } }))).json();
@@ -1245,4 +1245,16 @@ test('naked stays naked: an undressed outfit note overrides a planner that forgo
     assert.ok(!/hoodie/.test(mindy.caption), mindy.caption);
     assert.ok(/school uniform/.test(theo.caption) && !/nude/.test(theo.caption), 'a minor is never undressed');
   } finally { globalThis.planJson = null; }
+});
+
+test('explicit pictures are uncensored and anatomical (adults with explicit on only); motion for sex; never otherwise', async () => {
+  const { dressTags, cleanPlan, planToPrompt } = await import('../netlify/lib/art.mjs');
+  assert.equal(dressTags('nude', { explicit: true, sex: 'girl' }), 'completely nude, nude, nipples, pussy');
+  assert.equal(dressTags('nude', { explicit: true, sex: 'boy' }), 'completely nude, nude, penis');
+  assert.equal(dressTags('topless', { explicit: true, sex: 'girl' }), 'topless, nipples');
+  assert.ok(!/nipples|pussy|penis/.test(dressTags('nude', { explicit: false, sex: 'girl' })));
+  const plan = cleanPlan({ people: [{ name: 'A', dress: 'nude' }, { name: 'B', dress: 'nude' }], sex: { act: 'sex, vaginal', position: 'missionary', details: 'bouncing breasts, motion blur' } }, ['A', 'B']);
+  const out = planToPrompt(plan, { A: '1girl, red hair', B: '1boy, black hair' }, { nsfw: true });
+  assert.match(out.base, /uncensored, penis, pussy, motion lines/); assert.match(out.base, /bouncing breasts, motion blur/);
+  assert.ok(!/uncensored|penis|pussy/.test(planToPrompt(plan, { A: '1girl, red hair', B: '1boy, black hair' }, { nsfw: false }).base + JSON.stringify(planToPrompt(plan, { A: '1girl', B: '1boy' }, { nsfw: false }).chars)));
 });

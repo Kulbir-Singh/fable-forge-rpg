@@ -54,6 +54,7 @@ export const SEX_TAGS = {
     'sit astride', 'upside-down', 'bend down', 'lying', 'wide spread legs', 'wide spread knees', 'leg grab'],
   details: ['sweat', 'heavy breathing', 'blush', 'ahegao', 'rolling eyes', 'tongue out', 'open mouth', 'moaning', 'trembling', 'saliva', 'saliva trail', 'motion lines',
     'steam', 'torn clothes', 'clothes pull', 'skirt lift', 'shirt lift', 'panties aside', 'clothed sex', 'bedroom', 'on bed', 'messy sheets', 'pillow grab', 'sheet grab', 'hand on another\'s hip', 'holding hands', 'interlocked fingers',
+    'nipples', 'pussy', 'penis', 'erection', 'uncensored', 'motion lines', 'motion blur', 'bouncing breasts', 'jiggle', 'trembling legs', 'arched back', 'toes curling', 'cum drip',
     'sweating', 'excited', 'sexual', 'heart-shaped pupils', 'light smile', 'beautiful body', 'midriff', 'bed', 'pillow', 'head on pillow', 'see-through', 'messy hair', 'disheveled hair', 'hyperrealistic lighting'],
   camera: ['dynamic angle', 'full body', 'upper body', 'cowboy shot', 'close-up', 'from above', 'from below', 'from side', 'from behind', 'pov', 'dutch angle', 'extreme light and shadow', 'game cg'],
 };
@@ -102,8 +103,12 @@ export function undress(look, dress) {
   }).join(', ');
 }
 // Tags that say how they're dressed. Explicit only when allowed; otherwise a modest version that still reads true.
-export function dressTags(dress, { explicit = false } = {}) {
-  if (explicit) return { nude: 'completely nude, nude', topless: 'topless', underwear: 'underwear only', covered: 'naked sheet, bare shoulders', partly: '' }[dress] || '';
+export function dressTags(dress, { explicit = false, sex = '' } = {}) {
+  if (explicit) {
+    // don't shy away: what a naked body shows, uncensored (adults only — this path is only taken when everyone shown is a confirmed adult)
+    const body = sex === 'girl' ? { nude: 'nipples, pussy', topless: 'nipples', partly: '' } : sex === 'boy' ? { nude: 'penis', topless: '', partly: '' } : {};
+    return [{ nude: 'completely nude, nude', topless: 'topless', underwear: 'underwear only', covered: 'naked sheet, bare shoulders', partly: '' }[dress] || '', body[dress] || ''].filter(Boolean).join(', ');
+  }
   return { nude: 'under covers, blanket, bare shoulders', topless: 'covering with blanket, bare shoulders', underwear: 'wrapped in blanket, bare shoulders',
     covered: 'under covers, bare shoulders', partly: '' }[dress] || '';
 }
@@ -117,11 +122,13 @@ export function planToPrompt(plan, looks = {}, { nsfw = false } = {}) {
     const act = p.action && p.action.tag ? `${ROLES.includes(p.action.role) ? p.action.role : 'mutual'}#${clip(p.action.tag, 40).trim()}` : null;
     // order that works best: who (adult) → look → state of dress → pose → expression → interaction
     const caption = [look.caption.replace(/^(girl|boy|other)(,\s*|$)/, (m0, sx, sep) => (nsfw ? `${sx}, adult${sep}` : m0)),
-      ...tags(dressTags(p.dress, { explicit: nsfw })), ...tags(p.clothing), ...tags(p.pose), ...tags(p.expression), ...tags(p.gaze), act].filter(Boolean).join(', ').slice(0, 900);
+      ...tags(dressTags(p.dress, { explicit: nsfw, sex: look.sex })), ...tags(p.clothing), ...tags(p.pose), ...tags(p.expression), ...tags(p.gaze), act].filter(Boolean).join(', ').slice(0, 900);
     return { name: p.name, sex: look.sex, caption, x: p.x, y: 0.5 };
   });
   const actionTags = [...new Set(people.map((p) => p.action?.tag && clip(p.action.tag, 40).trim()).filter(Boolean))];
-  const sexTags = nsfw && plan.sex ? [...new Set([pairingTag(chars.map((c) => c.sex)), ...tags(plan.sex.act), ...tags(plan.sex.position), ...tags(plan.sex.details), ...tags(plan.sex.camera)].filter(Boolean))] : [];
+  const penetrative = nsfw && plan.sex && /\b(sex|vaginal|anal|penetration|penis in vagina|cowgirl sex|missionary sex|doggystyle sex|pronebone sex)\b/.test(String(plan.sex.act));
+  const sexTags = nsfw && plan.sex ? [...new Set([pairingTag(chars.map((c) => c.sex)), ...tags(plan.sex.act), ...tags(plan.sex.position), ...tags(plan.sex.details), ...tags(plan.sex.camera),
+    'uncensored', ...(penetrative ? ['penis', 'pussy', 'motion lines'] : [])].filter(Boolean))] : [];
   const extraTags = tags(plan.extra); // tags the player added themselves
   const base = [
     chars.length ? countTags(chars.map((c) => c.sex)) : 'no humans',
