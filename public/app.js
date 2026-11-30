@@ -2158,6 +2158,14 @@ function shortLine(t, max = 90) {
   if (s.length > max) s = s.slice(0, max).replace(/\s+\S*$/, '') + '…';
   return s;
 }
+// What kind of line it is, from how it's said: shouts get a spiky burst, whispers a dashed outline, the rest a plain oval.
+function lineKind(text, full) {
+  const at = full.indexOf(text), after = at >= 0 ? full.slice(at + text.length, at + text.length + 70) : '';
+  if (/\b(whisper|murmur|breath|mutter|hush|softly|quietly|under (?:his|her|their|your) breath)/i.test(after)) return 'whisper';
+  if (/!\s*["”]?\s*$/.test(text) && (/!!|[A-Z]{4,}/.test(text) || /\b(shout|yell|scream|roar|bark|snap|cry out|cries out|bellow|shriek)/i.test(after))) return 'shout';
+  if (/\b(shout|yell|scream|roar|bellow|shriek)/i.test(after)) return 'shout';
+  return 'talk';
+}
 function bubblesFor(m, p) {
   if (bubblesOff(p.id)) return [];
   const segs = segmentSpeech(m.text, npcs().map((l) => ({ name: l.name, keys: l.keys })), S.char?.name).filter((g) => g.who && g.text.trim().length > 1);
@@ -2169,21 +2177,21 @@ function bubblesFor(m, p) {
   for (const g of segs) {
     const who = nameOf(g.who);
     if (spots && Object.keys(spots).length && !(who in spots)) continue;
-    const prev = lines.at(-1);
-    if (prev && prev.who === who) prev.text += ' ' + g.text.trim(); else lines.push({ who, text: g.text.trim() });
+    const prev = lines.at(-1), t = g.text.trim();
+    if (prev && prev.who === who) { prev.text += ' ' + t; prev.last = t; } else lines.push({ who, text: t, last: t });
   }
   const pick = lines.slice(-2);
   return pick.map((l, i) => {
     const x = spots?.[l.who] ?? (pick.length === 1 ? 0.5 : i === 0 ? 0.3 : 0.7);
-    return { who: l.who, text: shortLine(l.text), x: Math.min(0.78, Math.max(0.22, x)), row: i, tail: x < 0.4 ? 'left' : x > 0.6 ? 'right' : 'mid' };
+    return { who: l.who, text: shortLine(l.text, 80), kind: lineKind(l.last, m.text), x: Math.min(0.8, Math.max(0.2, x)), row: i, tail: x < 0.42 ? 'left' : x > 0.58 ? 'right' : 'mid' };
   });
 }
 function bubbleLayer(m, p) {
   const bs = bubblesFor(m, p);
   if (!bs.length) return null;
   return h('div', { class: 'sbubs', onclick: (ev) => { ev.stopPropagation(); toggleBubbles(p.id); } },
-    ...bs.map((b) => h('div', { class: `sbub tail-${b.tail}${b.who === S.char?.name ? ' mine' : ''}`, style: `left:${(b.x * 100).toFixed(1)}%;top:${b.row ? 17 : 3}%`, title: b.who },
-      h('span', { class: 'bubwho' }, b.who === S.char?.name ? 'You' : String(b.who).split(/\s+/)[0]), b.text)));
+    ...bs.map((b) => h('div', { class: `sbub ${b.kind} tail-${b.tail}`, style: `left:${(b.x * 100).toFixed(1)}%;top:${b.row ? 19 : 3}%`, title: b.who === S.char?.name ? 'You' : b.who },
+      h('span', { class: 'stail' }), h('span', { class: 'stext' }, b.text))));
 }
 const hasSpeech = (m) => /["“”]/.test(m.text || '');
 
