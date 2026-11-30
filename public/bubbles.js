@@ -77,9 +77,10 @@ function costOf(grid, faces, placed, b, cx, cy, rx, ry, W, H) {
   }
   // other balloons
   for (const q of placed) {
-    const ox = Math.max(0, Math.min(cx + fx, q.cx + q.fx) - Math.max(cx - fx, q.cx - q.fx));
-    const oy = Math.max(0, Math.min(cy + fy, q.cy + q.fy) - Math.max(cy - fy, q.cy - q.fy));
-    if (ox > -0.015 && oy > -0.015) cost += 10;
+    // positive = overlapping, negative = the gap between them; keep at least a small gap
+    const ox = Math.min(cx + fx, q.cx + q.fx) - Math.max(cx - fx, q.cx - q.fx);
+    const oy = Math.min(cy + fy, q.cy + q.fy) - Math.max(cy - fy, q.cy - q.fy);
+    if (ox > -0.02 && oy > -0.02) cost += 60;
   }
   // busy / skin areas cost more (bodies, hands, props)
   if (grid) {
@@ -212,7 +213,7 @@ function balloonLayers(b, cx, cy, rx, ry, mx, my, lw) {
 // items: [{ text, kind: talk|shout|whisper, x (speaker column 0..1) }]
 // saved: an earlier layout to reuse (or one the player dragged into place)
 // onMove(layout): called after the player drags a balloon
-export function mountBubbles(wrap, img, items, { saved, onLayout, onMove } = {}) {
+export function mountBubbles(wrap, img, items, { saved, manual = false, onLayout, onMove } = {}) {
   const run = () => {
     const W = wrap.clientWidth, H = wrap.clientHeight;
     if (!W || !H) return;
@@ -240,15 +241,32 @@ export function mountBubbles(wrap, img, items, { saved, onLayout, onMove } = {})
     return { svg, boxes };
     };
     let { svg, boxes } = build();
-    const size = (b, i) => { const k = b.kind === 'shout' ? 0.8 : 0.7; return { rx: boxes[i].w * k + fs * 0.75, ry: boxes[i].h * k + fs * 0.75 }; };
+    const size = (b, i) => { const k = b.kind === 'shout' ? 0.92 : b.kind === 'thought' ? 0.8 : 0.74; return { rx: boxes[i].w * k + fs * 0.8, ry: boxes[i].h * k + fs * 0.8 }; };
+    const extOf = (b) => (b.kind === 'shout' ? 1.5 : b.kind === 'thought' ? 1.2 : 1.1);
+    const clash = (L) => {
+      const r = items.map((b, i) => { const { rx, ry } = size(b, i), e = extOf(b); return { cx: L[i].cx, cy: L[i].cy, fx: (rx * e) / W, fy: (ry * e) / H }; });
+      for (let i = 0; i < r.length; i++) for (let j = i + 1; j < r.length; j++)
+        if (Math.abs(r[i].cx - r[j].cx) < r[i].fx + r[j].fx + 0.01 && Math.abs(r[i].cy - r[j].cy) < r[i].fy + r[j].fy + 0.01) return { i, j, r };
+      return null;
+    };
     let lay = saved && saved.length === items.length ? saved.map((s) => ({ ...s })) : null;
+    if (lay && clash(lay)) {
+      if (!manual) lay = null;
+      else for (let n = 0; n < 40; n++) { // push the later balloon away from the earlier one until they're clear
+        const c = clash(lay); if (!c) break;
+        const a = c.r[c.i], b = c.r[c.j], up = lay[c.j].cy < lay[c.i].cy ? -1 : 1;
+        lay[c.j].cy = Math.min(0.97, Math.max(0.03, lay[c.j].cy + up * 0.02));
+        if (lay[c.j].cy <= 0.03 || lay[c.j].cy >= 0.97) lay[c.j].cx = Math.min(0.97, Math.max(0.03, lay[c.j].cx + (b.cx >= a.cx ? 0.02 : -0.02)));
+      }
+    }
     if (!lay) {
       const grid = analyse(img);
       const faces = items.map((b) => b.face || (b.face = findFace(grid, b.x)));
       // try full size first; if a balloon would have to sit on a face, letter smaller and try again
-      for (const sc of [1, 0.85, 0.72]) {
+      let worst = 0;
+      for (const sc of [1, 0.85, 0.72, 0.6]) {
         if (sc !== scale) { scale = sc; ({ svg, boxes } = build()); }
-        lay = []; let worst = 0;
+        lay = []; worst = 0;
         const placed = [];
         items.forEach((b, i) => {
           // tall manga oval first; wider shapes if they fit clear space better
@@ -272,6 +290,8 @@ export function mountBubbles(wrap, img, items, { saved, onLayout, onMove } = {})
         });
         if (worst < 6) break;
       }
+      // still no room for every line without overlap (small picture, long lines): keep only the latest line
+      if (worst >= 50 && items.length > 1) { items = items.slice(-1); saved = null; scale = 1; return run(); }
       onLayout?.(lay);
     }
     const groups = Object.fromEntries(['rim', 'ink', 'paper', 'dash', 'cap', 'scribble'].map((k) => { const g = document.createElementNS(NS, 'g'); g.setAttribute('class', `sb-${k}`); svg.append(g); return [k, g]; }));
@@ -309,6 +329,8 @@ export function mountBubbles(wrap, img, items, { saved, onLayout, onMove } = {})
       };
     });
   };
-  if (img.complete && img.naturalWidth) requestAnimationFrame(run); else img.addEventListener('load', () => requestAnimationFrame(run), { once: true });
+  const go = () => (document.fonts?.ready || Promise.resolve()).then(() => requestAnimationFrame(() => { if (wrap.isConnected) run(); }));
+  if (img.complete && img.naturalWidth) go(); else img.addEventListener('load', go, { once: true });
+  try { document.fonts?.addEventListener('loadingdone', () => { if (wrap.isConnected) run(); }, { once: true }); } catch {}
   return run;
 }

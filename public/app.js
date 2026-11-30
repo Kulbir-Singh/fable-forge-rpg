@@ -2198,7 +2198,7 @@ function bubbleLayer(m, p) {
   const keep = (lay, manual) => { const all = bubbleStore(); all[p.id] = { ...(all[p.id] || {}), lay: { key, items: lay, manual: !!manual } }; bubbleSave(all); };
   requestAnimationFrame(() => {
     const img = wrap.parentElement?.querySelector('img.art');
-    if (img) mountBubbles(wrap, img, bs, { saved: stored?.key === key ? stored.items : null, onLayout: (l) => keep(l), onMove: (l) => keep(l, true) });
+    if (img) mountBubbles(wrap, img, bs, { saved: stored?.key === key ? stored.items : null, manual: !!stored?.manual, onLayout: (l) => keep(l), onMove: (l) => keep(l, true) });
   });
   return wrap;
 }
