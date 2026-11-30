@@ -518,26 +518,21 @@ textarea.mono { font-family: ui-monospace, Menlo, monospace; font-size: 12px; }
 .wardrow { border-top: 1px solid rgba(255,255,255,.08); padding: 8px 0; display: grid; gap: 5px; }
 .wardrow .chips { display: flex; flex-wrap: wrap; gap: 5px; }
 
-/* v38 — manga-style speech bubbles over pictures */
+/* v39 — manga speech bubbles: one SVG outline per balloon (tail included), lettering on top */
 .artframe { position: relative; display: block; }
 .artframe .art { display: block; }
-.sbubs { position: absolute; inset: 0; pointer-events: none; }
-.sbub { position: absolute; transform: translateX(-50%); max-width: 44%; min-width: 20%; pointer-events: auto; cursor: pointer;
-  background: #fff; color: #111; border: 2.5px solid #111; border-radius: 50%; padding: 1em 1.25em; text-align: center;
-  font: 700 clamp(10px, 2.7vw, 14px)/1.15 "Comic Neue", "Comic Sans MS", "Chalkboard SE", sans-serif; text-transform: uppercase; letter-spacing: .01em;
-  filter: drop-shadow(0 0 1.5px rgba(255,255,255,.9)); overflow-wrap: anywhere; }
-.sbub .stext { position: relative; z-index: 2; display: block; }
-/* the pointed tail that curves down toward whoever is talking */
-.sbub .stail { position: absolute; z-index: 1; top: calc(100% - 4px); width: 18px; height: 22px; background: center / 100% 100% no-repeat url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 30 34'%3E%3Cpath d='M2,0 C8,12 6,24 0,33 C12,26 22,14 28,0' fill='white' stroke='black' stroke-width='2.6' stroke-linejoin='round'/%3E%3Crect x='3.5' y='0' width='23' height='3.2' fill='white'/%3E%3C/svg%3E"); }
-.sbub.tail-mid .stail { left: 42%; }
-.sbub.tail-left .stail { left: 26%; transform: scaleX(-1); }
-.sbub.tail-right .stail { right: 26%; }
-/* whispers: dashed outline, smaller lowercase-ish */
-.sbub.whisper { border-style: dashed; font-weight: 400; font-style: italic; }
-.sbub.whisper .stail { opacity: .9; }
-/* shouts: spiky burst, punchy lettering */
-.sbub.shout { border: 0; border-radius: 0; background: center / 100% 100% no-repeat url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 200 120' preserveAspectRatio='none'%3E%3Cpolygon points='197.0,60.0 176.8,66.5 193.1,76.1 170.6,78.9 181.6,90.8 158.6,89.9 163.5,103.1 142.0,98.4 140.3,111.8 121.9,103.8 113.8,116.4 100.0,105.6 86.2,116.4 78.1,103.8 59.7,111.8 58.0,98.4 36.5,103.1 41.4,89.9 18.4,90.8 29.4,78.9 6.9,76.1 23.2,66.5 3.0,60.0 23.2,53.5 6.9,43.9 29.4,41.1 18.4,29.2 41.4,30.1 36.5,16.9 58.0,21.6 59.7,8.2 78.1,16.2 86.2,3.6 100.0,14.4 113.8,3.6 121.9,16.2 140.3,8.2 142.0,21.6 163.5,16.9 158.6,30.1 181.6,29.2 170.6,41.1 193.1,43.9 176.8,53.5' fill='white' stroke='black' stroke-width='3' stroke-linejoin='miter' vector-effect='non-scaling-stroke'/%3E%3C/svg%3E"); padding: 1.5em 1.8em;
-  font: 400 clamp(12px, 3.3vw, 17px)/1.05 "Bangers", "Impact", sans-serif; letter-spacing: .04em; }
-.sbub.shout .stail { top: calc(100% - 10px); }
+.sbubs { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
+.sbsvg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+.sbsvg .o { fill: none; stroke: #111; stroke-width: 5; stroke-linejoin: round; }
+.sbsvg .o.shout { stroke-linejoin: miter; stroke-width: 5.5; }
+.sbsvg .o.whisper { stroke-dasharray: 7 6; stroke-width: 4.4; }
+.sbsvg .f { fill: #fff; stroke: none; }
+.sbsvg .sbstroke { filter: drop-shadow(0 0 1.2px rgba(255,255,255,.95)); }
+.stext { position: absolute; pointer-events: auto; touch-action: none; cursor: grab; user-select: none; -webkit-user-select: none;
+  color: #111; text-align: center; text-transform: uppercase; overflow-wrap: anywhere; hyphens: auto;
+  font: 700 1em/1.12 "Comic Neue", "Comic Sans MS", "Chalkboard SE", sans-serif; letter-spacing: .01em; }
+.stext.whisper { font-weight: 400; font-style: italic; opacity: .85; }
+.stext.shout { font: 400 1.18em/1.02 "Bangers", "Impact", sans-serif; letter-spacing: .05em; }
+.stext:active { cursor: grabbing; }
 .veiled .sbubs { display: none; }
 .pictools .tool.on { opacity: .85; }

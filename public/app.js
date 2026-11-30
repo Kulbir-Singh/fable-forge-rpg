@@ -1,6 +1,7 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import { deriveKey, encrypt, decrypt, newSalt, makeKeyCheck, verifyKeyCheck } from './crypto.js';
 import { normalizeImport, summarize, EXAMPLE, fillNames, lenientParse } from './importer.js';
+import { mountBubbles } from './bubbles.js';
 import { segmentSpeech, speechPlan, pickSeed, guessSex, SEED_POOLS, KOKORO, KOKORO_NARRATOR, kokoroLabel, pickKokoro, wav16 } from './voices.js';
 
 // ---------- backend: the Netlify copy sends its /api calls to Render (no 30-second limit) when it's awake ----------
@@ -2189,9 +2190,15 @@ function bubblesFor(m, p) {
 function bubbleLayer(m, p) {
   const bs = bubblesFor(m, p);
   if (!bs.length) return null;
-  return h('div', { class: 'sbubs', onclick: (ev) => { ev.stopPropagation(); toggleBubbles(p.id); } },
-    ...bs.map((b) => h('div', { class: `sbub ${b.kind} tail-${b.tail}`, style: `left:${(b.x * 100).toFixed(1)}%;top:${b.row ? 19 : 3}%`, title: b.who === S.char?.name ? 'You' : b.who },
-      h('span', { class: 'stail' }), h('span', { class: 'stext' }, b.text))));
+  const key = bs.map((b) => `${b.kind}:${b.text}`).join('|');
+  const stored = bubbleStore()[p.id]?.lay;
+  const wrap = h('div', { class: 'sbubs', title: 'Drag a bubble to move it' });
+  const keep = (lay, manual) => { const all = bubbleStore(); all[p.id] = { ...(all[p.id] || {}), lay: { key, items: lay, manual: !!manual } }; bubbleSave(all); };
+  requestAnimationFrame(() => {
+    const img = wrap.parentElement?.querySelector('img.art');
+    if (img) mountBubbles(wrap, img, bs, { saved: stored?.key === key ? stored.items : null, onLayout: (l) => keep(l), onMove: (l) => keep(l, true) });
+  });
+  return wrap;
 }
 const hasSpeech = (m) => /["“”]/.test(m.text || '');
 
