@@ -509,3 +509,7 @@ textarea.mono { font-family: ui-monospace, Menlo, monospace; font-size: 12px; }
 .timeline li { margin: 4px 0; line-height: 1.35; }
 .timeline .x { margin-left: 6px; }
 .painting { padding: 10px 0; display: flex; align-items: center; gap: 6px; }
+.pictools { display: flex; gap: 6px; justify-content: flex-end; margin: 4px 0 2px; }
+.pictools .tool { font-size: 13px; padding: 4px 10px; }
+.artwrap.veiled .pictools { filter: none; }
+.artwrap .pictools { position: relative; z-index: 2; }

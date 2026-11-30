@@ -1008,6 +1008,13 @@ function drawStory() {
         h('img', { class: 'art', src: p.url, alt: m.meta?.selfies?.[p.id] ? `Selfie from ${m.meta.selfies[p.id]}` : 'Scene illustration',
           onclick: m.meta?.selfies?.[p.id] ? (ev) => { if (ev.currentTarget.closest('.veiled')) return; S.lightbox = { url: p.url, caption: `📸 ${m.meta.selfies[p.id]}` }; draw(); } : null }),
         m.meta?.selfies?.[p.id] ? h('figcaption', { class: 'muted small' }, `📸 Selfie from ${m.meta.selfies[p.id]}`) : null,
+        // always-visible quick actions under a scene picture
+        !m.meta?.selfies?.[p.id] ? h('div', { class: 'pictools' },
+          h('button', { class: 'tool', disabled: !!S.painting, title: 'Paint a new version of this picture',
+            onclick: (ev) => { ev.stopPropagation(); pictureScene(m, { replaceId: p.id, quiet: true }); } }, S.paintingFor === m.id ? '🎨 Painting…' : '↻ Regenerate'),
+          h('button', { class: 'tool', disabled: !!S.painting, title: 'Change the shot or the prompt, then repaint',
+            onclick: (ev) => { ev.stopPropagation(); illustrate(m, p.id); } }, '✎ Adjust'),
+          h('button', { class: 'tool', onclick: (ev) => { ev.stopPropagation(); if (ev.currentTarget.closest('.veiled')) return; S.lightbox = { url: p.url, caption: 'Scene' }; draw(); } }, '⤢')) : null,
         S.selected === m.id && !S.busy && !S.painting ? h('div', { class: 'tools' },
           h('button', { class: 'tool', onclick: () => { S.lightbox = { url: p.url, caption: 'Scene' }; draw(); } }, '⤢ View'),
           h('button', { class: 'tool', onclick: () => illustrate(m, p.id) }, '↻ Regenerate picture'),
