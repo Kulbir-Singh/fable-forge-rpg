@@ -7,6 +7,10 @@ import { extname, join, normalize, resolve } from 'node:path';
 import { Readable } from 'node:stream';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
+// No 30-second limit here, so the generous budgets apply unless set otherwise in the host's settings.
+process.env.TURN_BUDGET_MS ||= '240000';
+process.env.NARRATION_BUDGET_MS ||= '180000';
+process.env.BRAINSTORM_BUDGET_MS ||= '120000';
 const root = fileURLToPath(new URL('.', import.meta.url));
 const PUBLIC = resolve(root, 'public'), FUNCS = resolve(root, 'netlify/functions');
 
@@ -64,12 +68,27 @@ async function runFunction(handler, req, res, url) {
   res.end();
 }
 
+// The Netlify copy of the app sends its /api calls here (no 30-second limit), so allow it across origins.
+const ALLOWED = new Set(String(process.env.CORS_ORIGINS || 'https://fable-forge-rpg.netlify.app').split(',').map((x) => x.trim()).filter(Boolean));
+function cors(req, res) {
+  const o = req.headers.origin;
+  if (!o || !ALLOWED.has(o)) return false;
+  res.setHeader('Access-Control-Allow-Origin', o);
+  res.setHeader('Vary', 'Origin');
+  res.setHeader('Access-Control-Allow-Headers', 'authorization, content-type, x-client-info, apikey');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+  res.setHeader('Access-Control-Max-Age', '86400');
+  return true;
+}
+
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
+  const allowed = cors(req, res);
+  if (req.method === 'OPTIONS') { res.writeHead(allowed ? 204 : 403).end(); return; }
   const proto = req.headers['x-forwarded-proto'] || 'http';
   const full = new URL(url.pathname + url.search, `${proto}://${req.headers.host || 'localhost'}`);
   try {
-    if (url.pathname === '/healthz') { res.writeHead(200).end('ok'); return; }
+    if (url.pathname === '/healthz') { res.writeHead(200, { 'content-type': 'text/plain', 'cache-control': 'no-store' }).end('ok'); return; }
     const handler = routes.get(url.pathname.replace(/\/+$/, ''));
     if (handler) return await runFunction(handler, req, res, full);
     if (url.pathname.startsWith('/api/')) { res.writeHead(404, { 'content-type': 'application/json' }).end('{"error":"Not found"}'); return; }

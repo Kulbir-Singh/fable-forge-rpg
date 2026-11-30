@@ -3,6 +3,34 @@ import { deriveKey, encrypt, decrypt, newSalt, makeKeyCheck, verifyKeyCheck } fr
 import { normalizeImport, summarize, EXAMPLE, fillNames, lenientParse } from './importer.js';
 import { segmentSpeech, speechPlan, pickSeed, guessSex, SEED_POOLS, KOKORO, KOKORO_NARRATOR, kokoroLabel, pickKokoro, wav16 } from './voices.js';
 
+// ---------- backend: the Netlify copy sends its /api calls to Render (no 30-second limit) when it's awake ----------
+const RENDER_API = 'https://fable-forge-rpg.onrender.com';
+const apiPref = () => { try { return localStorage.getItem('ff_backend') || 'auto'; } catch { return 'auto'; } }; // auto | render | here
+const backend = { base: '', state: 'here', checked: 0 };
+const onNetlify = /\.netlify\.app$/.test(location.hostname);
+async function probeRender() {
+  if (!onNetlify || apiPref() === 'here') { backend.base = ''; backend.state = 'here'; return; }
+  backend.state = backend.base ? 'render' : 'waking';
+  try {
+    const r = await origFetch(`${RENDER_API}/healthz`, { cache: 'no-store', signal: AbortSignal.timeout(6000) });
+    if (r.ok) { backend.base = RENDER_API; backend.state = 'render'; return; }
+  } catch { /* asleep (free plan) or unreachable */ }
+  backend.base = ''; backend.state = 'waking';
+  setTimeout(probeRender, 20000); // keep nudging it awake; switch over once it answers
+}
+const origFetch = window.fetch.bind(window);
+window.fetch = async (url, opts) => {
+  if (typeof url === 'string' && url.startsWith('/api/') && backend.base) {
+    try { return await origFetch(backend.base + url, opts); }
+    catch (e) {
+      if (opts?.signal?.aborted) throw e;
+      backend.base = ''; backend.state = 'waking'; setTimeout(probeRender, 5000); // Render hiccup: use this site's backend meanwhile
+    }
+  }
+  return origFetch(url, opts);
+};
+probeRender();
+
 const DEFAULT_TRAITS = [
   { name: 'Courage',    description: 'Faces danger head-on.',           keywords: ['fight', 'charge', 'protect', 'defend', 'stand my ground', 'brave'] },
   { name: 'Compassion', description: 'Cares for others, even enemies.', keywords: ['help', 'heal', 'comfort', 'spare', 'share', 'forgive'] },
@@ -3627,6 +3655,10 @@ function settingsSheet() {
       h('span', {}, `${settings.readSpeed.toFixed(2)}×`)) : null,
     h('label', { class: 'muted small block' }, h('input', { type: 'checkbox', checked: settings.autoRead, onchange: (e) => { settings.autoRead = e.target.checked; } }), 'Read new passages aloud automatically'),
     h('h3', {}, 'Art'),
+    onNetlify ? [h('div', { class: 'muted small' }, 'Server'),
+      segmented(apiPref(), [['auto', 'Render (no time limit)'], ['here', 'Netlify']], (v) => { try { localStorage.setItem('ff_backend', v); } catch {} probeRender().then(draw); draw(); }),
+      h('p', { class: 'muted small' }, backend.state === 'render' ? '✓ Using Render — long passages and checks run in full.'
+        : backend.state === 'waking' ? '⏳ Render is waking up (free plan, up to a minute) — using Netlify until it answers.' : 'Using Netlify (30-second limit per request).')] : null,
     h('div', { class: 'muted small' }, 'Art style'),
     h('select', { onchange: (ev) => { settings.artStyle = ev.target.value; S.notice = 'Art style saved — it applies to the next picture.'; draw(); } },
       ...[['anime', 'Anime (clean, vibrant)'], ['screencap', 'Anime screencap (TV look)'], ['soft', 'Soft anime illustration'], ['vivid', 'Anime game CG (dramatic light)'],
