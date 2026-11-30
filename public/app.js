@@ -2162,7 +2162,9 @@ function shortLine(t, max = 90) {
 // What kind of line it is, from how it's said: shouts get a spiky burst, whispers a dashed outline, the rest a plain oval.
 function lineKind(text, full) {
   const at = full.indexOf(text), after = at >= 0 ? full.slice(at + text.length, at + text.length + 70) : '';
+  if (/^\s*[,.]?\s*(?:\S+\s+){0,3}(?:think|thinks|thought|wonder|wonders|wondered)\b/i.test(after)) return 'thought';
   if (/\b(whisper|murmur|breath|mutter|hush|softly|quietly|under (?:his|her|their|your) breath)/i.test(after)) return 'whisper';
+  if (/\b(gasp|moan|sob|stammer|stutter|tremble|trembling|shaky|shaking|pant|whimper|choke|squeak)/i.test(after) || /\b(\w)-\1\w*/i.test(text)) return 'shaky';
   if (/!\s*["”]?\s*$/.test(text) && (/!!|[A-Z]{4,}/.test(text) || /\b(shout|yell|scream|roar|bark|snap|cry out|cries out|bellow|shriek)/i.test(after))) return 'shout';
   if (/\b(shout|yell|scream|roar|bellow|shriek)/i.test(after)) return 'shout';
   return 'talk';

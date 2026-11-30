@@ -66,7 +66,7 @@ function findFace(grid, x) {
 
 function costOf(grid, faces, placed, b, cx, cy, rx, ry, W, H) {
   // in fractions of the picture
-  const fx = rx / W, fy = ry / H;
+  const ext = b.kind === 'shout' ? 1.5 : b.kind === 'thought' ? 1.2 : 1.1, fx = (rx * ext) / W, fy = (ry * ext) / H;
   if (cx - fx < 0.015 || cx + fx > 0.985 || cy - fy < 0.012 || cy + fy > 0.985) return Infinity;
   let cost = 0;
   // faces: hard no (any face — covering the listener's face is just as bad)
@@ -79,7 +79,7 @@ function costOf(grid, faces, placed, b, cx, cy, rx, ry, W, H) {
   for (const q of placed) {
     const ox = Math.max(0, Math.min(cx + fx, q.cx + q.fx) - Math.max(cx - fx, q.cx - q.fx));
     const oy = Math.max(0, Math.min(cy + fy, q.cy + q.fy) - Math.max(cy - fy, q.cy - q.fy));
-    if (ox > -0.01 && oy > -0.01) cost += 10;
+    if (ox > -0.015 && oy > -0.015) cost += 10;
   }
   // busy / skin areas cost more (bodies, hands, props)
   if (grid) {
@@ -101,32 +101,112 @@ function costOf(grid, faces, placed, b, cx, cy, rx, ry, W, H) {
   return cost;
 }
 
-function burstPath(cx, cy, rx, ry) {
-  const n = 18, pts = [];
-  for (let i = 0; i < n * 2; i++) {
-    const a = (Math.PI * 2 * i) / (n * 2) + 0.08, k = i % 2 ? 0.8 : 1.04 + ((i * 37) % 7) / 60;
-    pts.push(`${(cx + Math.cos(a) * rx * k).toFixed(1)},${(cy + Math.sin(a) * ry * k).toFixed(1)}`);
+// ---------- hand-drawn balloon shapes ----------
+// Every balloon gets its own small wobble (seeded from its words, so it keeps its shape between redraws),
+// a brush-like ink line that is heavier on the lower right, and a thin white outer rim so it reads on any art.
+function rng(seed) { let x = seed >>> 0 || 1; return () => ((x = Math.imul(x ^ (x >>> 15), 0x2c1b3c6d) ^ (x + 0x6d2b79f5)) >>> 0) / 4294967296; }
+function hashOf(s) { let h = 2166136261; for (const c of String(s)) h = Math.imul(h ^ c.charCodeAt(0), 16777619); return h >>> 0; }
+const f1 = (n) => n.toFixed(1);
+// smooth closed curve through points (Catmull–Rom → cubic Bézier)
+function smooth(pts) {
+  const n = pts.length; let d = `M${f1(pts[0].x)},${f1(pts[0].y)}`;
+  for (let i = 0; i < n; i++) {
+    const p0 = pts[(i - 1 + n) % n], p1 = pts[i], p2 = pts[(i + 1) % n], p3 = pts[(i + 2) % n];
+    d += `C${f1(p1.x + (p2.x - p0.x) / 6)},${f1(p1.y + (p2.y - p0.y) / 6)} ${f1(p2.x - (p3.x - p1.x) / 6)},${f1(p2.y - (p3.y - p1.y) / 6)} ${f1(p2.x)},${f1(p2.y)}`;
   }
-  return `M${pts.join('L')}Z`;
+  return d + 'Z';
 }
-function ovalPath(cx, cy, rx, ry) {
-  return `M${cx - rx},${cy}a${rx},${ry} 0 1,0 ${rx * 2},0a${rx},${ry} 0 1,0 ${-rx * 2},0Z`;
+const sharp = (pts) => `M${pts.map((p) => `${f1(p.x)},${f1(p.y)}`).join('L')}Z`;
+// a rounded, slightly lumpy "squircle" blob — rounder than a box, flatter than an oval
+function blobPts(cx, cy, rx, ry, r, grow = 0, lump = 0.045) {
+  const n = 40, ph = [r() * 6.28, r() * 6.28], amp = [lump, lump * 0.6], pts = [];
+  for (let i = 0; i < n; i++) {
+    const t = (i / n) * Math.PI * 2, c = Math.cos(t), s = Math.sin(t);
+    const e = 2.6, k = 1 + amp[0] * Math.sin(2 * t + ph[0]) + amp[1] * Math.sin(3 * t + ph[1]);
+    const x = Math.sign(c) * Math.abs(c) ** (2 / e), y = Math.sign(s) * Math.abs(s) ** (2 / e);
+    // ink is heavier toward the lower right, like a brush pulled down-right
+    const g = grow ? grow * (1 + 0.6 * Math.max(0, Math.cos(t - 0.8))) : 0;
+    pts.push({ x: cx + x * (rx * k + g), y: cy + y * (ry * k + g) });
+  }
+  return pts;
 }
-// A curved wedge from inside the balloon toward the mouth, stopping about halfway there.
-function tailPath(cx, cy, rx, ry, mx, my) {
+// shouting: an irregular burst — spikes of different lengths and widths, some leaning
+function burstPts(cx, cy, rx, ry, r, grow = 0) {
+  const pts = []; let t = r() * 0.5;
+  while (t < Math.PI * 2 - 0.15) {
+    const step = 0.22 + r() * 0.32, spike = 1.16 + r() * 0.42, lean = (r() - 0.5) * step * 0.6;
+    const inner = 0.86 + r() * 0.08;
+    pts.push({ x: cx + Math.cos(t) * (rx * inner + grow), y: cy + Math.sin(t) * (ry * inner + grow) });
+    const ts = t + step / 2 + lean;
+    pts.push({ x: cx + Math.cos(ts) * (rx * spike + grow * 1.6), y: cy + Math.sin(ts) * (ry * spike + grow * 1.6) });
+    t += step;
+  }
+  return pts;
+}
+// thinking: a scalloped cloud
+function cloudPath(cx, cy, rx, ry, r, grow = 0) {
+  const n = 9 + Math.floor(r() * 3), pts = [];
+  for (let i = 0; i < n; i++) { const t = (i / n) * Math.PI * 2 + 0.2; pts.push({ x: cx + Math.cos(t) * (rx + grow), y: cy + Math.sin(t) * (ry + grow) }); }
+  let d = `M${f1(pts[0].x)},${f1(pts[0].y)}`;
+  for (let i = 0; i < n; i++) {
+    const a = pts[i], b = pts[(i + 1) % n], len = Math.hypot(b.x - a.x, b.y - a.y), bulge = len * (0.55 + r() * 0.12);
+    d += `A${f1(bulge)},${f1(bulge)} 0 0,1 ${f1(b.x)},${f1(b.y)}`;
+  }
+  return d + 'Z';
+}
+// a short, curved tail: thin and swept, like a pen flick, aimed at the mouth and stopping well short of it
+function tailPts(cx, cy, rx, ry, mx, my, kind, grow = 0) {
   const dx = mx - cx, dy = my - cy, len = Math.hypot(dx, dy) || 1, ux = dx / len, uy = dy / len;
-  // where the straight line leaves the ellipse
   const tEdge = 1 / Math.sqrt((ux * ux) / (rx * rx) + (uy * uy) / (ry * ry));
-  const reach = Math.max(Math.min(rx, ry) * 0.32, Math.min((len - tEdge) * 0.5, Math.min(rx, ry) * 1.1));
-  const tip = { x: cx + ux * (tEdge + reach), y: cy + uy * (tEdge + reach) };
-  const base = tEdge * 0.6, half = Math.min(rx, ry) * 0.26, px = -uy, py = ux;
+  const reach = Math.max(Math.min(rx, ry) * 0.38, Math.min((len - tEdge) * 0.45, Math.min(rx, ry) * 0.85));
+  const px = -uy, py = ux, half = Math.min(rx, ry) * (kind === 'shout' ? 0.2 : 0.13) + grow * 0.6, base = tEdge * 0.72;
+  const tip = { x: cx + ux * (tEdge + reach + grow) + px * reach * 0.22, y: cy + uy * (tEdge + reach + grow) + py * reach * 0.22 };
   const b1 = { x: cx + ux * base + px * half, y: cy + uy * base + py * half };
   const b2 = { x: cx + ux * base - px * half, y: cy + uy * base - py * half };
-  // bend the wedge a little, like a brush stroke
-  const bend = half * 0.55, mid = tEdge + reach * 0.55;
-  const c1 = { x: cx + ux * mid + px * (half * 0.35 + bend), y: cy + uy * mid + py * (half * 0.35 + bend) };
-  const c2 = { x: cx + ux * mid - px * (half * 0.35 - bend), y: cy + uy * mid - py * (half * 0.35 - bend) };
-  return `M${b1.x.toFixed(1)},${b1.y.toFixed(1)}Q${c1.x.toFixed(1)},${c1.y.toFixed(1)} ${tip.x.toFixed(1)},${tip.y.toFixed(1)}Q${c2.x.toFixed(1)},${c2.y.toFixed(1)} ${b2.x.toFixed(1)},${b2.y.toFixed(1)}Z`;
+  if (kind === 'shout') return sharp([b1, tip, b2]);
+  const sweep = reach * 0.28, mid = tEdge + reach * 0.5;
+  const c1 = { x: cx + ux * mid + px * (half * 0.5 + sweep), y: cy + uy * mid + py * (half * 0.5 + sweep) };
+  const c2 = { x: cx + ux * mid + px * (sweep - half * 0.2), y: cy + uy * mid + py * (sweep - half * 0.2) };
+  return `M${f1(b1.x)},${f1(b1.y)}Q${f1(c1.x)},${f1(c1.y)} ${f1(tip.x)},${f1(tip.y)}Q${f1(c2.x)},${f1(c2.y)} ${f1(b2.x)},${f1(b2.y)}Z`;
+}
+// thought trail: little bubbles getting smaller toward the head
+function thoughtDots(cx, cy, rx, ry, mx, my) {
+  const dx = mx - cx, dy = my - cy, len = Math.hypot(dx, dy) || 1, ux = dx / len, uy = dy / len;
+  const tEdge = 1 / Math.sqrt((ux * ux) / (rx * rx) + (uy * uy) / (ry * ry)), m = Math.min(rx, ry);
+  return [0.18, 0.12, 0.075].map((k, i) => { const d = tEdge + m * (0.28 + i * 0.36); return { x: cx + ux * d, y: cy + uy * d, r: m * k }; });
+}
+const circ = (c, g = 0) => `M${f1(c.x - c.r - g)},${f1(c.y)}a${f1(c.r + g)},${f1(c.r + g)} 0 1,0 ${f1(2 * (c.r + g))},0a${f1(c.r + g)},${f1(c.r + g)} 0 1,0 ${f1(-2 * (c.r + g))},0Z`;
+
+// All the layers for one balloon, bottom to top: white rim, ink, paper, and any line work drawn on top.
+function balloonLayers(b, cx, cy, rx, ry, mx, my, lw) {
+  const seed = hashOf(b.text), R = () => rng(seed), out = [];
+  const add = (cls, d) => out.push({ cls, d });
+  const ink = lw, rim = lw * 1.3;
+  if (b.kind === 'thought') {
+    const dots = thoughtDots(cx, cy, rx, ry, mx, my);
+    for (const [cls, g] of [['rim', ink + rim], ['ink', ink], ['paper', 0]]) { add(cls, cloudPath(cx, cy, rx, ry, R(), g)); dots.forEach((c) => add(cls, circ(c, g))); }
+    return out;
+  }
+  if (b.kind === 'whisper') {
+    const tail = (g) => tailPts(cx, cy, rx, ry, mx, my, 'talk', g);
+    add('rim', smooth(blobPts(cx, cy, rx, ry, R(), rim + ink))); add('rim', tail(ink + rim));
+    add('ink', tail(ink * 0.8));
+    add('paper', smooth(blobPts(cx, cy, rx, ry, R())));
+    add('dash', smooth(blobPts(cx, cy, rx, ry, R())));
+    add('cap', tail(0)); // the tail's paper covers the dashes where it leaves the balloon
+    return out;
+  }
+  const pts = b.kind === 'shout' ? burstPts : blobPts, join = b.kind === 'shout' ? sharp : smooth;
+  const body = (g) => join(pts(cx, cy, rx, ry, R(), g));
+  const tail = (g) => tailPts(cx, cy, rx, ry, mx, my, b.kind, g);
+  add('rim', body(ink * 1.3 + rim)); add('rim', tail(ink + rim));
+  add('ink', body(ink * 1.3)); add('ink', tail(ink));
+  add('paper', body(0)); add('paper', tail(0));
+  if (b.kind === 'shaky') { // a second, looser pen line, like a nervous scribble
+    add('scribble', smooth(blobPts(cx + lw, cy - lw * 0.6, rx * 1.05, ry * 1.07, rng(seed + 7), 0, 0.07)));
+    add('scribble', smooth(blobPts(cx - lw * 0.8, cy + lw * 0.5, rx * 1.09, ry * 1.03, rng(seed + 13), 0, 0.08)));
+  }
+  return out;
 }
 
 // items: [{ text, kind: talk|shout|whisper, x (speaker column 0..1) }]
@@ -187,26 +267,23 @@ export function mountBubbles(wrap, img, items, { saved, onLayout, onMove } = {})
           el.style.width = `${widthFor(b, i)}px`; boxes[i].w = el.offsetWidth; boxes[i].h = el.offsetHeight;
           const { rx, ry } = size(b, i);
           worst = Math.max(worst, best.c);
-          placed.push({ cx: best.cx, cy: best.cy, fx: rx / W, fy: ry / H });
+          { const ext = b.kind === 'shout' ? 1.5 : b.kind === 'thought' ? 1.2 : 1.1; placed.push({ cx: best.cx, cy: best.cy, fx: (rx * ext) / W, fy: (ry * ext) / H }); }
           lay.push({ cx: best.cx, cy: best.cy, mx: b.face.x, my: Math.min(0.97, b.face.y + 0.06), s: scale, w: best.wm });
         });
         if (worst < 6) break;
       }
       onLayout?.(lay);
     }
-    const strokeG = document.createElementNS(NS, 'g'), fillG = document.createElementNS(NS, 'g');
-    strokeG.setAttribute('class', 'sbstroke'); fillG.setAttribute('class', 'sbfill');
-    svg.append(strokeG, fillG);
+    const groups = Object.fromEntries(['rim', 'ink', 'paper', 'dash', 'cap', 'scribble'].map((k) => { const g = document.createElementNS(NS, 'g'); g.setAttribute('class', `sb-${k}`); svg.append(g); return [k, g]; }));
     const dims = items.map(size);
+    const lw = Math.max(1.2, Math.min(2.6, W * 0.0042));
     const paint = () => {
-      strokeG.replaceChildren(); fillG.replaceChildren();
+      for (const g of Object.values(groups)) g.replaceChildren();
       items.forEach((b, i) => {
         const L = lay[i], { rx, ry } = dims[i], cx = L.cx * W, cy = L.cy * H;
-        const body = b.kind === 'shout' ? burstPath(cx, cy, rx * 1.08, ry * 1.12) : ovalPath(cx, cy, rx, ry);
-        const tail = tailPath(cx, cy, rx, ry, L.mx * W, L.my * H);
-        // outline layer (thick stroke) under a fill layer: the union keeps one clean outline, no seam at the tail
-        for (const [g, cls] of [[strokeG, `o ${b.kind}`], [fillG, `f ${b.kind}`]]) {
-          for (const d of [body, tail]) { const p = document.createElementNS(NS, 'path'); p.setAttribute('d', d); p.setAttribute('class', cls); g.append(p); }
+        for (const { cls, d } of balloonLayers(b, cx, cy, rx, ry, L.mx * W, L.my * H, lw)) {
+          const p = document.createElementNS(NS, 'path'); p.setAttribute('d', d); p.setAttribute('class', cls);
+          groups[cls].append(p);
         }
         const t = boxes[i].el;
         t.style.left = `${cx - boxes[i].w / 2}px`; t.style.top = `${cy - boxes[i].h / 2}px`;
