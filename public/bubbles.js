@@ -125,7 +125,7 @@ function blobPts(cx, cy, rx, ry, r, grow = 0, lump = 0.045) {
     const e = 2.6, k = 1 + amp[0] * Math.sin(2 * t + ph[0]) + amp[1] * Math.sin(3 * t + ph[1]);
     const x = Math.sign(c) * Math.abs(c) ** (2 / e), y = Math.sign(s) * Math.abs(s) ** (2 / e);
     // ink is heavier toward the lower right, like a brush pulled down-right
-    const g = grow ? grow * (1 + 0.6 * Math.max(0, Math.cos(t - 0.8))) : 0;
+    const g = grow ? grow * (1 + 0.35 * Math.max(0, Math.cos(t - 0.8))) : 0;
     pts.push({ x: cx + x * (rx * k + g), y: cy + y * (ry * k + g) });
   }
   return pts;
@@ -181,7 +181,7 @@ const circ = (c, g = 0) => `M${f1(c.x - c.r - g)},${f1(c.y)}a${f1(c.r + g)},${f1
 function balloonLayers(b, cx, cy, rx, ry, mx, my, lw) {
   const seed = hashOf(b.text), R = () => rng(seed), out = [];
   const add = (cls, d) => out.push({ cls, d });
-  const ink = lw, rim = lw * 1.3;
+  const ink = lw, rim = lw * 0.9;
   if (b.kind === 'thought') {
     const dots = thoughtDots(cx, cy, rx, ry, mx, my);
     for (const [cls, g] of [['rim', ink + rim], ['ink', ink], ['paper', 0]]) { add(cls, cloudPath(cx, cy, rx, ry, R(), g)); dots.forEach((c) => add(cls, circ(c, g))); }
@@ -199,8 +199,8 @@ function balloonLayers(b, cx, cy, rx, ry, mx, my, lw) {
   const pts = b.kind === 'shout' ? burstPts : blobPts, join = b.kind === 'shout' ? sharp : smooth;
   const body = (g) => join(pts(cx, cy, rx, ry, R(), g));
   const tail = (g) => tailPts(cx, cy, rx, ry, mx, my, b.kind, g);
-  add('rim', body(ink * 1.3 + rim)); add('rim', tail(ink + rim));
-  add('ink', body(ink * 1.3)); add('ink', tail(ink));
+  add('rim', body(ink * 1.1 + rim)); add('rim', tail(ink + rim));
+  add('ink', body(ink * 1.1)); add('ink', tail(ink));
   add('paper', body(0)); add('paper', tail(0));
   if (b.kind === 'shaky') { // a second, looser pen line, like a nervous scribble
     add('scribble', smooth(blobPts(cx + lw, cy - lw * 0.6, rx * 1.05, ry * 1.07, rng(seed + 7), 0, 0.07)));
@@ -276,7 +276,7 @@ export function mountBubbles(wrap, img, items, { saved, onLayout, onMove } = {})
     }
     const groups = Object.fromEntries(['rim', 'ink', 'paper', 'dash', 'cap', 'scribble'].map((k) => { const g = document.createElementNS(NS, 'g'); g.setAttribute('class', `sb-${k}`); svg.append(g); return [k, g]; }));
     const dims = items.map(size);
-    const lw = Math.max(1.2, Math.min(2.6, W * 0.0042));
+    const lw = Math.max(0.8, Math.min(1.6, W * 0.0026));
     const paint = () => {
       for (const g of Object.values(groups)) g.replaceChildren();
       items.forEach((b, i) => {
