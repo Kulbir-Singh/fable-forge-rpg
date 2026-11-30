@@ -14,6 +14,16 @@ const SFW_NEG = 'nsfw, nude, nudity, nipples, explicit, sex, ';
 const ADULT_NEG = 'loli, shota, child, kid, toddler, teenage, young child, petite child body, aged down, school uniform, ';
 const NSFW_NEG = 'mutation, bad hands, extra digit, fewer digits, bad proportions, deformed, disfigured, extra limbs, fused fingers, ';
 const QUALITY = 'masterpiece, best quality, highly detailed, absurdres, very aesthetic, no text';
+// Art styles (Settings → Art style). Anime by default.
+export const ART_STYLES = {
+  anime: { tags: 'anime coloring, cel shading, official art, clean lineart, vibrant colors, detailed eyes, beautiful detailed face', neg: 'realistic, photorealistic, photo, 3d, western cartoon, ' },
+  screencap: { tags: 'anime screencap, anime coloring, cel shading, flat color, detailed eyes', neg: 'realistic, photorealistic, photo, 3d, painting, ' },
+  soft: { tags: 'anime, illustration, soft shading, pastel colors, light particles, detailed eyes, dreamy', neg: 'realistic, photorealistic, photo, 3d, ' },
+  vivid: { tags: 'anime, game cg, dramatic lighting, rim lighting, depth of field, vibrant colors, highly detailed', neg: 'realistic, photorealistic, photo, flat color, ' },
+  manga: { tags: 'manga, monochrome, greyscale, screentones, ink lineart', neg: 'color, realistic, photo, 3d, ' },
+  semireal: { tags: 'semi-realistic, detailed shading, realistic lighting, painterly', neg: '3d render, ' },
+};
+const styleOf = (k) => ART_STYLES[k] || ART_STYLES.anime;
 const MODELS = { v45: 'nai-diffusion-4-5-full', v5: 'nai-diffusion-5-full' };
 const clip = (s, n) => String(s ?? '').slice(0, n);
 
@@ -48,20 +58,24 @@ async function planShot({ character, moment, passage, cast, only, adults = null,
       'using the closest tags from these lists — act: ' + SEX_TAGS.acts.join(', ') + '; position: ' + SEX_TAGS.positions.join(', ') + '; details: ' + SEX_TAGS.details.join(', ') + '; camera: ' + SEX_TAGS.camera.join(', ') +
       '. The story is explicit: draw sexual moments as they are, undressed as described, with explicit tags — do not tone them down, cover them up or cut away. Give the two people involved one shared action tag for it (e.g. "sex", "fellatio", "cunnilingus", "kissing") with source/target as fits. Set their "dress" to match (often nude or partly). Leave "sex" out if nothing sexual is happening.' : '') : '';
   const out = await glm(
-    'You are a storyboard artist planning ONE illustration of a story moment for NovelAI Diffusion. Reply with JSON only:\n' +
-    '{"moment": "one sentence: exactly what is happening", "setting": "tags: place, time of day, weather, key props", "camera": "tags: shot type and angle (e.g. cowboy shot, from side, close-up)", ' +
+    'You are a storyboard artist planning ONE anime-style illustration of a story moment for NovelAI Diffusion. Work in two steps inside one JSON reply.\n' +
+    'Step 1 — "summary": re-read the passage and describe the exact frame to draw in 3-5 plain sentences: where it is (room, objects, time of day, weather), ' +
+    'who is visible and exactly where each one is, their body position, what each is doing with their hands/body, what they are wearing at this instant, their expressions, and where the camera is. ' +
+    'Be literal and specific; only what the passage says or clearly implies.\n' +
+    'Step 2 — turn that summary into precise danbooru tags that NovelAI knows, field by field. Reply with JSON only:\n' +
+    '{"summary": "step 1", "moment": "one sentence: exactly what is happening", "setting": "tags: place, time of day, weather, key props", "camera": "tags: shot type and angle (e.g. cowboy shot, from side, close-up)", ' +
     '"lighting": "tags", "mood": "tags", "natural": "one plain sentence describing the composition and who does what", ' +
-    '"people": [{"name": "", "position": "far left|left|center|right|far right", "dress": "dressed|partly|underwear|topless|nude|covered", "clothing": "tags: what they are wearing right now (empty if nude)", "pose": "tags", "expression": "tags", "action": {"tag": "hug", "role": "source|target|mutual", "with": "name"} or null}]}\n' +
+    '"people": [{"name": "", "position": "far left|left|center|right|far right", "gaze": "tags: where they look (e.g. looking at another, looking at viewer, looking away, eyes closed)", "dress": "dressed|partly|underwear|topless|nude|covered", "clothing": "tags: what they are wearing right now (empty if nude)", "pose": "tags", "expression": "tags", "action": {"tag": "hug", "role": "source|target|mutual", "with": "name"} or null}]}\n' +
     'State of dress: read the passage carefully — if someone has taken clothes off, been undressed, is in the shower, in bed under the sheets, in a towel or only in underwear, say so ("dress"), and list only what they still wear ("clothing"). Otherwise "dressed", with their current outfit. Keep track of what came off earlier in the passage. ' +
-    (spicy ? '' : '') + 'Rules: only people from the allowed list, max 4, only those actually visible in this moment. Interactions use one shared action tag (e.g. hug, holding hands, pointing at another, grabbing another\'s wrist, slapping, kissing cheek, looking at another): the one doing it is "source", the one receiving it is "target", both doing it is "mutual". Put characters who face each other on opposite sides. No physical appearance details (hair, eyes, body) — those are added separately. Tags are danbooru-style.',
+    (spicy ? '' : '') + 'Rules: only people from the allowed list, max 4, only those actually visible in this moment. Interactions use one shared action tag (e.g. hug, holding hands, pointing at another, grabbing another\'s wrist, slapping, kissing cheek, looking at another): the one doing it is "source", the one receiving it is "target", both doing it is "mutual". Put characters who face each other on opposite sides. No physical appearance details (hair, eyes, body) — those are added separately. Tags are danbooru-style: specific, concrete, no sentences (e.g. "sitting on bed", "hand on another\'s cheek", "holding umbrella", "rain", "classroom", "night", "window"). Every tag must match the summary.',
     nsfwGuide.trim() + (nsfwGuide ? '\n' : '') + (outfits ? `What they were last wearing: ${outfits}\n` : '') + `Setting of the story: ${clip(character.genre, 80)}\nThe protagonist is ${clip(character.name, 60)} (refer to them by that name).\nAllowed people: ${names.join(', ')}\n` +
     (only?.length ? `The picture MUST show exactly: ${only.join(', ')}\n` : '') +
-    `Moment to draw: ${clip(moment, 800) || '(choose the single most visual moment of the passage)'}\n${passage ? `Passage for context:\n${clip(passage, 2500)}` : ''}`, 600, 0.5);
+    `Moment to draw: ${clip(moment, 800) || '(choose the single most visual moment of the passage)'}\n${passage ? `Passage for context:\n${clip(passage, 3500)}` : ''}`, 1100, 0.4);
   return cleanPlan(parseJson(out) || {}, names);
 }
 
-async function render({ input, chars, kind, ref, model, positions, nsfw = false }) {
-  const NEG = (nsfw ? ADULT_NEG + NSFW_NEG : SFW_NEG + ADULT_NEG) + NEGATIVE;
+async function render({ input, chars, kind, ref, model, positions, nsfw = false, style = 'anime' }) {
+  const NEG = (nsfw ? ADULT_NEG + NSFW_NEG : SFW_NEG + ADULT_NEG) + styleOf(style).neg + NEGATIVE;
   const [width, height] = kind === 'portrait' ? [832, 1216] : [1216, 832];
   const seed = Math.floor(Math.random() * 4294967295);
   const useCoords = !!positions && chars.length > 1;
@@ -130,7 +144,7 @@ export default async (req) => {
     if (kind === 'portrait') {
       const t = given ? clip(given, 1200) : (b.looks?.[character.name] || await appearanceTags(character));
       const c = characterCaption(t);
-      input = `${countTags([c.sex])}, solo, portrait, upper body, looking at viewer, ${c.caption.replace(/^(girl|boy|other),\s*/, '')}, very aesthetic, masterpiece, no text`;
+      input = `${countTags([c.sex])}, solo, portrait, upper body, looking at viewer, ${c.caption.replace(/^(girl|boy|other),\s*/, '')}, ${styleOf(b.artStyle).tags}, very aesthetic, masterpiece, no text`;
       ref = null;
     } else {
       plan = b.plan ? cleanPlan(b.plan, [character.name, ...cast.map((c) => c.name)])
@@ -166,7 +180,7 @@ export default async (req) => {
       const built = planToPrompt(plan, looks, { nsfw: explicitOk });
       chars = built.chars;
       // rating first, then who/what, then quality (the order NovelAI responds to best)
-      input = explicitOk ? `nsfw, ${built.base}, ${QUALITY}` : `${built.base}, very aesthetic, masterpiece, no text`;
+      input = explicitOk ? `nsfw, ${built.base}, ${styleOf(b.artStyle).tags}, ${QUALITY}` : `${built.base}, ${styleOf(b.artStyle).tags}, very aesthetic, masterpiece, no text`;
       if (!(chars.length === 1 && chars[0].name === character.name)) ref = null; // references blend into everyone
       // the player edited the full prompt: use their text (still adults-only, still no banned tags)
       if (b.edited && typeof b.edited === 'object') {
@@ -181,7 +195,7 @@ export default async (req) => {
     }
     const shown = kind === 'portrait' ? [character.name] : chars.map((c) => c.name);
     const nsfw = !!b.nsfw && kind !== 'portrait' && shown.length > 0 && shown.every((n) => Number(ages[n]) >= 18);
-    const out = await render({ input, chars, kind, ref, model, positions: true, nsfw });
+    const out = await render({ input, chars, kind, ref, model, positions: true, nsfw, style: b.artStyle });
     const notAdult = b.nsfw && kind !== 'portrait' ? shown.filter((n) => !(Number(ages[n]) >= 18)) : [];
     return json({ ...out, nsfw, ...(notAdult.length ? { notAdult } : {}), prompt: input, plan, characters: chars.map((c) => ({ name: c.name, caption: c.caption, x: c.x })),
       who: kind === 'portrait' ? [character.name] : chars.map((c) => c.name),

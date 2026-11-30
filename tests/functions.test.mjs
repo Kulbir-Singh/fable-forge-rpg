@@ -1151,3 +1151,44 @@ test('explicit pictures in an intimate moment: the planner is pushed to draw it,
   globalThis.planJson = null;
   assert.deepEqual(r.notAdult, ['Theo Park']); assert.equal(r.nsfw, false);
 });
+
+test('story quality: chapters for the Chronicle, key moments on the timeline, narrator styles', async () => {
+  const { default: chapter, cleanChapter } = await import('../netlify/functions/chapter.mjs');
+  assert.deepEqual(cleanChapter({ title: 'Rain', summary: 'S.', moments: [{ name: 'mindy', moment: 'First kiss in the rain.' }, { name: 'Nobody', moment: 'x y z w' }] }, ['Mindy Knowles']),
+    { title: 'Rain', summary: 'S.', moments: [{ name: 'Mindy Knowles', text: 'First kiss in the rain.' }] });
+  globalThis.profileReply = null;
+  const real = globalThis.fetch; const sent = [];
+  globalThis.fetch = async (url, opts = {}) => {
+    if (String(url).includes('/auth/v1/user')) return new Response(JSON.stringify({ id: 'u1' }));
+    sent.push(JSON.parse(opts.body));
+    return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ title: 'Office Hours', summary: 'You met the class.', moments: [{ name: 'Mindy Knowles', moment: 'She trusted you with her secret.' }] }) } }] }), { headers: { 'content-type': 'application/json' } });
+  };
+  try {
+    const j = await (await chapter(req('/api/chapter', 'good', { passages: ['A.', '> Janice: hi', 'B.'], number: 3, protagonist: 'Janice', cast: ['Mindy Knowles'] }))).json();
+    assert.equal(j.title, 'Office Hours'); assert.equal(j.moments[0].name, 'Mindy Knowles');
+    assert.match(sent[0].messages[1].content, /Chapter 3:\nA\.\n\n> Janice: hi\n\nB\./);
+  } finally { globalThis.fetch = real; }
+  const { buildSystem, STYLES } = await import('../netlify/lib/game.mjs');
+  const sys = buildSystem({ character: { name: 'J' }, lore: [{ name: 'Mindy', npc: 'Mindy Knowles', text: 'x', moments: ['First kiss in the rain.'] }] });
+  assert.match(sys, /Key moments with the protagonist so far: First kiss in the rain\./);
+  scripted = 'Rain.'; calls = [];
+  await readEvents(await turn(req('/api/turn', 'good', { mode: 'continue', character: { name: 'J' }, lore: [], surpriseChance: 0, event: null, style: 'noir' })));
+  assert.match(JSON.parse(calls.find((c) => c.url.includes('chat')).opts.body).messages.at(-1).content, new RegExp(STYLES.noir.slice(0, 20)));
+});
+
+test('scene painting: the artist summarises the frame first, gaze is kept, and pictures are anime-styled (style is selectable)', async () => {
+  const { cleanPlan, planToPrompt } = await import('../netlify/lib/art.mjs');
+  const plan = cleanPlan({ summary: 'A rainy quad at dusk. Mindy grips your wrist.', people: [{ name: 'Mindy', gaze: 'looking at another', pose: 'leaning forward' }] }, ['Mindy Knowles']);
+  assert.equal(plan.summary, 'A rainy quad at dusk. Mindy grips your wrist.');
+  assert.match(planToPrompt(plan, { 'Mindy Knowles': '1girl, blonde hair' }).chars[0].caption, /leaning forward, looking at another/);
+  globalThis.planJson = { summary: 'x', moment: 'x', setting: 'quad, rain', people: [{ name: 'Mindy Knowles', position: 'left' }] };
+  calls = [];
+  await (await image(req('/api/image', 'good', { action: 'render', kind: 'scene', character: { name: 'Janice' }, cast: [{ name: 'Mindy Knowles', imagePrompt: '1girl, blonde hair' }], text: 'Rain.' }))).json();
+  let body = JSON.parse(calls.find((c) => /image\.novelai\.net/.test(c.url)).opts.body);
+  assert.match(body.input, /anime coloring, cel shading, official art/); assert.match(body.parameters.negative_prompt, /photorealistic/);
+  calls = [];
+  await (await image(req('/api/image', 'good', { action: 'render', kind: 'scene', artStyle: 'manga', character: { name: 'Janice' }, cast: [{ name: 'Mindy Knowles', imagePrompt: '1girl, blonde hair' }], text: 'Rain.' }))).json();
+  globalThis.planJson = null;
+  body = JSON.parse(calls.find((c) => /image\.novelai\.net/.test(c.url)).opts.body);
+  assert.match(body.input, /manga, monochrome/);
+});

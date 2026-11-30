@@ -49,6 +49,8 @@ const settings = {
   set trackCast(v) { try { localStorage.setItem('ff_track', v ? '1' : '0'); } catch {} },
   get paintNew() { try { return localStorage.getItem('ff_paintnew') === '1'; } catch { return false; } },
   set paintNew(v) { try { localStorage.setItem('ff_paintnew', v ? '1' : '0'); } catch {} },
+  get artStyle() { try { return localStorage.getItem('ff_artstyle') || 'anime'; } catch { return 'anime'; } },
+  set artStyle(v) { try { localStorage.setItem('ff_artstyle', v); } catch {} },
   get imageModel() { try { return localStorage.getItem('ff_imgmodel') || 'v45'; } catch { return 'v45'; } },
   set imageModel(v) { try { localStorage.setItem('ff_imgmodel', v); } catch {} },
   get useReference() { try { return localStorage.getItem('ff_ref') !== '0'; } catch { return true; } },
@@ -1234,7 +1236,8 @@ function activeLore(msgs, input, talkTo, extra) {
     size += e.text.length;
     hits.push({ name: e.kind && e.kind !== 'other' ? `${e.name} (${e.kind})` : e.name, text: fillNames(e.text, S.char.name, e.name),
       ...(e.kind === 'character' ? { npc: e.name, stats: npcStats(e), ...(e.age != null && e.age !== '' ? { age: Number(e.age) } : {}),
-        ...(isAdult(e) ? { turnOns: e.turnOns, turnOffs: e.turnOffs, limits: e.limits, secret: !!e.secret } : {}), ...(e.outfit ? { outfit: e.outfit } : {}) }
+        ...(isAdult(e) ? { turnOns: e.turnOns, turnOffs: e.turnOffs, limits: e.limits, secret: !!e.secret } : {}), ...(e.outfit ? { outfit: e.outfit } : {}),
+        ...(Array.isArray(e.moments) && e.moments.length ? { moments: e.moments.slice(-8).map((m) => fillNames(m.text, S.char.name, e.name)) } : {}) }
         : e.stats ? { stats: e.stats } : {}),
       ...(e.speech ? { speech: fillNames(e.speech, S.char.name, e.name).slice(0, 1500) } : {}),
       ...(e.kind === 'character' && e.appearance ? { appearance: fillNames(e.appearance, S.char.name, e.name).slice(0, 800) } : {}),
@@ -1291,7 +1294,7 @@ async function runTurn(mode, opts = {}) {
           ...(S.char ? { spice: { heat: spice().heat } } : {}),
           ...(spicy() ? { initiativeChance: spice().initiative, initiative: npcs().filter((l) => isAdult(l) && sparkOf(l) >= 7)
             .map((l) => ({ name: l.name, present: !!l.present, age: Number(l.age) })) } : {}),
-          ...(opts.pace ? { pace: opts.pace } : {}), length: settings.passageLength, ...(hasCharm() && (mode === 'act' || mode === 'roll') ? { luck: true } : {}), ...(opts.resume ? { resume: String(opts.resume).slice(-1500) } : {}), ...(mode === 'dream' ? { dreamOf: opts.dreamOf || '' } : {}),
+          ...(opts.pace ? { pace: opts.pace } : {}), length: settings.passageLength, style: storyStyle(), ...(hasCharm() && (mode === 'act' || mode === 'roll') ? { luck: true } : {}), ...(opts.resume ? { resume: String(opts.resume).slice(-1500) } : {}), ...(mode === 'dream' ? { dreamOf: opts.dreamOf || '' } : {}),
           ...(S.moment && spicy() && mode !== 'dream' ? { moment: { with: S.moment.with, focus: S.moment.focus, mood: S.moment.mood, thoughts: !!S.moment.thoughts,
             stage: S.moment.stage, dice: S.moment.dice !== false, surprise: S.moment.surprise ?? 25,
             ...(opts.step ? { step: opts.step } : {}), ...(opts.into ? { into: opts.into } : {}) } } : {}),
@@ -1385,6 +1388,7 @@ async function runTurn(mode, opts = {}) {
     if (added.length) await fillAges().catch(() => {});
     if (mode !== 'dream') momentFromTurn(done);
     rewardsFrom(start, done);
+    if (mode !== 'dream' && !done.cut) setTimeout(() => maybeChapter().catch(() => {}), 2500);
     for (const [n, outfit] of Object.entries(done.outfits || {})) { // the narrator changed someone's clothes
       if (n.toLowerCase() === S.char.name.toLowerCase() || /^(you|yourself|the protagonist)$/i.test(n)) { setYouOutfit(outfit); continue; }
       const e = S.lore.find((l) => l.kind === 'character' && l.name.toLowerCase() === n.toLowerCase());
@@ -1599,7 +1603,7 @@ async function imageApi(body) {
   const extra = { nsfw: !!(sp.art && sp.heat === 'explicit' && youAdult()), spicy: !!(S.char && spicy()), protagonist: S.char?.name,
     ...(S.moment && spicy() ? { intimate: true, stage: S.moment.stage } : {}), ...(youAge() ? { protagonistAge: youAge() } : {}),
     ages: Object.fromEntries(npcs().filter((l) => l.age != null && l.age !== '').map((l) => [l.name, Number(l.age)])) };
-  const res = await fetch('/api/image', { method: 'POST', headers: authHeaders(), body: JSON.stringify({ model: settings.imageModel, ...extra, ...body }) });
+  const res = await fetch('/api/image', { method: 'POST', headers: authHeaders(), body: JSON.stringify({ model: settings.imageModel, artStyle: settings.artStyle, ...extra, ...body }) });
   const j = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error((j.error || `Error ${res.status}`) + (j.detail ? ` — ${j.detail}` : ''));
   if (body.action === 'render') explainSfw(j);
@@ -1805,6 +1809,7 @@ function shotSheet() {
     const pos = ['far left', 'left', 'center', 'right', 'far right'];
     const addable = [S.char.name, ...npcs().map((n) => n.name)].filter((n) => !p.people.some((x) => x.name === n));
     return sheet('Picture: the shot', busy, nsfwPicsNote(),
+      p.summary ? h('details', { class: 'shotmore', open: true }, h('summary', {}, 'What the artist sees'), h('p', { class: 'small' }, p.summary)) : null,
       h('label', { class: 'muted small' }, 'Moment'), h('textarea', { id: 'sp_moment', rows: 2, value: p.moment }),
       h('h3', {}, `Who’s in it (${p.people.length})`),
       ...p.people.map((x, i) => h('div', { class: 'personrow' },
@@ -1911,7 +1916,7 @@ async function generateImage(kind, message, { replaceId, only, description } = {
   const useRef = kind === 'scene' && portrait && settings.useReference;
   const res = await fetch('/api/image', {
     method: 'POST', headers: authHeaders(),
-    body: JSON.stringify({ kind, text: message?.text || '', model: settings.imageModel,
+    body: JSON.stringify({ kind, text: message?.text || '', model: settings.imageModel, artStyle: settings.artStyle,
       looks: kind === 'portrait' ? { [S.char.name]: await ensureLook() } : undefined,
       cast: only ? npcs().filter((n) => only.includes(n.name)).map((n) => ({ name: n.name, imagePrompt: n.imagePrompt || '', text: n.imagePrompt ? '' : fillNames(n.text, S.char.name, n.name).slice(0, 400) }))
         : sceneCast(message?.text),
@@ -2541,6 +2546,7 @@ function drawCharacter() {
       h('div', { class: 'row' },
         h('button', { class: 'ghost small', onclick: () => { setLook(val('looktags').trim()); S.notice = 'Look saved.'; draw(); } }, 'Save look'),
         h('button', { class: 'ghost small', onclick: async (ev) => { ev.currentTarget.disabled = true; setLook(''); try { await ensureLook(); S.notice = 'Look rebuilt from your Appearance.'; } catch (e) { S.error = e.message; } draw(); } }, '↻ Rebuild from Appearance'))),
+    chronicleCard(),
     h('div', { class: 'card' }, h('h2', {}, 'Your voice'),
       h('p', { class: 'muted small' }, 'Used when “🔊 Read” reaches your lines. Each voice type keeps its own choice.'),
       segmented(settings.ttsEngine, [['novelai', 'NovelAI'], ['kokoro', 'Natural (free)'], ['device', 'Phone']], (v) => { settings.ttsEngine = v; draw(); }),
@@ -2739,6 +2745,85 @@ function trimSentence(text) {
   return t;
 }
 
+// ---------- narrator style (per story) ----------
+const STYLES = [['default', 'Default'], ['slowburn', 'Slow-burn romance'], ['drama', 'Character drama'], ['cozy', 'Cozy'], ['comedy', 'Comedy'],
+  ['epic', 'Epic adventure'], ['noir', 'Noir'], ['horror', 'Horror'], ['gritty', 'Gritty realism'], ['steamy', 'Steamy romance']];
+const storyStyle = () => { try { return localStorage.getItem(`ff_style_${S.char?.id}`) || 'default'; } catch { return 'default'; } };
+const setStoryStyle = (v) => { try { localStorage.setItem(`ff_style_${S.char?.id}`, v); } catch {} };
+
+// ---------- the Chronicle: a long story closes a chapter every so often, so nothing important is ever forgotten ----------
+const CHAPTER_EVERY = 20; // passages
+const chronicle = () => S.lore.find((l) => l.chronicle);
+const chronicleText = (chapters) => ['The story so far, chapter by chapter (always true; build on it):',
+  ...chapters.slice(0, -12).map((c) => `${c.n}. ${c.title}`),
+  ...chapters.slice(-12).map((c) => `${c.n}. ${c.title} — ${c.summary}`)].join('\n');
+function sinceLastChapter() {
+  const ch = chronicle(), upto = ch?.chapters?.at(-1)?.upto;
+  const start = upto ? S.messages.findIndex((m) => m.id === upto) + 1 : 0;
+  return S.messages.slice(Math.max(0, start)).filter((m) => !m.pending && m.id);
+}
+let chapterBusy = false;
+async function maybeChapter() {
+  if (chapterBusy || !S.char) return;
+  const msgs = sinceLastChapter();
+  if (msgs.filter((m) => m.role === 'narrator').length < CHAPTER_EVERY) return;
+  await whileWriting();
+  await writeChapter();
+}
+async function writeChapter({ manual = false } = {}) {
+  if (chapterBusy) return;
+  const charId = S.char.id, msgs = sinceLastChapter();
+  if (!msgs.some((m) => m.role === 'narrator')) { if (manual) S.notice = 'Nothing new since the last chapter.'; return draw(); }
+  chapterBusy = true; if (manual) { S.notice = '📖 Writing the chapter…'; draw(); }
+  try {
+    const ch = chronicle(), chapters = ch?.chapters || [];
+    const passages = msgs.map((m) => m.role === 'narrator' ? fillNames(m.text, S.char.name) : `> ${S.char.name}: ${String(m.text).replace(/^>\s*/, '')}`);
+    const res = await aiFetch('/api/chapter', { method: 'POST', headers: authHeaders(), body: JSON.stringify({
+      passages, number: chapters.length + 1, previous: chapters.at(-1)?.summary || '', protagonist: S.char.name, cast: npcs().map((l) => l.name) }) });
+    const j = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(j.error || `Error ${res.status}`);
+    if (S.char?.id !== charId) return;
+    const next = [...chapters, { n: chapters.length + 1, title: j.title, summary: j.summary, upto: msgs.at(-1).id, at: Date.now() }];
+    const entry = { ...(ch || { name: 'Chronicle', kind: 'other', keys: [], enabled: true, alwaysOn: true, chronicle: true }), chapters: next, text: chronicleText(next) };
+    await persistLore(entry);
+    // key moments go onto each character's timeline
+    for (const m of j.moments || []) {
+      const e = S.lore.find((l) => l.name === m.name);
+      if (!e) continue;
+      const { id, ...rest } = e;
+      const moments = [...(e.moments || []), { ch: next.length, text: m.text }].slice(-12);
+      await persistLore({ id, ...rest, moments }).catch(() => {});
+    }
+    S.notice = `📖 Chapter ${next.length}: “${j.title}” added to the Chronicle.`;
+    achieve('chapter');
+  } catch (e) { if (manual) S.error = `Couldn’t write the chapter: ${e.message}`; }
+  finally { chapterBusy = false; }
+  draw();
+}
+function chronicleCard() {
+  const ch = chronicle(), chapters = ch?.chapters || [];
+  const left = sinceLastChapter().filter((m) => m.role === 'narrator').length;
+  return h('div', { class: 'card' }, h('h2', {}, '📖 Chronicle'),
+    h('p', { class: 'muted small' }, `Every ${CHAPTER_EVERY} passages the story closes a chapter: a short summary the narrator never forgets, and key moments added to each character's timeline. ${left} passage${left === 1 ? '' : 's'} since the last chapter.`),
+    ...chapters.slice().reverse().map((c) => h('details', { class: 'chapter' },
+      h('summary', {}, h('strong', {}, `${c.n}. ${c.title}`)),
+      h('p', { class: 'small' }, c.summary),
+      h('button', { class: 'ghost small', onclick: async () => {
+        const rest = chapters.filter((x) => x !== c).map((x, i) => ({ ...x, n: i + 1 }));
+        try { await persistLore({ ...ch, chapters: rest, text: chronicleText(rest) }); draw(); } catch (e) { fail(e); }
+      } }, '✕ Remove this chapter'))),
+    h('button', { class: 'ghost', disabled: chapterBusy || !left, onclick: () => writeChapter({ manual: true }) }, chapterBusy ? '📖 Writing…' : '✍ Close a chapter now'));
+}
+function momentsList(e) {
+  const ms = e.moments || [];
+  if (!ms.length) return h('p', { class: 'muted small' }, 'Key moments between you appear here as the story’s chapters close.');
+  return h('ol', { class: 'timeline' }, ...ms.map((m, i) => h('li', {}, h('span', { class: 'muted small' }, `Ch. ${m.ch} `), m.text,
+    h('button', { class: 'x', 'aria-label': 'Remove this moment', onclick: async () => {
+      const { id, ...rest } = e; const moments = ms.filter((_, k) => k !== i);
+      try { await persistLore({ id, ...rest, moments }); e.moments = moments; draw(); } catch (err) { fail(err); }
+    } }, '×'))));
+}
+
 // ---------- small bonuses, easter eggs & achievements ----------
 const evLabel = (e) => /^\p{Extended_Pictographic}/u.test(e) ? e : `⚡ ${e}`;
 const charmKey = () => `ff_charm_${S.char?.id}`;
@@ -2748,7 +2833,7 @@ const ACHIEVEMENTS = {
   first: ['📖', 'Once upon a time', 'Played your first passage'], p50: ['📜', 'Storyteller', '50 passages in one story'], p100: ['🏛', 'Chronicler', '100 passages in one story'],
   p250: ['👑', 'Living legend', '250 passages in one story'], nat20: ['🎯', 'Natural 20', 'Rolled a critical success'], nat1: ['💀', 'Natural 1', 'Rolled a critical failure (and lived)'],
   charm: ['🍀', 'Lucky', 'Found a lucky charm'], egg: ['🥚', 'Curious mind', 'Found a hidden easter egg'], moment: ['🔥', 'In the moment', 'Shared an intimate moment'],
-  picture: ['🖼', 'Picture perfect', 'Pictured a scene'], dream: ['💭', 'Dreamer', 'Had a dream'], twenty3: ['🎰', 'Hot streak', 'Two critical successes in a row'],
+  picture: ['🖼', 'Picture perfect', 'Pictured a scene'], chapter: ['📖', 'A new chapter', 'Closed a chapter of your story'], dream: ['💭', 'Dreamer', 'Had a dream'], twenty3: ['🎰', 'Hot streak', 'Two critical successes in a row'],
 };
 const earned = () => { try { return JSON.parse(localStorage.getItem('ff_ach') || '{}'); } catch { return {}; } };
 function achieve(id) {
@@ -2970,7 +3055,7 @@ async function paintNpc(e) {
   S.painting = `npc:${e.id}`; S.notice = `🎨 Painting ${e.name}… (about 15–30 seconds)`; draw();
   try {
     const res = await fetch('/api/image', { method: 'POST', headers: authHeaders(), body: JSON.stringify({
-      kind: 'portrait', prompt: prompt || undefined, text: e.text, model: settings.imageModel,
+      kind: 'portrait', prompt: prompt || undefined, text: e.text, model: settings.imageModel, artStyle: settings.artStyle,
       character: { name: e.name, genre: S.char.genre, appearance: prompt || (e.appearance || e.text).slice(0, 600), backstory: '' } }) });
     const j = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error((j.error || `Error ${res.status}`) + (j.detail ? ` — ${j.detail}` : ''));
@@ -3050,6 +3135,8 @@ function npcCard(name) {
       h('label', { class: 'muted small block' }, h('input', { type: 'checkbox', id: 'npcsecret', checked: !!e.secret, onchange: () => saveDesire(e) }),
         '🤫 Secret affair — nobody else may find out (risky moments call for a roll)'),
       h('p', { class: 'muted small' }, 'The narrator plays them true to these: shared interests raise attraction, turn-offs cost trust, and they can always say no.')] : null,
+    h('h3', {}, 'Your history together'),
+    momentsList(e),
     h('h3', {}, 'Appearance'),
     h('textarea', { id: 'npcappear', rows: 3, value: e.appearance || '', placeholder: S.describing?.has(e.name) ? '✦ Describing them…' : 'What they look like — face, hair, build, how they dress',
       onchange: async (ev) => { const { id, ...rest } = e; const v = ev.target.value.trim().slice(0, 800) || undefined;
@@ -3500,6 +3587,10 @@ function settingsSheet() {
     S.char ? [
       h('h3', {}, `Achievements (${Object.keys(earned()).length}/${Object.keys(ACHIEVEMENTS).length})`),
       h('details', {}, h('summary', { class: 'muted small' }, 'Show'), achievementsList()),
+      h('h3', {}, 'Narrator style (this story)'),
+      h('select', { onchange: (ev) => { setStoryStyle(ev.target.value); S.notice = 'Narrator style saved — it applies from the next passage.'; draw(); } },
+        ...STYLES.filter(([k]) => k !== 'steamy' || spicy()).map(([k, l]) => h('option', { value: k, selected: storyStyle() === k }, l))),
+      h('p', { class: 'muted small' }, 'Sets tone and pacing in one go. Your Author’s Note still applies on top.'),
       h('h3', {}, 'Passage length'),
       segmented(settings.passageLength, [['short', 'Short'], ['medium', 'Medium'], ['long', 'Long']], (v) => { settings.passageLength = v; draw(); }),
       h('p', { class: 'muted small' }, 'Short ≈ 1–2 paragraphs, Medium ≈ 3–4, Long ≈ 5–7. If a passage runs out of room it carries on by itself, ending on a full sentence.'),
@@ -3536,6 +3627,10 @@ function settingsSheet() {
       h('span', {}, `${settings.readSpeed.toFixed(2)}×`)) : null,
     h('label', { class: 'muted small block' }, h('input', { type: 'checkbox', checked: settings.autoRead, onchange: (e) => { settings.autoRead = e.target.checked; } }), 'Read new passages aloud automatically'),
     h('h3', {}, 'Art'),
+    h('div', { class: 'muted small' }, 'Art style'),
+    h('select', { onchange: (ev) => { settings.artStyle = ev.target.value; S.notice = 'Art style saved — it applies to the next picture.'; draw(); } },
+      ...[['anime', 'Anime (clean, vibrant)'], ['screencap', 'Anime screencap (TV look)'], ['soft', 'Soft anime illustration'], ['vivid', 'Anime game CG (dramatic light)'],
+        ['manga', 'Manga (black & white)'], ['semireal', 'Semi-realistic']].map(([v, l]) => h('option', { value: v, selected: settings.artStyle === v }, l))),
     h('div', { class: 'muted small' }, 'Image model'),
     segmented(settings.imageModel, [['v45', 'V4.5 (proven)'], ['v5', 'V5 (newest)']], (v) => { settings.imageModel = v; draw(); }),
     h('p', { class: 'muted small' }, settings.imageModel === 'v5'

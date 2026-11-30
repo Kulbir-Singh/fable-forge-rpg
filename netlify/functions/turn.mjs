@@ -6,7 +6,7 @@ import { env, json, verifyUser, rollSecret, naiHeaders, naiChat, replyText } fro
 import { readScene } from '../lib/scene.mjs';
 import { resolveRoll, signRoll, verifyRoll, maybeEvent, storyEvent, RANDOM_EVENT_CHANCE, buildSystem, instructionFor, buildMessages,
   parseSegment, keywordChanges, pickTrait, talkDifficulty, d, involvedCharacters, sanitizeJudgement, fallbackChanges,
-  judgeMessages, ledgerMessages, sanitizeLedger, optionsMessages, findTrait, actingCharacters, sceneCast, castMoves, resolveCast, presenceMessages, sanitizePresence, sceneStartCast, HEAT, PACE, momentInstruction, inferAge, momentEvent, intimateDifficulty, isAdult, bonusEvent, easterEgg, BONUS_CHANCE, dreamInstruction, initiativeEvent } from '../lib/game.mjs';
+  judgeMessages, ledgerMessages, sanitizeLedger, optionsMessages, findTrait, actingCharacters, sceneCast, castMoves, resolveCast, presenceMessages, sanitizePresence, sceneStartCast, HEAT, PACE, momentInstruction, inferAge, momentEvent, intimateDifficulty, isAdult, STYLES, bonusEvent, easterEgg, BONUS_CHANCE, dreamInstruction, initiativeEvent } from '../lib/game.mjs';
 
 // Cut a passage back to its last complete sentence (and drop a half-written [[tag]]).
 export function trimToSentence(text) {
@@ -116,6 +116,7 @@ export default async (req) => {
     : instructionFor({ mode, input, roll, event: eventDetail || event, talkTo, introduce, involved }) + (pace ? `\n\n${PACE[pace]}` : '')
       + (momentOn ? `\n\n${momentInstruction({ ...b.moment, roll: roll && (partners.length ? roll.outcome : null) }, lore)}`.trimEnd() : '')
       + (mode === 'dream' ? '' : `\n\nLength: ${LENGTHS[length][0]}.`)
+      + (STYLES[b.style] && !(b.style === 'steamy' && !spice) ? `\n\n${STYLES[b.style]}` : '')
       + (resumeOf ? `\n\nThe previous passage ran out of room and stopped here: "…${resumeOf.slice(-300)}". Carry on seamlessly from exactly that point — same scene, same moment, no recap and no repeated lines. Wrap it up in at most 1-2 short paragraphs and stop as soon as it's the protagonist's turn to act. Don't start anything new.` : '');
   const { messages, trimmed } = buildMessages({
     system, history, authorsNote, instruction,
@@ -178,8 +179,7 @@ export default async (req) => {
             } catch { /* ignore keep-alives */ }
           }
         }
-        clearTimeout(timer);
-        if (cutByTime) upstream.abort();
+        clearTimeout(timer); // (the narration stream was already closed; the bookkeeping below still runs)
         // ran out of room or time mid-way: keep it to the last complete sentence and let the app carry on
         // only carry on when it stopped clearly short of the length asked for (not when it's long enough already),
         // and never chain a continuation onto a continuation
@@ -209,6 +209,14 @@ export default async (req) => {
           try { controller.close(); } catch {}
           return;
         }
+        const judging = needTrait() || needNpc().length;
+        const ledgerP = (trackCast && seg.narrative) || judging ? naiChat({
+          method: 'POST', headers: naiHeaders(), signal: deadline(25000),
+          body: JSON.stringify({ model: env('NOVELAI_MODEL', 'glm-4-6'), max_tokens: 900, temperature: 0.3,
+            messages: trackCast
+              ? ledgerMessages({ protagonist: character.name, cast, passage: seg.narrative, action: mode === 'roll' ? roll?.reason : input, judge: judging ? { traits, lore, names: needNpc() } : null })
+              : judgeMessages({ input: mode === 'roll' ? roll?.reason : input, narrative: seg.narrative, roll, traits, lore, names: needNpc() }) }),
+        }).catch((e) => ({ ok: false, error: e })) : null;
         const presenceP = trackCast && seg.narrative && baseCast.length ? (async () => {
           try {
             const r = await naiChat({
@@ -223,19 +231,11 @@ export default async (req) => {
             return m ? sanitizePresence(JSON.parse(m[0]), { cast: baseCast, passage: seg.narrative, action: actionText }) : null;
           } catch { return null; }
         })() : null;
-        const judging = needTrait() || needNpc().length;
         // One bookkeeping call after the passage: cast changes, new characters, and any missing interaction changes.
-        if ((trackCast && seg.narrative) || judging) {
+        if (ledgerP) {
           send({ type: 'judging', what: judging ? 'changes' : 'cast' });
           try {
-            const judge = judging ? { traits, lore, names: needNpc() } : null;
-            const r = await naiChat({
-              method: 'POST', headers: naiHeaders(), signal: deadline(25000),
-              body: JSON.stringify({ model: env('NOVELAI_MODEL', 'glm-4-6'), max_tokens: 900, temperature: 0.3,
-                messages: trackCast
-                  ? ledgerMessages({ protagonist: character.name, cast, passage: seg.narrative, action: mode === 'roll' ? roll?.reason : input, judge })
-                  : judgeMessages({ input: mode === 'roll' ? roll?.reason : input, narrative: seg.narrative, roll, traits, lore, names: needNpc() }) }),
-            });
+            const r = await ledgerP;
             if (r.ok) {
               const raw = replyText(await r.json());
               const m = raw.replace(/<think>[\s\S]*?<\/think>/gi, '').match(/\{[\s\S]*\}/);
@@ -248,7 +248,7 @@ export default async (req) => {
                 source = 'judge';
               }
             }
-          } catch (e) { if (upstream.signal.aborted) return; /* keep going with what we have */ }
+          } catch { /* ran out of time or garbled: keep going with what we have (the rules below fill in) */ }
           if (trackCast) {
             // combine: the narrator's [[CAST]] line, the order of arrivals/exits in the text, the bookkeeper's list
             const check = await presenceP; // null if it failed or ran out of time

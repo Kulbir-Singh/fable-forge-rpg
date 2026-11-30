@@ -117,7 +117,7 @@ export function planToPrompt(plan, looks = {}, { nsfw = false } = {}) {
     const act = p.action && p.action.tag ? `${ROLES.includes(p.action.role) ? p.action.role : 'mutual'}#${clip(p.action.tag, 40).trim()}` : null;
     // order that works best: who (adult) → look → state of dress → pose → expression → interaction
     const caption = [look.caption.replace(/^(girl|boy|other)(,\s*|$)/, (m0, sx, sep) => (nsfw ? `${sx}, adult${sep}` : m0)),
-      ...tags(dressTags(p.dress, { explicit: nsfw })), ...tags(p.clothing), ...tags(p.pose), ...tags(p.expression), act].filter(Boolean).join(', ').slice(0, 900);
+      ...tags(dressTags(p.dress, { explicit: nsfw })), ...tags(p.clothing), ...tags(p.pose), ...tags(p.expression), ...tags(p.gaze), act].filter(Boolean).join(', ').slice(0, 900);
     return { name: p.name, sex: look.sex, caption, x: p.x, y: 0.5 };
   });
   const actionTags = [...new Set(people.map((p) => p.action?.tag && clip(p.action.tag, 40).trim()).filter(Boolean))];
@@ -155,13 +155,14 @@ export function cleanPlan(raw, allowed = []) {
     const a = x.action && typeof x.action === 'object' ? x.action : null;
     people.push({
       name, position: Object.keys(POSITIONS).includes(String(x.position).toLowerCase()) ? String(x.position).toLowerCase() : 'center',
-      pose: cleanTags(x.pose, 200), expression: cleanTags(x.expression, 120), clothing: cleanTags(x.clothing, 160),
+      pose: cleanTags(x.pose, 200), expression: cleanTags(x.expression, 120), clothing: cleanTags(x.clothing, 160), gaze: cleanTags(x.gaze, 80),
       dress: DRESS.includes(String(x.dress || '').toLowerCase()) ? String(x.dress).toLowerCase() : 'dressed',
       action: a?.tag && !BANNED.test(a.tag) ? { tag: clip(a.tag, 40), role: ROLES.includes(a.role) ? a.role : 'mutual', with: clip(a.with, 60) } : null,
     });
     if (people.length >= 4) break;
   }
   return {
+    ...(p.summary && !BANNED.test(p.summary) ? { summary: clip(p.summary, 900) } : {}),
     moment: clip(p.moment, 300), setting: cleanTags(p.setting, 300), camera: cleanTags(p.camera, 120), lighting: cleanTags(p.lighting, 120),
     mood: cleanTags(p.mood, 120), natural: BANNED.test(p.natural || '') ? '' : clip(p.natural, 300), people,
     ...(sex && people.length ? { sex } : {}),

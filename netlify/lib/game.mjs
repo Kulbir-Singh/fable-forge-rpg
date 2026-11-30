@@ -308,7 +308,7 @@ export function buildSystem({ character = {}, traits = [], lore = [], spice = nu
   const traitLines = traits.map((t) =>
     `- ${clip(t.name, 40)} (${t.value}/20)${t.description ? `: ${clip(t.description, 160)}` : ''}`).join('\n');
   const statLine = (st) => Object.entries(st || {}).slice(0, 30).map(([k, v]) => `${clip(k, 40)} ${Number(v)}`).join(', ');
-  const loreText = lore.map((l) => `[${clip(l.name, 80)}]${l.present ? ' — present in the current scene' : ''}\n${clip(l.text, 3000)}${l.appearance ? `\nAppearance: ${clip(l.appearance, 800)}` : ''}${l.stats && Object.keys(l.stats).length
+  const loreText = lore.map((l) => `[${clip(l.name, 80)}]${l.present ? ' — present in the current scene' : ''}\n${clip(l.text, 3000)}${l.appearance ? `\nAppearance: ${clip(l.appearance, 800)}` : ''}${Array.isArray(l.moments) && l.moments.length ? `\nKey moments with the protagonist so far: ${l.moments.slice(-8).map((m) => clip(m, 160)).join('; ')}` : ''}${l.stats && Object.keys(l.stats).length
     ? `\nStats (0 = none, 10 = extreme): ${statLine(l.stats)}` : ''}${l.npc && spice ? spiceLines(l) : ''}${l.speech ? `\nHow ${clip(l.npc || l.name, 60)} talks — write their dialogue in this voice (vocabulary, rhythm, quirks), but never reuse these exact lines:\n${clip(l.speech, 1500)}` : ''}`).join('\n\n');
   const onStage = lore.filter((l) => l.present && l.npc).map((l) => l.npc);
   const hasNpcStats = lore.some((l) => l.npc && l.stats && Object.keys(l.stats).length);
@@ -354,6 +354,19 @@ Never write anything else in double square brackets. No meta commentary, no othe
 const describeRoll = (r) =>
   `[Dice: ${r.trait || 'unskilled'} check — rolled ${r.d20} ${r.modifier >= 0 ? '+' : '−'} ${Math.abs(r.modifier)} = ${r.total} vs ${r.dc}: ${r.outcome.toUpperCase()}]`;
 
+// Narrator style presets (Settings → Narrator style). Each sets tone, pacing and texture in a line.
+export const STYLES = {
+  default: '',
+  slowburn: 'Style: slow-burn romance — lingering looks, unspoken tension, small touches that mean everything; let feelings build over many scenes.',
+  noir: 'Style: noir — terse, moody, first-person cynicism in the narration, rain and neon, moral greys, sharp dialogue.',
+  cozy: 'Style: cozy — warm, gentle and low-stakes; small comforts, found family, humour and kindness.',
+  horror: 'Style: horror — dread that builds slowly, the wrong detail in a familiar place, things half-seen; restraint over gore.',
+  epic: 'Style: epic adventure — vivid worlds, big stakes, momentum, set-pieces and heroic moments.',
+  comedy: 'Style: comedy — witty banter, comic timing, absurd situations played straight, characters who bounce off each other.',
+  gritty: 'Style: gritty realism — grounded, consequences stick, money and time matter, people are complicated.',
+  drama: 'Style: character drama — inner lives, secrets and loyalties, conversations that change relationships.',
+  steamy: 'Style: steamy romance — charged chemistry, flirtation and desire front and centre (within the romance rules).',
+};
 export const PACE = {
   slow: 'Slow this moment right down: stay in it — small gestures, glances, breathing, what goes unsaid. No time skip.',
   linger: 'Linger on this moment: sensations, emotions and the words exchanged. Let it breathe before anything moves on.',
