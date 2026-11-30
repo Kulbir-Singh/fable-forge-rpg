@@ -6,7 +6,7 @@
 // actually interact. A precise reference (your portrait) is only used when you're the only person drawn.
 import { env, json, verifyUser, naiHeaders, firstFileFromZip, naiChat, replyText } from '../lib/common.mjs';
 import { stripThink } from '../lib/game.mjs';
-import { characterCaption, countTags, planToPrompt, cleanPlan, SEX_TAGS, cleanPromptText, undress } from '../lib/art.mjs';
+import { characterCaption, countTags, planToPrompt, cleanPlan, SEX_TAGS, cleanPromptText, undress, cleanTags } from '../lib/art.mjs';
 
 const NEGATIVE = 'lowres, bad anatomy, bad hands, missing fingers, extra digits, text, signature, watermark, username, ' +
   'error, worst quality, low quality, normal quality, jpeg artifacts, blurry, cropped, poorly drawn face, merged bodies, extra arms';
@@ -62,7 +62,7 @@ async function appearanceTags(character) {
   return out.replace(/^["'\s]+|["'\s]+$/g, '');
 }
 
-async function planShot({ character, moment, passage, cast, only, adults = null, explicit = false }) {
+async function planShot({ character, moment, passage, cast, only, adults = null, explicit = false, place = '' }) {
   const outfits = [character.outfit ? `${character.name}: ${clip(character.outfit, 120)}` : '', ...cast.filter((c) => c.outfit).map((c) => `${c.name}: ${clip(c.outfit, 120)}`)].filter(Boolean).join('; ');
   const names = [character.name, ...cast.map((c) => c.name)].filter(Boolean);
   const spicy = Array.isArray(adults) && adults.length;
@@ -80,20 +80,32 @@ async function planShot({ character, moment, passage, cast, only, adults = null,
     'Be literal and specific; only what the passage says or clearly implies.\n' +
     'Step 2 — turn that summary into precise danbooru tags that NovelAI knows, field by field. Reply with JSON only:\n' +
     '{"summary": "step 1", "moment": "one sentence: exactly what is happening", "setting": "tags: place, time of day, weather, key props", "camera": "tags: shot type and angle (e.g. cowboy shot, from side, close-up)", ' +
-    '"lighting": "tags", "mood": "tags", "natural": "one plain sentence describing the composition and who does what", ' +
+    '"moved": false, "lighting": "tags", "mood": "tags", "natural": "one plain sentence describing the composition and who does what", ' +
     '"people": [{"name": "", "position": "far left|left|center|right|far right", "gaze": "tags: where they look (e.g. looking at another, looking at viewer, looking away, eyes closed)", "dress": "dressed|partly|underwear|topless|nude|covered", "clothing": "tags: what they are wearing right now (empty if nude)", "pose": "tags", "expression": "tags", "action": {"tag": "hug", "role": "source|target|mutual", "with": "name"} or null}]}\n' +
     'State of dress: read the passage carefully — if someone has taken clothes off, been undressed, is in the shower, in bed under the sheets, in a towel or only in underwear, say so ("dress"), and list only what they still wear ("clothing"). Otherwise "dressed", with their current outfit. Keep track of what came off earlier in the passage. ' +
     (spicy ? '' : '') + 'Rules: only people from the allowed list, max 4, only those actually visible in this moment. Interactions use one shared action tag (e.g. hug, holding hands, pointing at another, grabbing another\'s wrist, slapping, kissing cheek, looking at another): the one doing it is "source", the one receiving it is "target", both doing it is "mutual". Put characters who face each other on opposite sides. No physical appearance details (hair, eyes, body) — those are added separately. Tags are danbooru-style: specific, concrete, no sentences (e.g. "sitting on bed", "hand on another\'s cheek", "holding umbrella", "rain", "classroom", "night", "window"). Every tag must match the summary.',
-    nsfwGuide.trim() + (nsfwGuide ? '\n' : '') + (outfits ? `What they were last wearing: ${outfits}\n` : '') + `Setting of the story: ${clip(character.genre, 80)}\nThe protagonist is ${clip(character.name, 60)} (refer to them by that name).\nAllowed people: ${names.join(', ')}\n` +
+    nsfwGuide.trim() + (nsfwGuide ? '\n' : '') + (outfits ? `What they were last wearing: ${outfits}\n` : '') +
+    (place ? `Where the last picture was (keep the SAME place — same room, furniture, props, colours — and reuse these tags in "setting"; set "moved": true only if the passage clearly goes somewhere else): ${clip(place, 300)}\n` : '') + `Setting of the story: ${clip(character.genre, 80)}\nThe protagonist is ${clip(character.name, 60)} (refer to them by that name).\nAllowed people: ${names.join(', ')}\n` +
     (only?.length ? `The picture MUST show exactly: ${only.join(', ')}\n` : '') +
     `Moment to draw: ${clip(moment, 800) || '(choose the single most visual moment of the passage)'}\n${passage ? `Passage for context:\n${clip(passage, 3500)}` : ''}`, 1100, 0.4);
   return cleanPlan(parseJson(out) || {}, names);
 }
 
-async function render({ input, chars, kind, ref, model, positions, nsfw = false, style = 'anime' }) {
+// Same place → same scenery: the remembered place's tags lead the setting (a locked place always wins), new details are added after.
+export function keepPlace(plan, scene = {}) {
+  if (!plan || !scene.setting) return plan;
+  if (scene.locked) { plan.setting = scene.setting; plan.moved = false; return plan; }
+  if (plan.moved) return plan;
+  const seen = new Set(), out = [];
+  for (const t of `${scene.setting}, ${plan.setting || ''}`.split(',').map((x) => x.trim()).filter(Boolean)) { const k = t.toLowerCase(); if (!seen.has(k)) { seen.add(k); out.push(t); } }
+  plan.setting = cleanTags(out.join(', '), 300);
+  return plan;
+}
+
+async function render({ input, chars, kind, ref, model, positions, nsfw = false, style = 'anime', seed: fixed = null }) {
   const NEG = (nsfw ? ADULT_NEG + NSFW_NEG : SFW_NEG + ADULT_NEG) + styleOf(style).neg + NEGATIVE;
   const [width, height] = kind === 'portrait' ? [832, 1216] : [1216, 832];
-  const seed = Math.floor(Math.random() * 4294967295);
+  const seed = fixed ?? Math.floor(Math.random() * 4294967295);
   const useCoords = !!positions && chars.length > 1;
   const body = (withRef, modelId) => JSON.stringify({
     input, model: modelId, action: 'generate',
@@ -154,7 +166,8 @@ export default async (req) => {
     const ages = { ...(b.ages || {}) };
     if (b.protagonist && String(b.protagonist) === character.name) ages[character.name] = Number(b.protagonistAge) || ages[character.name] || 18;
     const adults = b.nsfw ? [character.name, ...cast.map((c) => c.name)].filter((n) => Number(ages[n]) >= 18) : null;
-    if (action === 'plan') return json({ plan: await planShot({ character, moment: b.moment || description, passage: text, cast, only, adults, explicit: !!b.nsfw }) });
+    const scene = b.scene && typeof b.scene === 'object' ? { setting: cleanTags(b.scene.setting, 300), seed: Number.isInteger(b.scene.seed) && b.scene.seed >= 0 && b.scene.seed < 4294967295 ? b.scene.seed : null, locked: !!b.scene.locked } : {};
+    if (action === 'plan') return json({ plan: keepPlace(await planShot({ character, moment: b.moment || description, passage: text, cast, only, adults, explicit: !!b.nsfw, place: scene.setting }), scene) });
 
     let input, chars = [], plan = null;
     if (kind === 'portrait') {
@@ -164,7 +177,8 @@ export default async (req) => {
       ref = null;
     } else {
       plan = b.plan ? cleanPlan(b.plan, [character.name, ...cast.map((c) => c.name)])
-        : await planShot({ character, moment: (b.moment || description) + (b.intimate && b.nsfw ? ' (an intimate, sexual moment is under way — draw it explicitly)' : ''), passage: text, cast, only, adults, explicit: !!b.nsfw });
+        : await planShot({ character, moment: (b.moment || description) + (b.intimate && b.nsfw ? ' (an intimate, sexual moment is under way — draw it explicitly)' : ''), passage: text, cast, only, adults, explicit: !!b.nsfw, place: scene.setting });
+      keepPlace(plan, scene);
       const looks = { ...(b.looks || {}) };
       if (character.outfit && looks[character.name]) looks[character.name] = wearOutfit(looks[character.name], character.outfit);
       const shown = new Set(plan.people.map((p) => p.name));
@@ -219,7 +233,7 @@ export default async (req) => {
     }
     const shown = kind === 'portrait' ? [character.name] : chars.map((c) => c.name);
     const nsfw = !!b.nsfw && kind !== 'portrait' && shown.length > 0 && shown.every((n) => Number(ages[n]) >= 18);
-    const out = await render({ input, chars, kind, ref, model, positions: true, nsfw, style: b.artStyle });
+    const out = await render({ input, chars, kind, ref, model, positions: true, nsfw, style: b.artStyle, seed: kind === 'portrait' ? null : scene.seed });
     const notAdult = b.nsfw && kind !== 'portrait' ? shown.filter((n) => !(Number(ages[n]) >= 18)) : [];
     return json({ ...out, nsfw, ...(notAdult.length ? { notAdult } : {}), prompt: input, plan, characters: chars.map((c) => ({ name: c.name, caption: c.caption, x: c.x })),
       who: kind === 'portrait' ? [character.name] : chars.map((c) => c.name),

@@ -51,6 +51,8 @@ const S = {
 const settings = {
   get voice() { try { return localStorage.getItem('ff_voice') || 'Aini'; } catch { return 'Aini'; } },
   set voice(v) { try { localStorage.setItem('ff_voice', v); } catch {} },
+  get musicMix() { try { return localStorage.getItem('ff_musicmix') !== 'off'; } catch { return true; } },
+  set musicMix(v) { try { localStorage.setItem('ff_musicmix', v ? 'on' : 'off'); } catch {} },
   get autoRead() { try { return localStorage.getItem('ff_autoread') === '1'; } catch { return false; } },
   set autoRead(v) { try { localStorage.setItem('ff_autoread', v ? '1' : '0'); } catch {} },
   get textSize() { try { return localStorage.getItem('ff_size') || 'm'; } catch { return 'm'; } },
@@ -1176,7 +1178,7 @@ function composerBox() {
         .map(([k, l]) => h('button', { class: 'chip pick', disabled: !S.messages.length, onclick: () => runTurn('continue', { pace: k }) }, l)),
       spicy() && !S.moment && presentAdults().length ? h('button', { class: 'chip pick', onclick: () => startMoment(presentAdults().map((l) => l.name), 'building', true) }, '🔥 In the moment') : null,
       h('button', { class: 'chip pick', onclick: () => { S.sheet = { type: 'dream' }; draw(); } }, '💭 Dream'),
-      h('button', { class: 'chip pick', onclick: () => { S.sheet = { type: 'wardrobe' }; draw(); } }, '👗 Wardrobe'),
+      h('button', { class: 'chip pick', onclick: () => { S.sheet = { type: 'wardrobe' }; draw(); } }, '👗 Wardrobe & place'),
       hasCharm() ? h('span', { class: 'chip charm', title: 'Lucky charm: +2 on your next roll' }, '🍀 +2') : null),
     h('textarea', { id: 'action', rows: S.inputMode === 'story' ? 4 : 2, value: draft, placeholder,
       oninput: (e) => { S.draft = e.target.value; },
@@ -1650,6 +1652,17 @@ function applyWearing(wearing) {
     persistLore({ id, ...rest, outfit: tags }).catch(() => {});
   }
 }
+function placeRow() {
+  const sc = sceneArt();
+  return h('div', { class: 'wardrow' },
+    h('div', { class: 'row' }, h('strong', { class: 'grow' }, '📍 The place'), h('span', { class: 'muted small' }, sc.locked ? '🔒 kept' : sc.setting ? 'follows the story' : 'not set yet')),
+    h('input', { value: sc.setting || '', placeholder: 'set by the next picture — or type it (e.g. bedroom, night, fairy lights, white sheets)',
+      onchange: (ev) => { const v = ev.target.value.trim(); setSceneArt(v ? { ...sc, setting: v, seed: sc.seed ?? newSeed() } : {}); draw(); } }),
+    h('div', { class: 'chips' },
+      h('button', { class: `chip pick ${sc.locked ? 'on' : ''}`, disabled: !sc.setting, onclick: () => { setSceneArt({ ...sc, locked: !sc.locked }); draw(); } }, sc.locked ? '🔒 Kept in every picture' : '🔓 Keep this place'),
+      h('button', { class: 'chip pick', onclick: () => { setSceneArt({}); draw(); } }, '↻ New place next picture')),
+    h('p', { class: 'muted small' }, 'Pictures in the same place reuse its room, props and look. It changes when the story moves on — unless you keep it.'));
+}
 function wardrobeSheet() {
   const here = npcs().filter((l) => l.present), others = npcs().filter((l) => !l.present);
   const row = (name, current, usual, adult, save) => h('div', { class: 'wardrow' },
@@ -1659,9 +1672,10 @@ function wardrobeSheet() {
       ...(adult ? [['nude', 'Nude'], ['underwear only', 'Underwear'], ['topless', 'Topless'], ['towel', 'Towel']] : []).map(([v, l]) => h('button', { class: `chip pick ${current === v ? 'on' : ''}`, onclick: () => save(v) }, l)),
       h('button', { class: 'chip pick', onclick: () => save('') }, '↺ Usual clothes')));
   const saveNpc = (e) => async (v) => { const { id, ...rest } = e; try { await persistLore({ id, ...rest, outfit: v || undefined }); e.outfit = v || undefined; draw(); } catch (err) { fail(err); } };
-  return sheet('👗 Wardrobe',
+  return sheet('👗 Wardrobe & place',
     h('p', { class: 'muted small' }, 'What everyone has on right now. It updates from the story as people change, undress or dress again — and pictures draw exactly this, instead of their usual clothes. Edit anything.'),
     h('label', { class: 'muted small block' }, h('input', { type: 'checkbox', checked: settings.wardrobe, onchange: (ev) => { settings.wardrobe = ev.target.checked; draw(); } }), ' Keep track of clothing and use it in pictures'),
+    placeRow(),
     row(`You (${S.char.name})`, youOutfit(), '', youAdult(), (v) => { setYouOutfit(v); draw(); }),
     ...here.map((e) => row(e.name, e.outfit, usualClothes(e), isAdult(e), saveNpc(e))),
     others.length ? h('details', {}, h('summary', { class: 'muted small' }, `Not in the scene (${others.length})`), ...others.map((e) => row(e.name, e.outfit, usualClothes(e), isAdult(e), saveNpc(e)))) : null,
@@ -1702,14 +1716,28 @@ const setYouOutfit = (v) => { try { v ? localStorage.setItem(`ff_poutfit_${S.cha
 function explainSfw(j) {
   if (j?.notAdult?.length) S.notice = `🔞 Kept non-explicit: ${j.notAdult.join(', ')} ${j.notAdult.length === 1 ? 'has' : 'have'} no age of 18+ on their card. Set it in Settings → Romance & heat.`;
 }
+// 📍 The place in pictures: remembered per story, so pictures in the same place keep the same room, props and look
+// (and the same seed). It moves on when the story does; locking it keeps it no matter what.
+const sceneKey = () => `ff_scene_${S.char?.id || 'none'}`;
+function sceneArt() { try { return JSON.parse(localStorage.getItem(sceneKey()) || 'null') || {}; } catch { return {}; } }
+function setSceneArt(v) { try { localStorage.setItem(sceneKey(), JSON.stringify(v)); } catch {} }
+const newSeed = () => Math.floor(Math.random() * 4294967000);
+function rememberPlace(plan) {
+  if (!plan?.setting) return;
+  const sc = sceneArt();
+  if (sc.locked) return;
+  setSceneArt(!sc.setting || plan.moved ? { setting: plan.setting, seed: newSeed() } : { ...sc, setting: plan.setting, seed: sc.seed ?? newSeed() });
+}
 async function imageApi(body) {
   const sp = S.char ? spice() : {};
   const extra = { nsfw: !!(sp.art && sp.heat === 'explicit' && youAdult()), spicy: !!(S.char && spicy()), protagonist: S.char?.name,
     ...(S.moment && spicy() ? { intimate: true, stage: S.moment.stage } : {}), ...(youAge() ? { protagonistAge: youAge() } : {}),
     ages: Object.fromEntries(npcs().filter((l) => l.age != null && l.age !== '').map((l) => [l.name, Number(l.age)])) };
+  if (body.kind !== 'portrait' && ['plan', 'render', 'build'].includes(body.action || 'render') && S.char) { const sc = sceneArt(); if (sc.setting || sc.seed != null) extra.scene = sc; }
   const res = await fetch('/api/image', { method: 'POST', headers: authHeaders(), body: JSON.stringify({ model: settings.imageModel, artStyle: settings.artStyle, ...extra, ...body }) });
   const j = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error((j.error || `Error ${res.status}`) + (j.detail ? ` — ${j.detail}` : ''));
+  if (j.plan && body.kind !== 'portrait') rememberPlace(j.plan);
   if (body.action === 'render') explainSfw(j);
   return j;
 }
@@ -2142,8 +2170,17 @@ function audioCtx() {
   if (!actx) { const C = window.AudioContext || window.webkitAudioContext; if (!C) return null; try { actx = new C(); } catch { return null; } }
   return actx;
 }
-function unlockAudio() {
-  try { if (navigator.audioSession && navigator.audioSession.type !== 'playback') navigator.audioSession.type = 'playback'; } catch {} // play even with the silent switch on
+// Your own music: the app leaves the phone's sound alone until it actually has something to say. With "keep my
+// music playing" on, voices mix over your music (ambient); otherwise they take over only while reading, then hand back.
+function audioMode(active) {
+  try { if (navigator.audioSession) navigator.audioSession.type = settings.musicMix ? 'ambient' : active ? 'playback' : 'auto'; } catch {}
+}
+audioMode(false);
+const wantsSound = () => settings.autoRead || !!S.moment?.read || !!S.moment?.ambient;
+function unlockAudio(ev) {
+  // only wake the audio when sound is on its way (auto-read, the moment's voice/ambience) or the tap is a read-aloud button
+  if (ev !== true && !wantsSound()) return; // unlockAudio(true) = a read-aloud tap
+  audioMode(true);
   try { const c = audioCtx(); if (c && c.state !== 'running') { c.resume().catch(() => {}); const b = c.createBuffer(1, 1, 22050), n = c.createBufferSource(); n.buffer = b; n.connect(c.destination); n.start(0); } } catch {}
   if (unlocked || speaking) return;
   const p = audioPlayer();
@@ -2156,6 +2193,18 @@ function unlockAudio() {
   try { // the phone's own voices need one tap-started utterance too
     if (window.speechSynthesis && !window.speechSynthesis.speaking) { const u = new SpeechSynthesisUtterance(' '); u.volume = 0; window.speechSynthesis.speak(u); }
   } catch {}
+  idleAudio();
+}
+// when nothing is playing, let go of the speaker so your music comes back
+let idleTimer = null;
+function idleAudio() {
+  clearTimeout(idleTimer);
+  idleTimer = setTimeout(() => {
+    if (speaking || amb) return;
+    try { if (player && !player.paused) player.pause(); if (player) { player.removeAttribute('src'); player.load(); } } catch {}
+    try { if (actx && actx.state === 'running') actx.suspend().catch(() => {}); } catch {}
+    audioMode(false);
+  }, 1500);
 }
 for (const ev of ['touchend', 'click', 'keydown']) document.addEventListener(ev, unlockAudio, { capture: true, passive: true });
 function playUrl(url, token) {
@@ -2319,8 +2368,10 @@ function nowSpeaking(who, waiting = false) {
 let playing = []; // scheduled Web Audio pieces (so Stop can silence them)
 async function readAloud(text, { only } = {}) {
   stopReading();
+  unlockAudio(true); // still inside the tap, so the phone allows sound
   const token = ++speakToken;
-  speaking = true;
+  speaking = true; clearTimeout(idleTimer); audioMode(true);
+  try { if (actx && actx.state === 'suspended') actx.resume().catch(() => {}); } catch {}
   const segs = only ? [{ text, who: only === 'narrator' ? null : only }]
     : settings.castVoices ? segmentSpeech(text, npcs().map((l) => ({ name: l.name, keys: l.keys })), S.char?.name) : [{ text, who: null }];
   let engine = settings.ttsEngine;
@@ -2399,7 +2450,7 @@ async function readAloud(text, { only } = {}) {
       await waitUntil(ctx, at, token);
     }
   } catch (e) { if (token === speakToken) { S.error = e.message; } }
-  if (token === speakToken) { speaking = false; nowSpeaking(null); draw(); }
+  if (token === speakToken) { speaking = false; nowSpeaking(null); draw(); idleAudio(); }
 }
 // wait until the audio clock reaches `at` (or Stop is pressed)
 async function waitUntil(ctx, at, token) {
@@ -2413,6 +2464,7 @@ function stopReading() {
   for (const { src, timer } of playing) { clearTimeout(timer); try { src.stop(); } catch {} }
   playing = [];
   try { window.speechSynthesis?.cancel(); } catch {}
+  idleAudio();
   nowSpeaking(null);
 }
 
@@ -3042,8 +3094,9 @@ let amb = null;
 function ambience() {
   const want = S.moment?.ambient ? S.moment.stage : null;
   const ctx = want ? audioCtx() : actx;
-  if (!want) { if (amb) { const a = amb; amb = null; try { a.master.gain.linearRampToValueAtTime(0, ctx.currentTime + 1.5); setTimeout(() => { a.stop(); }, 1700); } catch {} } return; }
+  if (!want) { if (amb) { const a = amb; amb = null; try { a.master.gain.linearRampToValueAtTime(0, ctx.currentTime + 1.5); setTimeout(() => { a.stop(); idleAudio(); }, 1700); } catch {} } return; }
   if (!ctx) return;
+  clearTimeout(idleTimer); audioMode(true);
   if (ctx.state !== 'running') ctx.resume().catch(() => {});
   const bpm = { building: 66, heated: 86, peak: 108, afterglow: 56 }[want] || 72;
   if (!amb) {
@@ -3106,7 +3159,7 @@ function momentPanel() {
     h('div', { class: 'chips' }, step('build', '🐢 Build slowly'), step('next', '➜ Go further'), step('peak', '🔥 To the peak'), step('checkin', '💬 Check in'),
       step('afterglow', '🌙 Afterglow'), step('fade', '🌑 Fade out'), step('end', '⏹ End it'),
       h('button', { class: 'chip pick', disabled: busy || !!S.painting, onclick: () => pictureScene() }, S.painting === 'scene' ? '📸 Picturing…' : '📸 Picture this'),
-      h('button', { class: 'chip pick', onclick: () => { S.sheet = { type: 'wardrobe' }; draw(); } }, '👗 Wardrobe')),
+      h('button', { class: 'chip pick', onclick: () => { S.sheet = { type: 'wardrobe' }; draw(); } }, '👗 Wardrobe & place')),
     h('button', { class: 'ghost small steer', onclick: () => set({ more: !M.more }) },
       M.more ? 'Hide ▴' : `🎚 Steer it${[M.focus, M.mood, M.thoughts && 'thoughts', M.ambient && 'ambience'].filter(Boolean).length ? ` · ${[M.focus, M.mood, M.thoughts && 'thoughts', M.ambient && 'ambience'].filter(Boolean).join(', ')}` : ''} ▾`),
     !M.more ? null : [...partners.map((e) => {
@@ -3743,6 +3796,8 @@ function settingsSheet() {
         oninput: (ev) => { ev.target.nextSibling.textContent = `${Number(ev.target.value).toFixed(2)}×`; }, onchange: (ev) => { settings.readSpeed = Number(ev.target.value); } }),
       h('span', {}, `${settings.readSpeed.toFixed(2)}×`)) : null,
     h('label', { class: 'muted small block' }, h('input', { type: 'checkbox', checked: settings.autoRead, onchange: (e) => { settings.autoRead = e.target.checked; } }), 'Read new passages aloud automatically'),
+    h('label', { class: 'muted small block' }, h('input', { type: 'checkbox', checked: settings.musicMix, onchange: (e) => { settings.musicMix = e.target.checked; audioMode(speaking); } }),
+      'Keep my music playing (voices play over it; on iPhone they follow the silent switch)'),
     h('h3', {}, 'Art'),
     onNetlify ? [h('div', { class: 'muted small' }, 'Server'),
       segmented(apiPref(), [['auto', 'Render (no time limit)'], ['here', 'Netlify']], (v) => { try { localStorage.setItem('ff_backend', v); } catch {} probeRender().then(draw); draw(); }),

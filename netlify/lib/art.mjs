@@ -170,7 +170,7 @@ export function cleanPlan(raw, allowed = []) {
   }
   return {
     ...(p.summary && !BANNED.test(p.summary) ? { summary: clip(p.summary, 900) } : {}),
-    moment: clip(p.moment, 300), setting: cleanTags(p.setting, 300), camera: cleanTags(p.camera, 120), lighting: cleanTags(p.lighting, 120),
+    moment: clip(p.moment, 300), moved: p.moved === true || p.moved === 'true', setting: cleanTags(p.setting, 300), camera: cleanTags(p.camera, 120), lighting: cleanTags(p.lighting, 120),
     mood: cleanTags(p.mood, 120), natural: BANNED.test(p.natural || '') ? '' : clip(p.natural, 300), people,
     ...(sex && people.length ? { sex } : {}),
     ...(p.extra ? { extra: cleanTags(p.extra, 400) } : {}),

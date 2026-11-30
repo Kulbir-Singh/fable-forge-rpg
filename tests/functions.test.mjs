@@ -1276,3 +1276,18 @@ test('wardrobe: the cast check reports outfits; a known outfit replaces the usua
     assert.match(all, /red sundress, sandals/); assert.match(all, /black leather jacket, ripped jeans/);
   } finally { globalThis.planJson = null; }
 });
+
+test('place: same place keeps its scenery tags and seed; a move or no memory starts fresh; a kept place always wins', async () => {
+  const { keepPlace } = await import('../netlify/functions/image.mjs');
+  assert.equal(keepPlace({ setting: 'bedroom, night, rain' }, { setting: 'bedroom, fairy lights, white sheets' }).setting, 'bedroom, fairy lights, white sheets, night, rain');
+  assert.equal(keepPlace({ setting: 'beach, sunset', moved: true }, { setting: 'bedroom, fairy lights' }).setting, 'beach, sunset');
+  assert.equal(keepPlace({ setting: 'beach, sunset', moved: true }, { setting: 'bedroom, fairy lights', locked: true }).setting, 'bedroom, fairy lights');
+  calls.length = 0;
+  const plan = { moment: 'x', setting: 'kitchen', people: [{ name: 'Ash', dress: 'dressed' }] };
+  const res = await image(req('/api/image', 'good', { action: 'render', kind: 'scene', plan, character: { name: 'Ash' }, looks: { Ash: 'girl, silver hair' },
+    scene: { setting: 'cozy kitchen, wooden table, morning light', seed: 12345 } }));
+  assert.equal(res.status, 200);
+  const p = JSON.parse(calls.find((c) => c.url.includes('generate-image')).opts.body);
+  assert.equal(p.parameters.seed, 12345);
+  assert.match(p.input, /cozy kitchen, wooden table, morning light, kitchen/);
+});
