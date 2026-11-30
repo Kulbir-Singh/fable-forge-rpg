@@ -1192,3 +1192,21 @@ test('scene painting: the artist summarises the frame first, gaze is kept, and p
   body = JSON.parse(calls.find((c) => /image\.novelai\.net/.test(c.url)).opts.body);
   assert.match(body.input, /manga, monochrome/);
 });
+
+test('traits: judged after every action, even alone; the judge beats keywords; the fallback never bumps a random trait', async () => {
+  const traits = [{ name: 'Courage', value: 10, keywords: ['fight'] }, { name: 'Charm', value: 10, keywords: [] }, { name: 'Confidence', value: 10, keywords: [] }];
+  globalThis.ledgerReply = { here: [], entered: [], left: [], new: [], traits: { Confidence: 1 } };
+  scripted = 'You stride across the empty hall and push the doors open.'; calls = [];
+  let ev = await readEvents(await turn(req('/api/turn', 'good', { mode: 'act', input: '> You stride in like you own the place.', character: { name: 'J' }, lore: [], traits, cast: [], surpriseChance: 0, event: null })));
+  assert.deepEqual(ev.at(-1).traitChanges, { Confidence: 1 }, 'a solo action is judged');
+  const sys = calls.filter((c) => c.url.includes('chat')).map((c) => JSON.parse(c.opts.body).messages[0].content).find((m) => /cast list/.test(m));
+  assert.match(sys, /"traits": \{"TraitName": delta\}/); assert.ok(!/"npc": \{"Name"/.test(sys), 'no character part when nobody else is involved');
+  // keyword says Courage, judge says Confidence: the judge wins
+  calls = [];
+  ev = await readEvents(await turn(req('/api/turn', 'good', { mode: 'act', input: '> You fight the urge to run and walk in.', character: { name: 'J' }, lore: [], traits, cast: [], surpriseChance: 0, event: null })));
+  assert.deepEqual(ev.at(-1).traitChanges, { Confidence: 1 });
+  globalThis.ledgerReply = null;
+  const { fallbackChanges } = await import('../netlify/lib/game.mjs');
+  assert.deepEqual(fallbackChanges({ input: 'You look around.', traits, needTrait: true }).traitChanges, {}, 'no random first-trait bump');
+  assert.deepEqual(fallbackChanges({ input: 'You fight back.', traits, needTrait: true }).traitChanges, { Courage: 1 });
+});

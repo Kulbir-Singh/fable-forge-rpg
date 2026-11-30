@@ -187,15 +187,16 @@ export default async (req) => {
         const cut = (cutByTime || finish === 'length') && !resumeOf && words < LENGTHS[length][2] * 0.8;
         if (cutByTime || finish === 'length') full = trimToSentence(full);
         const seg = parseSegment(full, traits, lore);
-        let traitChanges = mode === 'act' ? keywordChanges(input, traits, seg.traitChanges)
-          : mode === 'roll' ? seg.traitChanges : {};
+        // the narrator's own [[TRAIT]] lines first; then the judge; keywords only as a last resort
+        let traitChanges = mode === 'act' || mode === 'roll' ? { ...seg.traitChanges } : {};
         const npcChanges = mode === 'act' || mode === 'roll' ? { ...seg.npcChanges } : {};
         let source = 'narrator';
         // Everyone the action touched: who you addressed or named, plus anyone in the scene who reacts in the passage.
         const reacted = involved.length || mode === 'roll'
           ? involvedCharacters(seg.narrative, null, lore.filter((l) => l.present || involved.includes(l.npc))) : [];
         const affected = [...new Set([...involved, ...reacted])].slice(0, 6);
-        const needTrait = () => affected.length && !seg.rollRequest && !Object.keys(traitChanges).length;
+        // your traits are judged after every action or roll — not only when someone else is involved
+        const needTrait = () => (mode === 'act' || mode === 'roll') && traits.length > 0 && !seg.rollRequest && !Object.keys(traitChanges).length;
         const needNpc = () => (affected.length && !seg.rollRequest
           ? affected.filter((n) => lore.find((l) => l.npc === n)?.stats && !Object.keys(npcChanges[n] || {}).length) : []);
         let castUpdate = { entered: [], left: [], fresh: [] };
@@ -256,6 +257,7 @@ export default async (req) => {
               ledger: castUpdate, passage: seg.narrative, action: actionText });
             castUpdate = { ...castUpdate, entered: r.entered, left: r.left };
           }
+          if (needTrait() && mode === 'act') traitChanges = keywordChanges(input, traits, traitChanges);
           if (needTrait() || needNpc().length) {
             const fb = fallbackChanges({ input, roll, talkTo, traits, lore, needTrait: !!needTrait(), needNpc: needNpc() });
             traitChanges = { ...fb.traitChanges, ...traitChanges };

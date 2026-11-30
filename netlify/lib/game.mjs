@@ -493,8 +493,9 @@ export function fallbackChanges({ input, roll, talkTo, traits = [], lore = [], n
   const traitChanges = {}, npcChanges = {};
   const bad = /failure/.test(roll?.outcome || '');
   if (needTrait && traits.length) {
-    const t = findTrait(traits, roll?.trait) || pickTrait(input, traits, { talk: !!talkTo }) || traits[0];
-    traitChanges[t.name] = 1;
+    // only a trait the action or roll clearly points to — never just the first one on the list
+    const t = findTrait(traits, roll?.trait) || pickTrait(input, traits, { talk: !!talkTo });
+    if (t) traitChanges[t.name] = bad ? -1 : 1;
   }
   for (const n of needNpc) {
     const l = lore.find((x) => x.npc === n);
@@ -660,7 +661,9 @@ export function matchCast(name, cast = []) {
 export function ledgerMessages({ protagonist, cast = [], passage, action, judge }) {
   const list = cast.map((c) => `- ${clip(c.name, 60)}${c.present ? ' (in the scene)' : ''}`).join('\n') || '- (nobody yet)';
   const judgePart = judge
-    ? ` Also include "traits": {"TraitName": delta} (at least one, from: ${judge.traits.map((t) => t.name).join(', ')}) and "npc": {"Name": {"stat": delta}} for each of: ${judge.names.join(', ')} (stats: ${judge.lore.filter((l) => judge.names.includes(l.npc)).map((l) => `${l.npc}: ${Object.keys(l.stats || {}).join('/')}`).join('; ')}). Deltas are integers -2..2, never 0, based on what the protagonist did and how it went.`
+    ? ` Also include "traits": {"TraitName": delta} — the protagonist's traits that this action clearly shows or goes against (1-2 of: ${judge.traits.map((t) => t.name).join(', ')}; acting against a trait lowers it)` +
+      (judge.names.length ? ` and "npc": {"Name": {"stat": delta}} for each of: ${judge.names.join(', ')} (stats: ${judge.lore.filter((l) => judge.names.includes(l.npc)).map((l) => `${l.npc}: ${Object.keys(l.stats || {}).join('/')}`).join('; ')})` : '') +
+      '. Deltas are integers -2..2, never 0, based on what the protagonist did and how it went.'
     : '';
   return [
     { role: 'system', content: 'You keep the cast list for an interactive story. Reply with JSON only: {"scene": {"new": false, "title": "", "present": [names]}, "here": [names], "entered": [names], "left": [names], "new": [{"name": "", "summary": "", "appearance": "", "image_prompt": "", "stats": {}, "keys": []}]}. ' +
