@@ -77,6 +77,8 @@ const settings = {
   set trackCast(v) { try { localStorage.setItem('ff_track', v ? '1' : '0'); } catch {} },
   get paintNew() { try { return localStorage.getItem('ff_paintnew') === '1'; } catch { return false; } },
   set paintNew(v) { try { localStorage.setItem('ff_paintnew', v ? '1' : '0'); } catch {} },
+  get autoPicture() { try { return localStorage.getItem('ff_autopic') || 'every'; } catch { return 'every'; } },
+  set autoPicture(v) { try { localStorage.setItem('ff_autopic', v); } catch {} },
   get artStyle() { try { return localStorage.getItem('ff_artstyle') || 'anime'; } catch { return 'anime'; } },
   set artStyle(v) { try { localStorage.setItem('ff_artstyle', v); } catch {} },
   get imageModel() { try { return localStorage.getItem('ff_imgmodel') || 'v45'; } catch { return 'v45'; } },
@@ -1000,6 +1002,7 @@ function drawStory() {
       m.meta?.event ? h('div', { class: `event${/^\p{Extended_Pictographic}/u.test(m.meta.event) ? ' bonus' : ''}` }, evLabel(m.meta.event)) : null,
       editing ? editorFor(m) : h('div', { class: 'prose' }, m.text),
       // pictures go under the passage they show
+      S.paintingFor === m.id ? h('div', { class: 'painting muted small' }, h('span', { class: 'spin' }, '🎨'), ' Painting this scene…') : null,
       ...pics.map((p) => h('figure', { class: `artwrap${spice().art && !(S.revealed || new Set()).has(p.id) ? ' veiled' : ''}`,
         onclick: (ev) => { if (!ev.currentTarget.classList.contains('veiled')) return; ev.stopPropagation(); (S.revealed ||= new Set()).add(p.id); ev.currentTarget.classList.remove('veiled'); } },
         h('img', { class: 'art', src: p.url, alt: m.meta?.selfies?.[p.id] ? `Selfie from ${m.meta.selfies[p.id]}` : 'Scene illustration',
@@ -1418,6 +1421,7 @@ async function runTurn(mode, opts = {}) {
     if (mode !== 'dream') momentFromTurn(done);
     rewardsFrom(start, done);
     if (mode !== 'dream' && !done.cut) setTimeout(() => maybeChapter().catch(() => {}), 2500);
+    if (mode !== 'dream' && !cancelled) autoPicture(narr, done);
     if (mode !== 'dream') trackUndress(done.narrative, done.outfits || {});
     for (const [n, outfit] of Object.entries(done.outfits || {})) { // the narrator changed someone's clothes
       if (n.toLowerCase() === S.char.name.toLowerCase() || /^(you|yourself|the protagonist)$/i.test(n)) { setYouOutfit(outfit); continue; }
@@ -2024,10 +2028,10 @@ async function ensureNpcLook(e) {
   return t;
 }
 const lastNarrator = () => [...S.messages].reverse().find((m) => m.role === 'narrator' && m.id);
-async function pictureScene(msg = lastNarrator(), { plan: givenPlan = null, replaceId = null } = {}) {
-  if (!msg) return fail('Start the story first — then there’s a scene to picture.');
+async function pictureScene(msg = lastNarrator(), { plan: givenPlan = null, replaceId = null, quiet = false } = {}) {
+  if (!msg) return quiet ? null : fail('Start the story first — then there’s a scene to picture.');
   if (S.painting) return;
-  S.painting = 'scene'; S.lightbox = null; S.notice = givenPlan ? '📸 Another take…' : '📸 Picturing the scene… (about 20–40 seconds)'; draw();
+  S.painting = 'scene'; S.paintingFor = msg.id; if (!quiet) { S.lightbox = null; S.notice = givenPlan ? '📸 Another take…' : '📸 Picturing the scene… (about 20–40 seconds)'; } draw();
   try {
     const idx = S.messages.indexOf(msg);
     // who's in it: you plus whoever was in the scene at that passage
@@ -2053,13 +2057,24 @@ async function pictureScene(msg = lastNarrator(), { plan: givenPlan = null, repl
       looks: heroIn ? { [S.char.name]: look } : {}, reference: useRef ? await referenceFrom(portrait.url) : undefined });
     const saved = await saveImage('scene', msg.id, j.image, replaceId);
     achieve('picture');
-    S.painting = null; S.notice = j.modelNote || null;
+    S.painting = null; S.paintingFor = null;
+    if (quiet) { draw(); return; } // automatic picture: it just appears under its passage
+    S.notice = j.modelNote || null;
     S.lightbox = { url: saved.url, caption: plan.moment || (j.who || []).join(', ') || 'This scene',
       actions: [['↻ Another take', () => pictureScene(msg, { plan, replaceId: saved.id })],
         ['✎ Adjust', () => { S.lightbox = null; openShot(msg, { replaceId: saved.id }); S.sheet.plan = plan; S.sheet.step = 'plan'; draw(); }]] };
     if (j.usedReference) fetchAnlas();
-  } catch (e) { S.painting = null; S.notice = null; fail(e); return; }
+  } catch (e) { S.painting = null; S.paintingFor = null; if (quiet) { draw(); return; } S.notice = null; fail(e); return; }
   draw();
+}
+// Automatic pictures (Settings → Auto-picture): after a passage, paint it in the background.
+function autoPicture(msg, done) {
+  const mode = settings.autoPicture;
+  if (mode === 'off' || !msg?.id || done?.cut || done?.dream) return;
+  const narr = S.messages.filter((m) => m.role === 'narrator').length;
+  const big = !!(done?.scene || S.moment || done?.moment || /^[🍀🎁✨💌🌟🪄]/u.test(String(done?.event || '')));
+  if (mode === 'smart' && !(big || narr % 3 === 0)) return;
+  setTimeout(() => { if (!S.painting && S.messages.includes(msg)) pictureScene(msg, { quiet: true }).catch(() => {}); }, 400);
 }
 const makePortrait = () => paint('portrait', null);
 async function deleteImage(id) {
@@ -3691,6 +3706,9 @@ function settingsSheet() {
       segmented(apiPref(), [['auto', 'Render (no time limit)'], ['here', 'Netlify']], (v) => { try { localStorage.setItem('ff_backend', v); } catch {} probeRender().then(draw); draw(); }),
       h('p', { class: 'muted small' }, backend.state === 'render' ? '✓ Using Render — long passages and checks run in full.'
         : backend.state === 'waking' ? '⏳ Render is waking up (free plan, up to a minute) — using Netlify until it answers.' : 'Using Netlify (30-second limit per request).')] : null,
+    h('div', { class: 'muted small' }, 'Auto-picture'),
+    segmented(settings.autoPicture, [['every', 'Every passage'], ['smart', 'Big moments'], ['off', 'Off']], (v) => { settings.autoPicture = v; draw(); }),
+    h('p', { class: 'muted small' }, 'Paints each new passage in the background and puts the picture under it. “Big moments” = new scenes, intimate moments, surprises and every third passage.'),
     h('div', { class: 'muted small' }, 'Art style'),
     h('select', { onchange: (ev) => { settings.artStyle = ev.target.value; S.notice = 'Art style saved — it applies to the next picture.'; draw(); } },
       ...[['anime', 'Anime (clean, vibrant)'], ['screencap', 'Anime screencap (TV look)'], ['soft', 'Soft anime illustration'], ['vivid', 'Anime game CG (dramatic light)'],

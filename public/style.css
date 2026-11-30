@@ -508,3 +508,4 @@ textarea.mono { font-family: ui-monospace, Menlo, monospace; font-size: 12px; }
 .timeline { margin: 4px 0 8px 18px; padding: 0; }
 .timeline li { margin: 4px 0; line-height: 1.35; }
 .timeline .x { margin-left: 6px; }
+.painting { padding: 10px 0; display: flex; align-items: center; gap: 6px; }
