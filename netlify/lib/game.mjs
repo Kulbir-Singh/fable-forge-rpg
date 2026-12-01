@@ -659,8 +659,8 @@ export function matchCast(name, cast = []) {
     || null;
 }
 
-export function ledgerMessages({ protagonist, cast = [], passage, action, judge }) {
-  const list = cast.map((c) => `- ${clip(c.name, 60)}${c.present ? ' (in the scene)' : ''}`).join('\n') || '- (nobody yet)';
+export function ledgerMessages({ protagonist, heroOutfit = '', cast = [], passage, action, judge }) {
+  const list = cast.map((c) => `- ${clip(c.name, 60)}${c.present ? ' (in the scene)' : ''}${c.outfit ? ` — wearing on record: ${clip(c.outfit, 120)}` : ''}`).join('\n') || '- (nobody yet)';
   const judgePart = judge
     ? (judge.traits.length ? ` Also include "traits": {"TraitName": delta} — the protagonist's traits that this action clearly shows or goes against (1-2 of: ${judge.traits.map((t) => t.name).join(', ')}; acting against a trait lowers it).` : '') +
       (judge.names.length ? ` Also include "npc": {"Name": {"stat": delta}} ${judge.optional ? 'only for those of these characters whose feelings clearly shift in this passage (leave the rest out)' : 'for each of these characters'}: ${judge.names.join(', ')} (stats: ${judge.lore.filter((l) => judge.names.includes(l.npc)).map((l) => `${l.npc}: ${Object.keys(l.stats || {}).join('/')}`).join('; ')}) — how they feel about the protagonist after this.` : '') +
@@ -672,9 +672,9 @@ export function ledgerMessages({ protagonist, cast = [], passage, action, judge 
       '"here": go through every known character and list EVERY one who is still physically with the protagonist at the END of the passage (someone who walked out, was left behind or went elsewhere is not here; someone only on the phone, texting, remembered or talked about is not here; someone silent but still in the room is). ' +
       '"entered": known characters who arrive or are clearly present and active in this passage but were not marked in the scene. "left": characters who clearly leave, are sent away, or are no longer with the protagonist. ' +
       `"new": named characters who appear for the first time and speak or act (never ${clip(protagonist, 60)}, never someone on the known list, never unnamed extras like "a guard"). For each: summary = 2-3 sentences on who they are, personality, and attitude toward ${clip(protagonist, 60)}; appearance = 2-3 sentences describing how they look (face, hair, eyes, build, height, how they dress, anything distinctive) — invent fitting details if the passage gives none; image_prompt = NovelAI tags starting with 1girl/1boy/1other then age range, build, hair, eyes, clothing; stats = 4-7 integers 0-10 that fit them, always including trust and hostility; keys = names/nicknames they are called. Use [] when nothing applies. ` +
-      '"wearing": {"Name": "what they have on at the END of the passage, as short tags (e.g. white blouse, black pencil skirt, stockings) — or exactly \'nude\', \'underwear only\', \'topless\' or \'towel\'"} for the protagonist (key "you") and for every character whose clothing is described, changed, removed or put back on in this passage; leave out anyone whose clothes are not mentioned.' +
+      '"wearing": {"Name": "what they have on at the END of the passage, as short tags (e.g. white blouse, black pencil skirt, stockings) — or exactly \'nude\', \'underwear only\', \'topless\' or \'towel\'"} for the protagonist (key "you") and for every character whose clothing is described, changed, removed or put back on in this passage. ALSO correct the record: anyone on record as nude, underwear only, topless or towel who is clearly dressed again at the end of this passage — they got dressed, the scene moved to a new place or a new day, they are out in public, at work or school, or time has passed — gets their clothes back (give what they would be wearing). Only undress someone when the passage really says they take their clothes off or are naked; words like a naked blade, the naked eye, a strip of light or nude lipstick are not undressing. Leave out anyone whose clothes are not mentioned and whose record is still right.' +
       `${judgePart}` },
-    { role: 'user', content: `Known characters:\n${list}\n\n${action ? `Protagonist's action: ${clip(action, 500)}\n\n` : ''}Passage:\n${clip(passage, 3500)}\n\nJSON: /nothink` },
+    { role: 'user', content: `Known characters:\n${list}\n${heroOutfit ? `The protagonist's clothes on record: ${clip(heroOutfit, 120)}\n` : ''}\n${action ? `Protagonist's action: ${clip(action, 500)}\n\n` : ''}Passage:\n${clip(passage, 3500)}\n\nJSON: /nothink` },
   ];
 }
 

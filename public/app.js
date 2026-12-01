@@ -1327,10 +1327,10 @@ async function runTurn(mode, opts = {}) {
           mode, input, request: opts.request, fixedRoll: opts.fixedRoll, talkTo: opts.talkTo,
           surpriseChance: settings.surprise, noSurprise: !!opts.noSurprise,
           trackCast: settings.trackCast, cast: npcs().map((l) => ({ name: l.name, present: !!l.present || (opts.introduce || []).includes(l.name) || opts.talkTo === l.name,
-            sex: guessSex(l.imagePrompt, l.text), keys: (l.keys || []).filter((k) => k && k.toLowerCase() !== l.name.toLowerCase()).slice(0, 5) })),
+            sex: guessSex(l.imagePrompt, l.text), keys: (l.keys || []).filter((k) => k && k.toLowerCase() !== l.name.toLowerCase()).slice(0, 5), ...(settings.wardrobe && l.outfit ? { outfit: l.outfit } : {}) })),
           ...('event' in opts ? { event: opts.event, ...(opts.eventDetail ? { eventDetail: opts.eventDetail } : {}) } : {}),
           character: { name: S.char.name, genre: S.char.genre, backstory: fillNames(S.char.backstory, S.char.name),
-            memory: fillNames(S.char.memory, S.char.name), appearance: S.char.appearance, ...(youAge() ? { age: youAge() } : {}) },
+            memory: fillNames(S.char.memory, S.char.name), appearance: S.char.appearance, ...(youAge() ? { age: youAge() } : {}), ...(settings.wardrobe && youOutfit() ? { outfit: youOutfit() } : {}) },
           authorsNote: fillNames(S.char.authorsNote, S.char.name),
           traits: S.traits.map(({ name, value, description, keywords }) => ({ name, value, description, keywords })),
           lore: activeLore(prior, input, opts.talkTo, opts.introduce),
@@ -1435,7 +1435,7 @@ async function runTurn(mode, opts = {}) {
     rewardsFrom(start, done);
     if (mode !== 'dream' && !done.cut) setTimeout(() => maybeChapter().catch(() => {}), 2500);
     if (mode !== 'dream' && !cancelled) autoPicture(narr, done);
-    if (mode !== 'dream' && settings.wardrobe) { applyWearing(done.cast?.wearing || {}); trackUndress(done.narrative, { ...(done.outfits || {}), ...(done.cast?.wearing || {}) }); }
+    if (mode !== 'dream' && settings.wardrobe) { applyWearing(done.cast?.wearing || {}); if (!done.cast) trackUndress(done.narrative, { ...(done.outfits || {}) }); }
     for (const [n, outfit] of Object.entries(done.outfits || {})) { // the narrator changed someone's clothes
       if (n.toLowerCase() === S.char.name.toLowerCase() || /^(you|yourself|the protagonist)$/i.test(n)) { setYouOutfit(outfit); continue; }
       const e = S.lore.find((l) => l.kind === 'character' && l.name.toLowerCase() === n.toLowerCase());
@@ -1677,6 +1677,11 @@ function wardrobeSheet() {
     h('p', { class: 'muted small' }, 'What everyone has on right now. It updates from the story as people change, undress or dress again — and pictures draw exactly this, instead of their usual clothes. Edit anything.'),
     h('label', { class: 'muted small block' }, h('input', { type: 'checkbox', checked: settings.wardrobe, onchange: (ev) => { settings.wardrobe = ev.target.checked; draw(); } }), ' Keep track of clothing and use it in pictures'),
     placeRow(),
+    h('button', { class: 'chip pick', onclick: () => {
+      setYouOutfit('');
+      for (const e of npcs()) if (e.outfit) { const { id, ...rest } = e; e.outfit = undefined; persistLore({ id, ...rest, outfit: undefined }).catch(() => {}); }
+      S.notice = 'Everyone is back in their usual clothes.'; syncToast(); draw();
+    } }, '👕 Everyone back in usual clothes'),
     row(`You (${S.char.name})`, youOutfit(), '', youAdult(), (v) => { setYouOutfit(v); draw(); }),
     ...here.map((e) => row(e.name, e.outfit, usualClothes(e), isAdult(e), saveNpc(e))),
     others.length ? h('details', {}, h('summary', { class: 'muted small' }, `Not in the scene (${others.length})`), ...others.map((e) => row(e.name, e.outfit, usualClothes(e), isAdult(e), saveNpc(e)))) : null,
@@ -1684,7 +1689,7 @@ function wardrobeSheet() {
 }
 
 // Who is (un)dressed: read from the passage itself, so a character who got naked stays naked in pictures until they dress again.
-const UNDRESS_CUE = /\b(naked|nude|undress(?:es|ed|ing)?|strip(?:s|ped|ping)?(?: off| down| naked)?|bare[- ]naked|takes? off (?:all )?(?:her|his|their|your) clothes|took off (?:all )?(?:her|his|their|your) clothes|slips? out of (?:her|his|their|your) (?:clothes|dress|robe|towel)|slipped out of (?:her|his|their|your) (?:clothes|dress|robe|towel)|wearing nothing|nothing but (?:a|the) (?:sheet|towel|blanket)|(?:her|his|your|their) clothes (?:fall|fell|pool|pooled|lie|lay) (?:to|on) the floor)\b/i;
+const UNDRESS_CUE = /\b((?:is|are|was|were|stands?|stood|lies|lay|lying|sits?|sat|completely|fully|now|stark) (?:naked|nude)|undress(?:es|ed|ing)? (?:her|him|them|you|herself|himself|themselves|yourself)?|strip(?:s|ped|ping)? (?:off|down|naked)|bare[- ]naked|takes? off (?:all )?(?:her|his|their|your) clothes|took off (?:all )?(?:her|his|their|your) clothes|slips? out of (?:her|his|their|your) (?:clothes|dress|robe|towel)|slipped out of (?:her|his|their|your) (?:clothes|dress|robe|towel)|wearing nothing|nothing but (?:a|the) (?:sheet|towel|blanket)|(?:her|his|your|their) clothes (?:fall|fell|pool|pooled|lie|lay) (?:to|on) the floor)\b/i;
 const DRESS_CUE = /\b(gets? dressed|got dressed|getting dressed|dress(?:es|ed)? (?:herself|himself|themselves|yourself)|pulls? (?:on|her|his|their|your) (?:clothes|dress|shirt|jeans|pants|robe|hoodie)|pulled (?:on|her|his|their|your) (?:clothes|dress|shirt|jeans|pants|robe|hoodie)|puts? (?:her|his|their|your) clothes (?:back )?on|put (?:her|his|their|your) clothes (?:back )?on|clothes back on|redress\w*|buttons? (?:up )?(?:her|his|their|your) (?:shirt|blouse))\b/i;
 function trackUndress(text, tagged = {}) {
   if (!text || !S.char) return;

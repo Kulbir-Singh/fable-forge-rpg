@@ -30,7 +30,8 @@ export default async (req) => {
   // the whole cast (names + who's in the scene), for spotting entrances, exits and new characters
   const cast = (Array.isArray(b.cast) ? b.cast : []).slice(0, 80).map((c) => ({ name: String(c.name || '').slice(0, 80), present: !!c.present,
     sex: ['f', 'm', 'n'].includes(c.sex) ? c.sex : undefined,
-    keys: (Array.isArray(c.keys) ? c.keys : []).slice(0, 6).map((k) => String(k).slice(0, 40)).filter(Boolean) })).filter((c) => c.name);
+    keys: (Array.isArray(c.keys) ? c.keys : []).slice(0, 6).map((k) => String(k).slice(0, 40)).filter(Boolean),
+    ...(c.outfit ? { outfit: String(c.outfit).slice(0, 160) } : {}) })).filter((c) => c.name);
   const trackCast = b.trackCast !== false;
   const surpriseChance = Math.max(0, Math.min(60, Number(b.surpriseChance ?? 20) || 0)); // % of Do/Talk actions
   if (!['begin', 'act', 'continue', 'roll', 'dream'].includes(mode)) return json({ error: 'Bad mode' }, 400);
@@ -218,7 +219,7 @@ export default async (req) => {
           method: 'POST', headers: naiHeaders(), signal: deadline(25000),
           body: JSON.stringify({ model: env('NOVELAI_MODEL', 'glm-4-6'), max_tokens: 900, temperature: 0.3,
             messages: trackCast
-              ? ledgerMessages({ protagonist: character.name, cast, passage: seg.narrative, action: mode === 'roll' ? roll?.reason : input, judge: judging ? { traits: needTrait() ? traits : [], lore, names: needNpc(), optional: mode === 'continue' } : null })
+              ? ledgerMessages({ protagonist: character.name, heroOutfit: String(character.outfit || '').slice(0, 160), cast, passage: seg.narrative, action: mode === 'roll' ? roll?.reason : input, judge: judging ? { traits: needTrait() ? traits : [], lore, names: needNpc(), optional: mode === 'continue' } : null })
               : judgeMessages({ input: mode === 'roll' ? roll?.reason : input, narrative: seg.narrative, roll, traits, lore, names: needNpc() }) }),
         }).catch((e) => ({ ok: false, error: e })) : null;
         const presenceP = trackCast && seg.narrative && baseCast.length ? (async () => {

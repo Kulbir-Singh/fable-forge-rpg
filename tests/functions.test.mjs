@@ -1309,3 +1309,11 @@ test('faces: expressions lead each caption (weighted), saved looks lose baked-in
   const intimate = cleanPlan({ people: [{ name: 'Mindy', dress: 'nude', expression: 'blush, tears, crying, parted lips' }] }, ['Mindy Knowles']);
   assert.equal(intimate.people[0].expression, 'blush, parted lips');
 });
+
+test('wardrobe: the cast check sees who is on record as undressed and is told to put them back in clothes when the story moves on', async () => {
+  const { ledgerMessages } = await import('../netlify/lib/game.mjs');
+  const m = ledgerMessages({ protagonist: 'Janice', heroOutfit: 'towel', cast: [{ name: 'Mindy Knowles', present: true, outfit: 'nude' }], passage: 'The next morning, at school…' });
+  assert.match(m[1].content, /Mindy Knowles \(in the scene\) — wearing on record: nude/);
+  assert.match(m[1].content, /protagonist's clothes on record: towel/);
+  assert.match(m[0].content, /new day/); assert.match(m[0].content, /naked blade/);
+});
