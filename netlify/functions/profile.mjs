@@ -63,15 +63,15 @@ async function note(b) {
   const mine = Array.isArray(b.traits) ? b.traits.slice(0, 16).map((t) => `${clip(t?.name, 30)} ${Number(t?.value) || 10}`).join(', ') : '';
   if (b.character && typeof b.character === 'object') {
     const c = b.character;
-    const tr = c.traits && typeof c.traits === 'object' ? Object.entries(c.traits).slice(0, 16).map(([k, v]) => `${clip(k, 30)} ${Number(v)}`).join(', ') : '';
     const r1 = await naiJson({ tag: 'note-one', maxTokens: 600, temperature: 0.7, parse: looseJson,
       system: 'You write the author\'s note for ONE character in an interactive story: direction the narrator reads whenever this character is in the scene. ' +
-        'Reply with JSON only: {"note": "..."}. 3-5 short lines, plain text, about this character only: their attitude and what drives them right now; how their strongest and weakest traits show in what they do (traits run 0-20, 10 is ordinary); how they talk — vocabulary, rhythm, verbal habits, what they never say — so their voice is unmistakable; and how they treat the protagonist. ' +
+        'Reply with JSON only: {"note": "..."}. 3-5 short lines, plain text, about this character only: their attitude and what drives them; how they behave; how they talk — vocabulary, rhythm, verbal habits, what they never say — so their voice is unmistakable; and how they treat the protagonist. ' +
+        'Their trait values change during the story and are given to the narrator separately, so never mention traits, scores, numbers or stats — describe the person, not their ratings. ' +
         'Be specific, never generic. Under 600 characters. Do not write about other characters and never decide what the protagonist does.',
       user: `Story: ${clip(b.genre, 100) || 'drama'}\nProtagonist: ${clip(b.protagonist, 60) || 'the protagonist'}\nCharacter: ${clip(c.name, 60)}\nWhat they're like: ${clip(c.about, 900) || '(not much known yet)'}\n` +
-        `${tr ? `Their traits: ${tr}\n` : ''}${c.feelings ? `How they feel about the protagonist: ${clip(c.feelings, 200)}\n` : ''}${c.speech ? `How they talk (sample lines): ${clip(c.speech, 300)}\n` : ''}${c.current ? `Their note so far (keep what still fits): ${clip(c.current, 600)}\n` : ''}\nJSON: /nothink` });
+        `${c.feelings ? `How they feel about the protagonist: ${clip(c.feelings, 200)}\n` : ''}${c.speech ? `How they talk (sample lines): ${clip(c.speech, 300)}\n` : ''}${c.current ? `Their note so far (keep what still fits): ${clip(c.current, 600)}\n` : ''}\nJSON: /nothink` });
     if (r1.error) return json({ error: r1.error === 'garbled' ? 'The note came back garbled. Try again.' : r1.error }, 502);
-    const t1 = clip(String(r1.value?.note || '').replace(/\r/g, '').trim(), 900);
+    const t1 = clip(String(r1.value?.note || '').replace(/\r/g, '').replace(/\s*\((?:[A-Za-z ]+\s*\d{1,2}[,;\s]*)+\)/g, '').replace(/\b([A-Z][a-z]+)\s+(?:of\s+)?\d{1,2}(?:\/20)?\b/g, '$1').trim(), 900);
     return t1 ? json({ note: t1 }) : json({ error: 'The note came back empty. Try again.' }, 502);
   }
   const r = await naiJson({ tag: 'note', maxTokens: 900, temperature: 0.7, parse: looseJson,

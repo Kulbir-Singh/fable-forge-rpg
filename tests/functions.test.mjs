@@ -1432,6 +1432,6 @@ test('author\'s note: the story note is tone only; each character gets their own
     character: { name: 'Bianca Ruiz', about: 'Blunt and protective.', traits: { Honesty: 16, Composure: 6 }, feelings: 'trust 2, hostility 7', speech: 'Touch her and you die.' } }));
   const asked = JSON.stringify(calls.at(-1).opts.body);
   assert.match(asked, /author's note for ONE character/); assert.match(asked, /Character: Bianca Ruiz/);
-  assert.match(asked, /Their traits: Honesty 16, Composure 6/); assert.match(asked, /How they talk \(sample lines\): Touch her and you die\./); assert.match(asked, /hostility 7/);
+  assert.doesNotMatch(asked, /Honesty 16|Their traits/); assert.match(asked, /never mention traits, scores, numbers or stats/); assert.match(asked, /How they talk \(sample lines\): Touch her and you die\./);
   assert.doesNotMatch(asked, /Mindy/);
 });

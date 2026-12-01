@@ -3536,7 +3536,7 @@ function castNote(extra = []) {
     const about = firstSentences(fillNames(e.text, S.char.name, e.name));
     const traits = S.traits.length && e.traits ? notableTraits(npcTraits(e)) : '';
     const voice = String(e.speech || '').split(/\n+/).map((x) => x.trim()).filter(Boolean).slice(0, 2).map((x) => fillNames(x, S.char.name, e.name)).join(' / ');
-    if (e.note) return `- ${e.name}: ${fillNames(e.note, S.char.name, e.name).replace(/\s*\n\s*/g, ' ')}${traits ? ` (Traits now: ${traits}.)` : ''}`;
+    if (e.note) return `- ${e.name}: ${fillNames(e.note, S.char.name, e.name).replace(/\s*\n\s*/g, ' ')}${traits ? `\n  Their traits right now (these change over time): ${traits}.` : ''}`;
     return `- ${e.name}: ${about}${traits ? ` Traits that should show in what they say and do: ${traits}.` : ''}${voice ? ` How they talk: ${voice}` : ''}`;
   });
   const mine = S.traits.length ? notableTraits(Object.fromEntries(S.traits.map((t) => [t.name, t.value]))) : '';
@@ -3550,8 +3550,8 @@ async function writeCharacterNote(e) {
   (S.writingNotes ||= new Set()).add(e.name); draw();
   try {
     const res = await aiFetch('/api/profile', { method: 'POST', headers: authHeaders(), body: JSON.stringify({ action: 'note', genre: S.char.genre, protagonist: S.char.name,
-      character: { name: e.name, about: fillNames(`${e.text || ''}`, S.char.name, e.name), ...(S.traits.length ? { traits: npcTraits(e) } : {}),
-        feelings: Object.entries(npcStats(e) || {}).map(([k, v]) => `${k.replace(/_/g, ' ')} ${v}`).join(', '),
+      character: { name: e.name, about: fillNames(`${e.text || ''}`, S.char.name, e.name),
+        feelings: Object.entries(npcStats(e) || {}).filter(([, v]) => v >= 7 || v <= 2).map(([k, v]) => `${v >= 7 ? 'high' : 'little'} ${k.replace(/_/g, ' ')}`).join(', '),
         speech: String(e.speech || '').split(/\n+/).filter(Boolean).slice(0, 3).map((x) => fillNames(x, S.char.name, e.name)).join(' / '),
         current: e.note || '' } }) });
     const j = await res.json().catch(() => ({}));
@@ -3565,7 +3565,7 @@ function characterNoteBox(e) {
   const busy = S.writingNotes?.has(e.name);
   return h('div', { class: 'cnote' },
     h('div', { class: 'row' }, h('strong', { class: 'grow' }, e.name), e.present ? h('span', { class: 'chip up' }, '● in the scene') : null),
-    h('textarea', { rows: e.note ? 4 : 2, value: e.note || '', placeholder: `How to play ${e.name.split(/\s+/)[0]}: attitude, how their traits show, how they talk… (empty = automatic from their traits)`,
+    h('textarea', { rows: e.note ? 4 : 2, value: e.note || '', placeholder: `How to play ${e.name.split(/\s+/)[0]}: attitude, behaviour, how they talk… (their current traits are added automatically)`,
       onchange: async (ev) => { const { id, ...rest } = e; try { await persistLore({ id, ...rest, note: ev.target.value.trim() || undefined }); S.notice = `${e.name}'s note saved.`; draw(); } catch (err) { fail(err); } } }),
     h('button', { class: 'ghost small', disabled: busy, onclick: () => writeCharacterNote(e) }, busy ? '✦ Writing…' : e.note ? '✦ Rewrite it' : '✦ Write it for me'));
 }
