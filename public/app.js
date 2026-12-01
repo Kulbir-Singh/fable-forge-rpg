@@ -87,6 +87,8 @@ const settings = {
   set wardrobe(v) { try { localStorage.setItem('ff_wardrobe', v ? 'on' : 'off'); } catch {} },
   get bubbles() { try { return localStorage.getItem('ff_bubbles') !== 'off'; } catch { return true; } },
   set bubbles(v) { try { localStorage.setItem('ff_bubbles', v ? 'on' : 'off'); } catch {} },
+  get chapters() { try { return localStorage.getItem('ff_chplan') !== 'off'; } catch { return true; } },
+  set chapters(v) { try { localStorage.setItem('ff_chplan', v ? 'on' : 'off'); } catch {} },
   get autoPicture() { try { return localStorage.getItem('ff_autopic') || 'every'; } catch { return 'every'; } },
   set autoPicture(v) { try { localStorage.setItem('ff_autopic', v); } catch {} },
   get artStyle() { try { return localStorage.getItem('ff_artstyle') || 'anime'; } catch { return 'anime'; } },
@@ -1332,6 +1334,7 @@ async function runTurn(mode, opts = {}) {
         body: JSON.stringify({
           mode, input, request: opts.request, fixedRoll: opts.fixedRoll, talkTo: opts.talkTo,
           surpriseChance: settings.surprise, noSurprise: !!opts.noSurprise,
+          ...(settings.chapters && chronicle()?.plan && mode !== 'dream' ? { chapterPlan: chronicle().plan } : {}),
           trackCast: settings.trackCast, cast: npcs().map((l) => ({ name: l.name, present: !!l.present || (opts.introduce || []).includes(l.name) || opts.talkTo === l.name,
             sex: guessSex(l.imagePrompt, l.text), keys: (l.keys || []).filter((k) => k && k.toLowerCase() !== l.name.toLowerCase()).slice(0, 5), ...(settings.wardrobe && l.outfit ? { outfit: l.outfit } : {}) })),
           ...('event' in opts ? { event: opts.event, ...(opts.eventDetail ? { eventDetail: opts.eventDetail } : {}) } : {}),
@@ -1439,6 +1442,7 @@ async function runTurn(mode, opts = {}) {
     if (added.length) await fillAges().catch(() => {});
     if (mode !== 'dream') momentFromTurn(done);
     rewardsFrom(start, done);
+    if (mode !== 'dream') await chapterProgress(done.cast).catch(() => {});
     if (mode !== 'dream' && !done.cut) setTimeout(() => maybeChapter().catch(() => {}), 2500);
     if (mode !== 'dream' && !cancelled) autoPicture(narr, done);
     if (mode !== 'dream' && settings.wardrobe) { applyWearing(done.cast?.wearing || {}); if (!done.cast) trackUndress(done.narrative, { ...(done.outfits || {}) }); }
@@ -3053,13 +3057,53 @@ function sinceLastChapter() {
   const start = upto ? S.messages.findIndex((m) => m.id === upto) + 1 : 0;
   return S.messages.slice(Math.max(0, start)).filter((m) => !m.pending && m.id);
 }
-let chapterBusy = false;
+let chapterBusy = false, planBusy = false;
+const CHAPTER_MAX = 30; // a planned chapter that never reaches its climax still closes eventually
+// After each passage: tick off the planned events that happened; the chapter closes once its mini-climax plays out.
+async function chapterProgress(cast) {
+  const ch = chronicle(), plan = ch?.plan;
+  if (!settings.chapters || !plan) return;
+  const done = new Set(cast?.beatsDone || []);
+  let changed = false;
+  const beats = plan.beats.map((b, i) => (done.has(i) && !b.done ? ((changed = true), { ...b, done: true }) : b));
+  const left = beats.filter((b) => !b.done).length;
+  const climaxed = !!cast?.climax && left <= 1; // the decisive moment came (allowing one event to have been skipped over)
+  if (changed || climaxed) await persistLore({ ...ch, plan: { ...plan, beats, ...(climaxed ? { climaxed: true } : {}) } });
+  if (changed && !climaxed) { const n = beats.length - left; S.notice = `🗺 The chapter moves on (${n} of ${beats.length})…`; }
+}
 async function maybeChapter() {
   if (chapterBusy || !S.char) return;
-  const msgs = sinceLastChapter();
-  if (msgs.filter((m) => m.role === 'narrator').length < CHAPTER_EVERY) return;
+  const msgs = sinceLastChapter(), n = msgs.filter((m) => m.role === 'narrator').length;
+  const plan = settings.chapters ? chronicle()?.plan : null;
+  if (settings.chapters && !plan && !planBusy && n >= 1) { await whileWriting(); return planNextChapter(); }
+  const due = plan ? plan.climaxed || n >= CHAPTER_MAX : n >= CHAPTER_EVERY;
+  if (!due) return;
   await whileWriting();
   await writeChapter();
+}
+// Plan the next chapter as a mini-arc that grows out of how the last one ended.
+async function planNextChapter({ manual = false } = {}) {
+  if (planBusy || !S.char) return;
+  planBusy = true; if (manual) { S.notice = '🗺 Planning the chapter…'; draw(); }
+  const charId = S.char.id;
+  try {
+    const ch = chronicle(), chapters = ch?.chapters || [];
+    const recent = S.messages.filter((m) => m.role === 'narrator' && m.text).slice(-4).map((m) => fillNames(m.text, S.char.name));
+    const res = await aiFetch('/api/chapter', { method: 'POST', headers: authHeaders(), body: JSON.stringify({
+      action: 'plan', number: chapters.length + 1, protagonist: S.char.name, genre: S.char.genre,
+      premise: fillNames(S.char.backstory, S.char.name), memory: fillNames(S.char.memory, S.char.name), arc: ch?.arc || '',
+      chapters: chapters.map((c) => ({ n: c.n, title: c.title, summary: c.summary })), lastOutcome: chapters.at(-1)?.summary || '',
+      cast: npcs().slice(0, 20).map((l) => ({ name: l.name, summary: fillNames(l.text, S.char.name, l.name).slice(0, 200) })), recent }) });
+    const j = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(j.error || `Error ${res.status}`);
+    if (S.char?.id !== charId) return;
+    const { arc, ...plan } = j.plan;
+    const base = ch || { name: 'Chronicle', kind: 'other', keys: [], enabled: true, alwaysOn: true, chronicle: true, chapters: [], text: chronicleText([]) };
+    await persistLore({ ...base, plan, arc: base.arc || arc || '' });
+    S.notice = `🗺 Chapter ${plan.n}: “${plan.title}” is planned. (See the Character tab → Chronicle; the plan stays hidden unless you peek.)`;
+  } catch (e) { if (manual) S.error = `Couldn’t plan the chapter: ${e.message}`; }
+  finally { planBusy = false; }
+  draw();
 }
 async function writeChapter({ manual = false } = {}) {
   if (chapterBusy) return;
@@ -3074,8 +3118,8 @@ async function writeChapter({ manual = false } = {}) {
     const j = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(j.error || `Error ${res.status}`);
     if (S.char?.id !== charId) return;
-    const next = [...chapters, { n: chapters.length + 1, title: j.title, summary: j.summary, upto: msgs.at(-1).id, at: Date.now() }];
-    const entry = { ...(ch || { name: 'Chronicle', kind: 'other', keys: [], enabled: true, alwaysOn: true, chronicle: true }), chapters: next, text: chronicleText(next) };
+    const next = [...chapters, { n: chapters.length + 1, title: ch?.plan?.title || j.title, summary: j.summary, upto: msgs.at(-1).id, at: Date.now(), ...(ch?.plan ? { goal: ch.plan.goal } : {}) }];
+    const entry = { ...(ch || { name: 'Chronicle', kind: 'other', keys: [], enabled: true, alwaysOn: true, chronicle: true }), chapters: next, text: chronicleText(next), plan: null };
     await persistLore(entry);
     // key moments go onto each character's timeline
     for (const m of j.moments || []) {
@@ -3085,17 +3129,48 @@ async function writeChapter({ manual = false } = {}) {
       const moments = [...(e.moments || []), { ch: next.length, text: m.text }].slice(-12);
       await persistLore({ id, ...rest, moments }).catch(() => {});
     }
-    S.notice = `📖 Chapter ${next.length}: “${j.title}” added to the Chronicle.`;
+    S.notice = `📖 Chapter ${next.length}: “${next.at(-1).title}” added to the Chronicle.`;
     achieve('chapter');
+    if (settings.chapters) setTimeout(() => planNextChapter().catch(() => {}), 500); // therefore… the next chapter grows out of this one
   } catch (e) { if (manual) S.error = `Couldn’t write the chapter: ${e.message}`; }
   finally { chapterBusy = false; }
   draw();
+}
+// 🗺 This chapter: its goal is always shown; the planned events and the climax only if you choose to peek.
+function chapterPlanCard() {
+  const ch = chronicle(), plan = ch?.plan;
+  const toggle = h('label', { class: 'muted small block' }, h('input', { type: 'checkbox', checked: settings.chapters, onchange: (e) => { settings.chapters = e.target.checked; draw(); if (e.target.checked && !chronicle()?.plan) planNextChapter({ manual: true }); } }),
+    'Planned chapters: each chapter is a mini-arc — a goal, a few events that build on each other, and a climax that leads into the next chapter');
+  if (!settings.chapters) return h('div', { class: 'chplan' }, toggle);
+  if (!plan) return h('div', { class: 'chplan' }, toggle,
+    h('button', { class: 'ghost', disabled: planBusy, onclick: () => planNextChapter({ manual: true }) }, planBusy ? '🗺 Planning…' : '🗺 Plan this chapter'));
+  const doneN = plan.beats.filter((b) => b.done).length, peek = !!S.peekPlan;
+  const save = (beats) => persistLore({ ...ch, plan: { ...plan, beats } }).then(draw).catch(fail);
+  return h('div', { class: 'chplan' },
+    h('h3', {}, `🗺 Chapter ${plan.n}: ${plan.title}`),
+    plan.goal ? h('p', { class: 'small' }, h('strong', {}, 'Your goal: '), plan.goal) : null,
+    ch.arc ? h('p', { class: 'muted small' }, h('strong', {}, 'The story’s main goal: '), ch.arc) : null,
+    h('div', { class: 'chprog', 'aria-label': `${doneN} of ${plan.beats.length} events` }, ...plan.beats.map((b) => h('span', { class: b.done ? 'on' : '' })),
+      h('span', { class: `climax${plan.climaxed ? ' on' : ''}`, title: 'Climax' })),
+    h('button', { class: 'ghost small', onclick: () => { S.peekPlan = !peek; draw(); } }, peek ? '🙈 Hide the plan' : '👁 Peek at the plan (spoilers)'),
+    peek ? h('ol', { class: 'beats' }, ...plan.beats.map((b, i) => h('li', { class: b.done ? 'done' : '' },
+      h('textarea', { rows: 2, value: b.text, onchange: (e) => save(plan.beats.map((x, k) => (k === i ? { ...x, text: e.target.value.trim() || x.text } : x))) }),
+      h('button', { class: 'ghost small', title: b.done ? 'Mark as not happened yet' : 'Mark as happened', onclick: () => save(plan.beats.map((x, k) => (k === i ? { ...x, done: !x.done } : x))) }, b.done ? '✓' : '○')))) : null,
+    peek && plan.stakes ? h('p', { class: 'muted small' }, h('strong', {}, 'If it fails: '), plan.stakes) : null,
+    peek ? h('p', { class: 'small' }, h('strong', {}, 'Climax: '), plan.climax) : null,
+    h('div', { class: 'row' },
+      h('button', { class: 'ghost small', disabled: planBusy, onclick: () => { if (confirm('Throw this plan away and plan the chapter again?')) planNextChapter({ manual: true }); } }, planBusy ? '🗺 Planning…' : '↻ Re-plan'),
+      h('button', { class: 'ghost small', disabled: chapterBusy, onclick: () => writeChapter({ manual: true }) }, '✍ End this chapter now')),
+    toggle);
 }
 function chronicleCard() {
   const ch = chronicle(), chapters = ch?.chapters || [];
   const left = sinceLastChapter().filter((m) => m.role === 'narrator').length;
   return h('div', { class: 'card' }, h('h2', {}, '📖 Chronicle'),
-    h('p', { class: 'muted small' }, `Every ${CHAPTER_EVERY} passages the story closes a chapter: a short summary the narrator never forgets, and key moments added to each character's timeline. ${left} passage${left === 1 ? '' : 's'} since the last chapter.`),
+    chapterPlanCard(),
+    h('p', { class: 'muted small' }, settings.chapters
+      ? `A chapter closes when its climax plays out (or after ${CHAPTER_MAX} passages): its summary is never forgotten, its key moments go on each character's timeline, and the next chapter is planned from how it ended. ${left} passage${left === 1 ? '' : 's'} in this chapter.`
+      : `Every ${CHAPTER_EVERY} passages the story closes a chapter: a short summary the narrator never forgets, and key moments added to each character's timeline. ${left} passage${left === 1 ? '' : 's'} since the last chapter.`),
     ...chapters.slice().reverse().map((c) => h('details', { class: 'chapter' },
       h('summary', {}, h('strong', {}, `${c.n}. ${c.title}`)),
       h('p', { class: 'small' }, c.summary),
@@ -3103,7 +3178,7 @@ function chronicleCard() {
         const rest = chapters.filter((x) => x !== c).map((x, i) => ({ ...x, n: i + 1 }));
         try { await persistLore({ ...ch, chapters: rest, text: chronicleText(rest) }); draw(); } catch (e) { fail(e); }
       } }, '✕ Remove this chapter'))),
-    h('button', { class: 'ghost', disabled: chapterBusy || !left, onclick: () => writeChapter({ manual: true }) }, chapterBusy ? '📖 Writing…' : '✍ Close a chapter now'));
+    settings.chapters ? null : h('button', { class: 'ghost', disabled: chapterBusy || !left, onclick: () => writeChapter({ manual: true }) }, chapterBusy ? '📖 Writing…' : '✍ Close a chapter now'));
 }
 function momentsList(e) {
   const ms = e.moments || [];

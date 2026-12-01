@@ -546,3 +546,16 @@ textarea.mono { font-family: ui-monospace, Menlo, monospace; font-size: 12px; }
 /* v40 — pictures load as they scroll into view */
 .artph { min-height: 220px; aspect-ratio: 832 / 1216; max-height: 70vh; display: grid; place-items: center; border-radius: 12px; background: rgba(255,255,255,.04); margin: .6em 0; }
 .gthumb.artph { min-height: 0; margin: 0; }
+
+/* v41 — planned chapters */
+.chplan { border: 1px solid rgba(255,255,255,.08); border-radius: 12px; padding: .7em .8em; margin: .4em 0 .8em; background: rgba(255,255,255,.025); }
+.chplan h3 { margin: 0 0 .3em; }
+.chprog { display: flex; gap: 5px; align-items: center; margin: .5em 0; }
+.chprog span { flex: 1; height: 6px; border-radius: 3px; background: rgba(255,255,255,.12); }
+.chprog span.on { background: #d6a64e; }
+.chprog span.climax { flex: 0 0 14px; height: 14px; border-radius: 50%; }
+.chprog span.climax.on { background: #e0605a; }
+.beats { padding-left: 1.2em; }
+.beats li { display: flex; gap: .4em; align-items: flex-start; margin: .35em 0; }
+.beats li textarea { flex: 1; font-size: .9em; }
+.beats li.done textarea { opacity: .55; text-decoration: line-through; }

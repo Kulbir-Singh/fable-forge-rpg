@@ -425,8 +425,23 @@ function instructionCore({ mode, input, roll, event, talkTo, introduce = [] }) {
 }
 
 // history: [{role:'user'|'assistant', text}] oldest→newest. Trimmed from the oldest end to fit the budget.
-export function buildMessages({ system, history = [], authorsNote, instruction, budget = 24000, reserve = 900 }) {
-  const fixed = estTokens(system) + estTokens(authorsNote) + estTokens(instruction) + reserve;
+// The chapter plan, as a private guide for the narrator: the goal, what has happened, the next planned event, the climax.
+export function chapterGuide(plan) {
+  if (!plan || typeof plan !== 'object' || !Array.isArray(plan.beats) || !plan.beats.length) return '';
+  const beats = plan.beats.slice(0, 5).map((b) => ({ text: clip(b?.text, 240), done: !!b?.done })).filter((b) => b.text);
+  const next = beats.findIndex((b) => !b.done);
+  const lines = beats.map((b, i) => `${b.done ? '✓ happened' : i === next ? '→ NEXT' : '· later'}: ${b.text}`);
+  const atClimax = next < 0;
+  return `[Chapter plan — PRIVATE: never mention it, never show it, never call it a plan. It is the shape of this chapter, a mini-arc.\n` +
+    `Chapter ${Number(plan.n) || 1}: "${clip(plan.title, 80)}". The protagonist's goal: ${clip(plan.goal, 240)}${plan.stakes ? ` (stakes: ${clip(plan.stakes, 200)})` : ''}.\n` +
+    `${lines.join('\n')}\nMini-climax: ${clip(plan.climax, 300)}\n` +
+    (atClimax
+      ? 'Every planned event has happened: bring the chapter to its mini-climax now — the decisive moment where the goal is won, lost or knocked sideways. Build the tension to it and stop at the moment of decision so the player chooses; its result follows from what they do.'
+      : 'Steer toward the NEXT event within the next one to three passages, so it grows naturally out of what just happened (because of this… therefore…). Bring it about through the world and the other characters — what they want and do, what is revealed — never by taking control of the protagonist. If the player heads somewhere else, adapt the event to fit where they are: its purpose matters more than its exact form. Keep the protagonist always pushing toward the chapter goal, with tension rising a little each passage.') + ']';
+}
+
+export function buildMessages({ system, history = [], authorsNote, plan = '', instruction, budget = 24000, reserve = 900 }) {
+  const fixed = estTokens(system) + estTokens(authorsNote) + estTokens(plan) + estTokens(instruction) + reserve;
   let left = Math.max(1000, budget - fixed);
   const kept = [];
   for (let i = history.length - 1; i >= 0; i--) {
@@ -444,6 +459,7 @@ export function buildMessages({ system, history = [], authorsNote, instruction, 
     else merged.push({ role, content: String(h.text) });
   }
   const messages = [{ role: 'system', content: system }, ...merged];
+  if (plan) messages.push({ role: 'system', content: plan });
   if (authorsNote) messages.push({ role: 'system', content: `[Author's note — style and direction: ${clip(authorsNote, 1500)}]` });
   messages.push({ role: 'user', content: `${instruction} /nothink` });
   return { messages, trimmed: history.length - kept.length };
@@ -659,7 +675,7 @@ export function matchCast(name, cast = []) {
     || null;
 }
 
-export function ledgerMessages({ protagonist, heroOutfit = '', cast = [], passage, action, judge }) {
+export function ledgerMessages({ protagonist, heroOutfit = '', cast = [], passage, action, judge, beats = null }) {
   const list = cast.map((c) => `- ${clip(c.name, 60)}${c.present ? ' (in the scene)' : ''}${c.outfit ? ` — wearing on record: ${clip(c.outfit, 120)}` : ''}`).join('\n') || '- (nobody yet)';
   const judgePart = judge
     ? (judge.traits.length ? ` Also include "traits": {"TraitName": delta} — the protagonist's traits that this action clearly shows or goes against (1-2 of: ${judge.traits.map((t) => t.name).join(', ')}; acting against a trait lowers it).` : '') +
@@ -673,8 +689,9 @@ export function ledgerMessages({ protagonist, heroOutfit = '', cast = [], passag
       '"entered": known characters who arrive or are clearly present and active in this passage but were not marked in the scene. "left": characters who clearly leave, are sent away, or are no longer with the protagonist. ' +
       `"new": named characters who appear for the first time and speak or act (never ${clip(protagonist, 60)}, never someone on the known list, never unnamed extras like "a guard"). For each: summary = 2-3 sentences on who they are, personality, and attitude toward ${clip(protagonist, 60)}; appearance = 2-3 sentences describing how they look (face, hair, eyes, build, height, how they dress, anything distinctive) — invent fitting details if the passage gives none; image_prompt = NovelAI tags starting with 1girl/1boy/1other then age range, build, hair, eyes, clothing; stats = 4-7 integers 0-10 that fit them, always including trust and hostility; keys = names/nicknames they are called. Use [] when nothing applies. ` +
       '"wearing": {"Name": "what they have on at the END of the passage, as short tags (e.g. white blouse, black pencil skirt, stockings) — or exactly \'nude\', \'underwear only\', \'topless\' or \'towel\'"} for the protagonist (key "you") and for every character whose clothing is described, changed, removed or put back on in this passage. ALSO correct the record: anyone on record as nude, underwear only, topless or towel who is clearly dressed again at the end of this passage — they got dressed, the scene moved to a new place or a new day, they are out in public, at work or school, or time has passed — gets their clothes back (give what they would be wearing). Only undress someone when the passage really says they take their clothes off or are naked; words like a naked blade, the naked eye, a strip of light or nude lipstick are not undressing. Leave out anyone whose clothes are not mentioned and whose record is still right.' +
-      `${judgePart}` },
-    { role: 'user', content: `Known characters:\n${list}\n${heroOutfit ? `The protagonist's clothes on record: ${clip(heroOutfit, 120)}\n` : ''}\n${action ? `Protagonist's action: ${clip(action, 500)}\n\n` : ''}Passage:\n${clip(passage, 3500)}\n\nJSON: /nothink` },
+      `${judgePart}` +
+      (beats ? ` Also include "beats": [numbers of the planned events below that clearly happened in this passage (fully, even if in a different form than planned)], and "climax": true only if the chapter's decisive moment below was reached and resolved in this passage (won, lost or knocked sideways), else false.` : '') },
+    { role: 'user', content: `${beats ? `Planned events still to happen:\n${beats.pending.map((b) => `${b.i}. ${clip(b.text, 240)}`).join('\n') || '(none — all happened)'}\nThe chapter's decisive moment: ${clip(beats.climax, 300)}\n\n` : ''}Known characters:\n${list}\n${heroOutfit ? `The protagonist's clothes on record: ${clip(heroOutfit, 120)}\n` : ''}\n${action ? `Protagonist's action: ${clip(action, 500)}\n\n` : ''}Passage:\n${clip(passage, 3500)}\n\nJSON: /nothink` },
   ];
 }
 
@@ -717,7 +734,8 @@ export function sanitizeLedger(j, { cast = [], protagonist = '' } = {}) {
     const who = /^(you|yourself|the protagonist|protagonist)$/i.test(String(k).trim()) || norm2(k) === norm2(protagonist) ? '__you__' : matchCast(k, cast)?.name || fresh.find((f) => norm2(f.name) === norm2(k))?.name;
     if (who) wearing[who] = tags;
   }
-  return { entered, left, fresh, scene, here, ...(Object.keys(wearing).length ? { wearing } : {}) };
+  const beatsDone = Array.isArray(j?.beats) ? [...new Set(j.beats.map(Number).filter((n) => Number.isInteger(n) && n >= 0 && n < 8))] : [];
+  return { entered, left, fresh, scene, here, ...(Object.keys(wearing).length ? { wearing } : {}), ...(beatsDone.length ? { beatsDone } : {}), ...(j?.climax === true ? { climax: true } : {}) };
 }
 
 // A new scene replaces who's present: exactly the people named for it (plus anyone new), everyone else has left.

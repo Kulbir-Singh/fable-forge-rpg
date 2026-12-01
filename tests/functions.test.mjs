@@ -53,6 +53,10 @@ const mockFetch = async (url, opts = {}) => {
         opts.signal?.addEventListener?.('abort', () => { clearTimeout(t); rej(Object.assign(new Error('aborted'), { name: 'AbortError' })); }); });
       return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify(globalThis.presenceReply || { characters: [] }) } }] }));
     }
+    if (sys.includes('You plan the next chapter')) {
+      globalThis.planAsked = body.messages;
+      return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify(globalThis.chapterPlanReply || {}) } }] }));
+    }
     if (sys.includes('You keep the cast list')) {
       globalThis.ledgerAsked = body.messages;
       return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify(globalThis.ledgerReply || { entered: [], left: [], new: [] }) } }] }));
@@ -1353,4 +1357,31 @@ test('edge: the story jumps the NovelAI queue ahead of picture planning', async 
     await Promise.all([call('first', 1), call('picture', 0), call('picture2', 0), call('story', 3), call('ledger', 2)]);
   } finally { globalThis.fetch = saved; }
   assert.deepEqual(order, ['first', 'story', 'ledger', 'picture', 'picture2']);
+});
+
+test('chapters: a planned mini-arc (goal, events that build, an open climax), guided in secret, ticked off as it happens', async () => {
+  const { default: chapter, cleanPlan } = await import('../netlify/functions/chapter.mjs');
+  globalThis.chapterPlanReply = { arc: 'Find out who framed your father.', title: 'Cold Ledger', goal: 'Get into the bank archive tonight', stakes: 'The evidence is shredded at dawn',
+    beats: [{ kind: 'setup', text: 'Mindy offers a key card — if you cover her shift.' }, { kind: 'complication', text: 'A guard who knows your face starts the night shift early.' }, { kind: 'turn', text: 'The archive file has already been pulled — by Mindy\'s mother.' }, 'x'],
+    climax: 'Cornered in the archive with the file in reach and footsteps coming.' };
+  const r = await chapter(req('/api/chapter', 'good', { action: 'plan', number: 3, protagonist: 'Janice', genre: 'noir', chapters: [{ n: 1, title: 'A', summary: 'a' }, { n: 2, title: 'B', summary: 'b' }], lastOutcome: 'You lost the ledger.', cast: [{ name: 'Mindy Knowles', summary: 'a clerk' }] }));
+  const { plan } = await r.json();
+  assert.equal(plan.n, 3); assert.equal(plan.beats.length, 3); assert.ok(plan.beats.every((b) => b.done === false)); assert.equal(plan.arc, 'Find out who framed your father.');
+  const asked = globalThis.planAsked.map((m) => m.content).join('\n');
+  assert.match(asked, /BECAUSE OF what came before/); assert.match(asked, /a little bigger/); assert.match(asked, /never the protagonist's choices/); assert.match(asked, /How the last chapter ended: You lost the ledger/);
+  assert.equal(cleanPlan({ beats: [] }), null);
+  // the narrator gets it privately, with the next event marked
+  const { chapterGuide } = await import('../netlify/lib/game.mjs');
+  const g = chapterGuide({ ...plan, beats: plan.beats.map((b, i) => ({ ...b, done: i === 0 })) });
+  assert.match(g, /PRIVATE/); assert.match(g, /✓ happened: Mindy offers/); assert.match(g, /→ NEXT: A guard/); assert.match(g, /never by taking control of the protagonist/);
+  assert.match(chapterGuide({ ...plan, beats: plan.beats.map((b) => ({ ...b, done: true })) }), /bring the chapter to its mini-climax now/);
+  // a turn sends the guide to the narrator and asks the bookkeeper which events happened
+  scripted = 'The guard looks up.'; calls = [];
+  globalThis.ledgerReply = { here: [], beats: [1, 9, 'x'], climax: false };
+  const ev = await readEvents(await turn(req('/api/turn', 'good', { mode: 'act', input: '> I walk in.', traits, cast: [{ name: 'Mindy Knowles', present: true }], chapterPlan: { ...plan, beats: plan.beats.map((b, i) => ({ ...b, done: i === 0 })) } })));
+  globalThis.ledgerReply = null;
+  const narr = JSON.parse(calls.find((c) => c.url.includes('chat/completions') && JSON.parse(c.opts.body).stream).opts.body).messages;
+  assert.ok(narr.some((m) => m.role === 'system' && /Chapter plan — PRIVATE/.test(m.content)));
+  assert.match(globalThis.ledgerAsked[1].content, /Planned events still to happen:\n1\. A guard/);
+  assert.deepEqual(ev.at(-1).cast.beatsDone, [1]);
 });
