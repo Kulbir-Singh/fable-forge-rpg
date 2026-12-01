@@ -3544,6 +3544,27 @@ function castNote(extra = []) {
     mine ? `The protagonist (${S.char.name}): ${mine}. Let these colour how their actions come across and how others read them — never decide for them.` : ''].filter(Boolean).join('\n');
 }
 
+// ✦ Write the author's note from the story and its characters (it lands in the box for you to edit and Save).
+async function writeAuthorsNote() {
+  S.writingNote = true; draw();
+  try {
+    const current = document.getElementById('anote')?.value || S.char.authorsNote || '';
+    const present = new Set(npcs().filter((e) => e.present).map((e) => e.name));
+    const cast = [...npcs()].sort((a, b) => present.has(b.name) - present.has(a.name)).slice(0, 12);
+    const res = await aiFetch('/api/profile', { method: 'POST', headers: authHeaders(), body: JSON.stringify({ action: 'note', genre: S.char.genre,
+      premise: fillNames(S.char.backstory, S.char.name), current: fillNames(current, S.char.name), protagonist: S.char.name,
+      traits: S.traits.map((t) => ({ name: t.name, value: t.value })),
+      characters: cast.map((e) => ({ name: e.name, about: firstSentences(fillNames(e.text, S.char.name, e.name), 3), ...(e.traits ? { traits: npcTraits(e) } : {}),
+        speech: String(e.speech || '').split(/\n+/).filter(Boolean).slice(0, 3).map((x) => fillNames(x, S.char.name, e.name)).join(' / ') })) }) });
+    const j = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(j.error || `Error ${res.status}`);
+    S.noteDraft = j.note;
+    S.notice = '✦ New author’s note written — check it and tap Save to keep it.';
+  } catch (e) { S.error = `Couldn’t write the note: ${e.message}`; }
+  S.writingNote = false; draw();
+  const box = document.getElementById('anote'); if (box && S.noteDraft) { box.value = S.noteDraft; box.focus(); }
+}
+
 // ---------- everyone in the story has your traits ----------
 // Each story character has every one of the protagonist's traits, with their own value (0-20, 10 = ordinary).
 // Values are rated from who they are, then move with what they do in the story.
@@ -3723,6 +3744,7 @@ function drawWorld() {
       const { error } = await S.sb.from('characters').update({ [`${field}_ct`]: e.ct, [`${field}_iv`]: e.iv }).eq('id', S.char.id);
       if (error) throw error;
       S.char[field === 'authors_note' ? 'authorsNote' : field] = text;
+      if (field === 'authors_note') S.noteDraft = null;
       S.notice = `${label} saved (encrypted).`; draw();
     } catch (e) { fail(e); }
   };
@@ -3768,8 +3790,11 @@ function drawWorld() {
   return h('section', {},
     h('div', { class: 'card' }, h('h2', {}, "Author's note"),
       h('p', { class: 'muted small' }, 'Placed right before each new passage — the strongest lever on tone, pacing and style.'),
-      h('textarea', { id: 'anote', rows: 3, value: S.char.authorsNote || '', placeholder: 'e.g. Dark, tense and grounded. Short punchy paragraphs. Show emotions through action.' }),
-      h('button', { class: 'ghost', onclick: () => saveField('authors_note', 'anote', "Author's note") }, 'Save'),
+      h('textarea', { id: 'anote', rows: S.noteDraft ? 9 : 3, value: S.noteDraft ?? S.char.authorsNote ?? '', oninput: (e) => { if (S.noteDraft != null) S.noteDraft = e.target.value; }, placeholder: 'e.g. Dark, tense and grounded. Short punchy paragraphs. Show emotions through action.' }),
+      h('div', { class: 'row' },
+        h('button', { class: 'ghost', onclick: () => saveField('authors_note', 'anote', "Author's note") }, 'Save'),
+        h('button', { class: 'ghost', disabled: !!S.writingNote, onclick: writeAuthorsNote }, S.writingNote ? '✦ Writing…' : '✦ Write it for me')),
+      h('p', { class: 'muted small' }, '✦ writes a fresh note from your story and every character — their traits, what they’re like and how they talk. Check it, edit it, then Save.'),
       h('label', { class: 'muted small block' }, h('input', { type: 'checkbox', checked: castNoteOn(), onchange: (e) => { try { localStorage.setItem('ff_castnote', e.target.checked ? 'on' : 'off'); } catch {} draw(); } }),
         ' ✦ Add character direction automatically: each turn, the characters in the scene are played from their traits, what they’re like and how they talk (it changes as their traits do)'),
       castNoteOn() && castNote() ? h('details', {}, h('summary', { class: 'muted small' }, 'What the narrator gets right now'), h('pre', { class: 'notepre' }, castNote())) : null),

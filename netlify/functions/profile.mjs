@@ -53,6 +53,25 @@ async function rate(b) {
   return json({ ratings: cleanRatings(r.value, people.map((c) => c.name), traits.map((t) => t.name)) });
 }
 
+// Write an author's note (style and direction for the narrator) from the story and its characters:
+// their traits, what they're like and how they talk.
+async function note(b) {
+  const people = (Array.isArray(b.characters) ? b.characters : []).slice(0, 12).map((c) => {
+    const tr = c?.traits && typeof c.traits === 'object' ? Object.entries(c.traits).filter(([, v]) => v >= 13 || v <= 7).slice(0, 6).map(([k, v]) => `${clip(k, 30)} ${Number(v)}`).join(', ') : '';
+    return `- ${clip(c?.name, 60)}: ${clip(c?.about, 400)}${tr ? ` | notable traits: ${tr}` : ''}${c?.speech ? ` | how they talk: ${clip(c.speech, 200)}` : ''}`;
+  }).filter((x) => x.length > 4);
+  const mine = Array.isArray(b.traits) ? b.traits.slice(0, 16).map((t) => `${clip(t?.name, 30)} ${Number(t?.value) || 10}`).join(', ') : '';
+  const r = await naiJson({ tag: 'note', maxTokens: 900, temperature: 0.7, parse: looseJson,
+    system: 'You write the author\'s note for an interactive story: short, punchy direction the narrator reads every turn about tone, style and how to play the characters. ' +
+      'Reply with JSON only: {"note": "..."}. The note is 5-9 lines, plain text, no headings: 1-2 lines on tone, pacing and prose style that fit this story; then one line per main character (up to 6) on how to play them — attitude, how their strongest and weakest traits show, and how they talk (vocabulary, rhythm, verbal habits, what they avoid saying) so every voice is distinct; then one line on how others tend to react to the protagonist given their traits. ' +
+      'Be specific to these characters, never generic. Under 900 characters. Never decide what the protagonist does.',
+    user: `Story: ${clip(b.genre, 100) || 'drama'}\n${b.premise ? `Premise: ${clip(b.premise, 1200)}\n` : ''}${b.current ? `The author's note so far (keep what still fits): ${clip(b.current, 800)}\n` : ''}` +
+      `Protagonist: ${clip(b.protagonist, 60) || 'the protagonist'}${mine ? ` — traits: ${mine}` : ''}\nCharacters:\n${people.join('\n') || '(none yet)'}\n\nJSON: /nothink` });
+  if (r.error) return json({ error: r.error === 'garbled' ? 'The note came back garbled. Try again.' : r.error }, 502);
+  const text = clip(String(r.value?.note || '').replace(/\r/g, '').trim(), 1500);
+  return text ? json({ note: text }) : json({ error: 'The note came back empty. Try again.' }, 502);
+}
+
 export default async (req) => {
   if (req.method !== 'POST') return json({ error: 'POST only' }, 405);
   if (!env('NOVELAI_API_KEY')) return json({ error: 'NOVELAI_API_KEY is not set on the server.' }, 500);
@@ -60,6 +79,7 @@ export default async (req) => {
   if (!user?.id) return json({ error: 'Not signed in' }, 401);
   const b = await req.json().catch(() => ({}));
   if (b.action === 'rate') return rate(b);
+  if (b.action === 'note') return note(b);
   const name = clip(b.name, 80).trim();
   if (!name) return json({ error: 'Give the character a name first.' }, 400);
   const cast = (Array.isArray(b.cast) ? b.cast : []).slice(0, 12).map((c) => `- ${clip(c.name, 60)}: ${clip(c.summary, 160)}`).join('\n');

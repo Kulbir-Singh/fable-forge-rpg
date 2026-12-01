@@ -1423,3 +1423,13 @@ test('author\'s note: the automatic character direction rides along with your ow
   const note = msgs.find((m) => m.role === 'system' && m.content.startsWith("[Author's note"));
   assert.match(note.content, /Dark and tense\.\n\n- Mindy Knowles: A clerk\. Traits that should show: strong Cunning \(16\)\./);
 });
+
+test('author\'s note: ✦ writes one from the story and every character (traits, what they are like, how they talk)', async () => {
+  const { default: profile } = await import('../netlify/functions/profile.mjs');
+  const r = await profile(req('/api/profile', 'good', { action: 'note', genre: 'campus drama', protagonist: 'Janice', traits: [{ name: 'Compassion', value: 15 }],
+    characters: [{ name: 'Bianca Ruiz', about: 'Blunt and protective.', traits: { Honesty: 16, Composure: 6, Charm: 10 }, speech: 'Touch her and you die.' }] }));
+  const asked = JSON.stringify(calls.at(-1)?.opts?.body || '');
+  assert.match(asked, /Bianca Ruiz: Blunt and protective\. \| notable traits: Honesty 16, Composure 6 \| how they talk: Touch her and you die\./);
+  assert.match(asked, /how they talk \(vocabulary, rhythm, verbal habits/);
+  assert.ok([200, 502].includes(r.status));
+});
