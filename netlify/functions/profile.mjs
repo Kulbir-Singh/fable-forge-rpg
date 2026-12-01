@@ -61,10 +61,23 @@ async function note(b) {
     return `- ${clip(c?.name, 60)}: ${clip(c?.about, 400)}${tr ? ` | notable traits: ${tr}` : ''}${c?.speech ? ` | how they talk: ${clip(c.speech, 200)}` : ''}`;
   }).filter((x) => x.length > 4);
   const mine = Array.isArray(b.traits) ? b.traits.slice(0, 16).map((t) => `${clip(t?.name, 30)} ${Number(t?.value) || 10}`).join(', ') : '';
+  if (b.character && typeof b.character === 'object') {
+    const c = b.character;
+    const tr = c.traits && typeof c.traits === 'object' ? Object.entries(c.traits).slice(0, 16).map(([k, v]) => `${clip(k, 30)} ${Number(v)}`).join(', ') : '';
+    const r1 = await naiJson({ tag: 'note-one', maxTokens: 600, temperature: 0.7, parse: looseJson,
+      system: 'You write the author\'s note for ONE character in an interactive story: direction the narrator reads whenever this character is in the scene. ' +
+        'Reply with JSON only: {"note": "..."}. 3-5 short lines, plain text, about this character only: their attitude and what drives them right now; how their strongest and weakest traits show in what they do (traits run 0-20, 10 is ordinary); how they talk — vocabulary, rhythm, verbal habits, what they never say — so their voice is unmistakable; and how they treat the protagonist. ' +
+        'Be specific, never generic. Under 600 characters. Do not write about other characters and never decide what the protagonist does.',
+      user: `Story: ${clip(b.genre, 100) || 'drama'}\nProtagonist: ${clip(b.protagonist, 60) || 'the protagonist'}\nCharacter: ${clip(c.name, 60)}\nWhat they're like: ${clip(c.about, 900) || '(not much known yet)'}\n` +
+        `${tr ? `Their traits: ${tr}\n` : ''}${c.feelings ? `How they feel about the protagonist: ${clip(c.feelings, 200)}\n` : ''}${c.speech ? `How they talk (sample lines): ${clip(c.speech, 300)}\n` : ''}${c.current ? `Their note so far (keep what still fits): ${clip(c.current, 600)}\n` : ''}\nJSON: /nothink` });
+    if (r1.error) return json({ error: r1.error === 'garbled' ? 'The note came back garbled. Try again.' : r1.error }, 502);
+    const t1 = clip(String(r1.value?.note || '').replace(/\r/g, '').trim(), 900);
+    return t1 ? json({ note: t1 }) : json({ error: 'The note came back empty. Try again.' }, 502);
+  }
   const r = await naiJson({ tag: 'note', maxTokens: 900, temperature: 0.7, parse: looseJson,
     system: 'You write the author\'s note for an interactive story: short, punchy direction the narrator reads every turn about tone, style and how to play the characters. ' +
-      'Reply with JSON only: {"note": "..."}. The note is 5-9 lines, plain text, no headings: 1-2 lines on tone, pacing and prose style that fit this story; then one line per main character (up to 6) on how to play them — attitude, how their strongest and weakest traits show, and how they talk (vocabulary, rhythm, verbal habits, what they avoid saying) so every voice is distinct; then one line on how others tend to react to the protagonist given their traits. ' +
-      'Be specific to these characters, never generic. Under 900 characters. Never decide what the protagonist does.',
+      'Reply with JSON only: {"note": "..."}. This is the story-wide note — each character has their own separate note, so do NOT describe individual characters here. 3-5 lines, plain text, no headings: the tone and mood, pacing, prose style and point of view that fit this story and its cast (the characters below are context for the feel of it); then one line on how the world and its people tend to react to the protagonist given their traits. ' +
+      'Be specific to this story, never generic. Under 700 characters. Never decide what the protagonist does.',
     user: `Story: ${clip(b.genre, 100) || 'drama'}\n${b.premise ? `Premise: ${clip(b.premise, 1200)}\n` : ''}${b.current ? `The author's note so far (keep what still fits): ${clip(b.current, 800)}\n` : ''}` +
       `Protagonist: ${clip(b.protagonist, 60) || 'the protagonist'}${mine ? ` — traits: ${mine}` : ''}\nCharacters:\n${people.join('\n') || '(none yet)'}\n\nJSON: /nothink` });
   if (r.error) return json({ error: r.error === 'garbled' ? 'The note came back garbled. Try again.' : r.error }, 502);

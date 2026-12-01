@@ -1424,12 +1424,14 @@ test('author\'s note: the automatic character direction rides along with your ow
   assert.match(note.content, /Dark and tense\.\n\n- Mindy Knowles: A clerk\. Traits that should show: strong Cunning \(16\)\./);
 });
 
-test('author\'s note: ✦ writes one from the story and every character (traits, what they are like, how they talk)', async () => {
+test('author\'s note: the story note is tone only; each character gets their own note from their traits, profile and voice', async () => {
   const { default: profile } = await import('../netlify/functions/profile.mjs');
-  const r = await profile(req('/api/profile', 'good', { action: 'note', genre: 'campus drama', protagonist: 'Janice', traits: [{ name: 'Compassion', value: 15 }],
-    characters: [{ name: 'Bianca Ruiz', about: 'Blunt and protective.', traits: { Honesty: 16, Composure: 6, Charm: 10 }, speech: 'Touch her and you die.' }] }));
-  const asked = JSON.stringify(calls.at(-1)?.opts?.body || '');
-  assert.match(asked, /Bianca Ruiz: Blunt and protective\. \| notable traits: Honesty 16, Composure 6 \| how they talk: Touch her and you die\./);
-  assert.match(asked, /how they talk \(vocabulary, rhythm, verbal habits/);
-  assert.ok([200, 502].includes(r.status));
+  await profile(req('/api/profile', 'good', { action: 'note', genre: 'campus drama', protagonist: 'Janice', characters: [{ name: 'Bianca Ruiz', about: 'Blunt.' }] }));
+  assert.match(JSON.stringify(calls.at(-1).opts.body), /do NOT describe individual characters here/);
+  await profile(req('/api/profile', 'good', { action: 'note', genre: 'campus drama', protagonist: 'Janice',
+    character: { name: 'Bianca Ruiz', about: 'Blunt and protective.', traits: { Honesty: 16, Composure: 6 }, feelings: 'trust 2, hostility 7', speech: 'Touch her and you die.' } }));
+  const asked = JSON.stringify(calls.at(-1).opts.body);
+  assert.match(asked, /author's note for ONE character/); assert.match(asked, /Character: Bianca Ruiz/);
+  assert.match(asked, /Their traits: Honesty 16, Composure 6/); assert.match(asked, /How they talk \(sample lines\): Touch her and you die\./); assert.match(asked, /hostility 7/);
+  assert.doesNotMatch(asked, /Mindy/);
 });

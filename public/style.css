@@ -561,3 +561,7 @@ textarea.mono { font-family: ui-monospace, Menlo, monospace; font-size: 12px; }
 .beats li.done textarea { opacity: .55; text-decoration: line-through; }
 
 .notepre { white-space: pre-wrap; font-size: .82em; line-height: 1.4; opacity: .85; background: rgba(255,255,255,.03); padding: .6em; border-radius: 8px; }
+
+/* per-character author's notes */
+.cnote { border-top: 1px solid rgba(255,255,255,.07); padding: .6em 0; }
+.cnote textarea { width: 100%; margin: .35em 0; font-size: .92em; }
