@@ -172,6 +172,12 @@ export function cleanPlan(raw, allowed = []) {
     ...(p.summary && !BANNED.test(p.summary) ? { summary: clip(p.summary, 900) } : {}),
     moment: clip(p.moment, 300), moved: p.moved === true || p.moved === 'true', setting: cleanTags(p.setting, 300), camera: cleanTags(p.camera, 120), lighting: cleanTags(p.lighting, 120),
     mood: cleanTags(p.mood, 120), natural: BANNED.test(p.natural || '') ? '' : clip(p.natural, 300), people,
+    lines: (Array.isArray(p.lines) ? p.lines : []).map((l) => {
+      const key = String(l?.who || '').toLowerCase().trim();
+      const who = names.get(key) || firstNames.get(key.split(/\s+/)[0]);
+      const text = clip(String(l?.text || '').replace(/^\s*["“”']+|["“”']+\s*$/g, '').trim(), 120);
+      return who && text && !BANNED.test(text) && people.some((q) => q.name === who) ? { who, text, how: ['talk', 'shout', 'whisper', 'thought', 'shaky'].includes(l?.how) ? l.how : 'talk' } : null;
+    }).filter(Boolean).slice(-2),
     ...(sex && people.length ? { sex } : {}),
     ...(p.extra ? { extra: cleanTags(p.extra, 400) } : {}),
   };

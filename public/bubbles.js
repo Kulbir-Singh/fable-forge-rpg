@@ -64,6 +64,43 @@ function findFace(grid, x) {
   return best ? { x: best.x, y: best.y, r: 0.1 } : fallback;
 }
 
+// Every face in the picture: face-sized windows full of skin with eye/mouth detail, strongest first, no two overlapping.
+function findFaces(grid, max = 4) {
+  if (!grid) return [];
+  const { gw, gh, detail, skin } = grid, found = [];
+  for (const frac of [0.13, 0.17, 0.22]) {
+    const fw = Math.max(3, Math.round(gw * frac)), fh = Math.max(3, Math.round(fw * 1.1));
+    for (let gy = 0; gy + fh <= Math.floor(gh * 0.8); gy++) for (let gx = 0; gx + fw <= gw; gx++) {
+      let s = 0, d = 0;
+      for (let yy = gy; yy < gy + fh; yy++) for (let xx = gx; xx < gx + fw; xx++) { s += skin[yy * gw + xx]; d += detail[yy * gw + xx]; }
+      const n = fw * fh, sk = s / n, de = d / n;
+      if (sk < 0.3 || de < 0.12) continue;
+      found.push({ score: sk * 1.4 + de * 0.7 - (gy / gh) * 0.4, x: (gx + fw / 2) / gw, y: (gy + fh / 2) / gh, w: fw / gw, h: fh / gh });
+    }
+  }
+  found.sort((a, b) => b.score - a.score);
+  const keep = [];
+  for (const f of found) {
+    if (keep.some((k) => Math.abs(k.x - f.x) < (k.w + f.w) / 2 && Math.abs(k.y - f.y) < (k.h + f.h) / 2)) continue;
+    keep.push(f); if (keep.length >= max) break;
+  }
+  return keep.map((f) => ({ x: f.x, y: f.y, r: Math.max(0.08, f.w * 0.6) }));
+}
+// Match speakers to faces: same count → left-to-right order (the model puts people roughly where asked, in order);
+// otherwise the nearest face to where they were asked to stand.
+function assignFaces(grid, items, people) {
+  const faces = findFaces(grid, Math.max(people.length || 0, items.length, 2) + 1);
+  const ppl = people.length ? [...people].sort((a, b) => a.x - b.x) : [];
+  const byName = new Map();
+  if (ppl.length && faces.length >= ppl.length) {
+    // the strongest N faces, sorted left to right, go to the N people sorted left to right
+    const top = faces.slice(0, ppl.length).sort((a, b) => a.x - b.x);
+    ppl.forEach((p, i) => byName.set(p.name, top[i]));
+  }
+  return { faces: faces.length ? faces : items.map((b) => findFace(grid, b.x)), faceOf: (b) => byName.get(b.who) || nearest(faces, b.x) || findFace(grid, b.x) };
+}
+function nearest(faces, x) { let best = null; for (const f of faces) if (Math.abs(f.x - x) < 0.3 && (!best || Math.abs(f.x - x) < Math.abs(best.x - x))) best = f; return best; }
+
 function costOf(grid, faces, placed, b, cx, cy, rx, ry, W, H) {
   // in fractions of the picture
   const ext = b.kind === 'shout' ? 1.5 : b.kind === 'thought' ? 1.2 : 1.1, fx = (rx * ext) / W, fy = (ry * ext) / H;
@@ -213,10 +250,12 @@ function balloonLayers(b, cx, cy, rx, ry, mx, my, lw) {
 // items: [{ text, kind: talk|shout|whisper, x (speaker column 0..1) }]
 // saved: an earlier layout to reuse (or one the player dragged into place)
 // onMove(layout): called after the player drags a balloon
-export function mountBubbles(wrap, img, items, { saved, manual = false, onLayout, onMove } = {}) {
+export function mountBubbles(wrap, img, items, { saved, manual = false, people = [], onLayout, onMove } = {}) {
+  let lastSize = '';
   const run = () => {
     const W = wrap.clientWidth, H = wrap.clientHeight;
     if (!W || !H) return;
+    lastSize = `${W}x${H}`;
     let scale = saved?.[0]?.s || 1, fs = 0;
     const wide = items.map((_, i) => saved?.[i]?.w || 1);
     const widthFor = (b, i) => {
@@ -261,7 +300,8 @@ export function mountBubbles(wrap, img, items, { saved, manual = false, onLayout
     }
     if (!lay) {
       const grid = analyse(img);
-      const faces = items.map((b) => b.face || (b.face = findFace(grid, b.x)));
+      const { faces, faceOf } = assignFaces(grid, items, people);
+      items.forEach((b) => { b.face = faceOf(b); });
       // try full size first; if a balloon would have to sit on a face, letter smaller and try again
       let worst = 0;
       for (const sc of [1, 0.85, 0.72, 0.6]) {
@@ -331,6 +371,7 @@ export function mountBubbles(wrap, img, items, { saved, manual = false, onLayout
   };
   const go = () => (document.fonts?.ready || Promise.resolve()).then(() => requestAnimationFrame(() => { if (wrap.isConnected) run(); }));
   if (img.complete && img.naturalWidth) go(); else img.addEventListener('load', go, { once: true });
+  try { new ResizeObserver(() => { const now = `${wrap.clientWidth}x${wrap.clientHeight}`; if (wrap.clientWidth && now !== lastSize && (img.complete && img.naturalWidth)) requestAnimationFrame(run); }).observe(wrap); } catch {}
   try { document.fonts?.addEventListener('loadingdone', () => { if (wrap.isConnected) run(); }, { once: true }); } catch {}
   return run;
 }

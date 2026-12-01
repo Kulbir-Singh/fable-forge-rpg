@@ -1291,3 +1291,10 @@ test('place: same place keeps its scenery tags and seed; a move or no memory sta
   assert.equal(p.parameters.seed, 12345);
   assert.match(p.input, /cozy kitchen, wooden table, morning light, kitchen/);
 });
+
+test('bubbles: the picture plan names who said each line, only people in the picture, last two lines', async () => {
+  const { cleanPlan } = await import('../netlify/lib/art.mjs');
+  const p = cleanPlan({ people: [{ name: 'Mindy' }, { name: 'Janice' }], lines: [
+    { who: 'mindy', text: '"Stay with me."', how: 'whisper' }, { who: 'Bob', text: 'hi' }, { who: 'Janice', text: 'Okay.', how: 'odd' }, { who: 'Janice', text: 'GET OUT!', how: 'shout' } ] }, ['Mindy Knowles', 'Janice']);
+  assert.deepEqual(p.lines, [{ who: 'Janice', text: 'Okay.', how: 'talk' }, { who: 'Janice', text: 'GET OUT!', how: 'shout' }]);
+});

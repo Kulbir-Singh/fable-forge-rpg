@@ -1783,7 +1783,7 @@ async function askSelfie(name, msg = null) {
     };
     const j = await imageApi({ action: 'render', kind: 'scene', plan, character: heroInfo(), cast: castPayload([name]) });
     const saved = await saveImage('scene', at.id, j.image);
-    picSpots(saved?.id, j.characters);
+    picSpots(saved?.id, j.characters, j.plan?.lines);
     at.meta = { ...(at.meta || {}), selfies: { ...(at.meta?.selfies || {}), [saved.id]: name } };
     await S.sb.from('messages').update({ roll: at.meta }).eq('id', at.id);
     S.painting = null; S.notice = null;
@@ -1898,7 +1898,7 @@ async function renderShot(variation) {
     const j = await imageApi({ action: 'render', kind: 'scene', plan, character: heroInfo(), cast: castPayload(names.filter((n) => n !== S.char.name)),
       looks: heroIn ? { [S.char.name]: look } : {}, reference: useRef ? await referenceFrom(portrait.url) : undefined, ...(edited ? { edited } : {}) });
     const saved = await saveImage('scene', msg?.id, j.image, sh.result?.imageId || sh.replaceId);
-    picSpots(saved?.id, j.characters);
+    picSpots(saved?.id, j.characters, j.plan?.lines);
     achieve('picture');
     S.sheet.result = { imageId: saved.id, url: saved.url, who: j.who, model: j.model, prompt: j.prompt, characters: j.characters };
     S.sheet.replaceId = null;
@@ -2127,7 +2127,7 @@ async function pictureScene(msg = lastNarrator(), { plan: givenPlan = null, repl
     const j = await imageApi({ action: 'render', kind: 'scene', plan, character: heroInfo(), cast: castPayload(names.filter((n) => n !== S.char.name)),
       looks: heroIn ? { [S.char.name]: look } : {}, reference: useRef ? await referenceFrom(portrait.url) : undefined });
     const saved = await saveImage('scene', msg.id, j.image, replaceId);
-    picSpots(saved?.id, j.characters);
+    picSpots(saved?.id, j.characters, j.plan?.lines);
     achieve('picture');
     S.painting = null; S.paintingFor = null;
     if (quiet) { draw(); return; } // automatic picture: it just appears under its passage
@@ -2143,14 +2143,19 @@ async function pictureScene(msg = lastNarrator(), { plan: givenPlan = null, repl
 // They're page text laid over the image (the picture itself stays clean), so they're always readable and easy to hide.
 function bubbleStore() { try { return JSON.parse(localStorage.getItem('ff_bub') || '{}'); } catch { return {}; } }
 function bubbleSave(all) { try { const k = Object.keys(all); for (const x of k.slice(0, Math.max(0, k.length - 400))) delete all[x]; localStorage.setItem('ff_bub', JSON.stringify(all)); } catch {} }
-function picSpots(id, chars) {
+// Who is in the picture (and where they were asked to stand), plus the lines the picture planner says were spoken —
+// it read the passage and named each speaker from the people in the picture, which beats guessing from "she says".
+function picSpots(id, chars, lines) {
   if (!id) return;
   const all = bubbleStore(), spots = {};
   for (const c of chars || []) if (c?.name) spots[c.name] = Number.isFinite(c.x) ? c.x : 0.5;
-  all[id] = { ...(all[id] || {}), spots }; bubbleSave(all);
+  const prev = all[id] || {};
+  all[id] = { ...prev, spots, lines: Array.isArray(lines) ? lines.slice(-2) : undefined, lay: undefined };
+  bubbleSave(all);
 }
 function bubblesOff(id) { return !settings.bubbles || !!bubbleStore()[id]?.off; }
 function toggleBubbles(id) {
+  bubbleDom.delete(id);
   if (!settings.bubbles) { settings.bubbles = true; const all = bubbleStore(); if (all[id]) delete all[id].off; bubbleSave(all); return draw(); }
   const all = bubbleStore(); all[id] = { ...(all[id] || {}), off: !all[id]?.off }; bubbleSave(all); draw();
 }
@@ -2171,34 +2176,46 @@ function lineKind(text, full) {
 }
 function bubblesFor(m, p) {
   if (bubblesOff(p.id)) return [];
+  const rec = bubbleStore()[p.id] || {}, spots = rec.spots && Object.keys(rec.spots).length ? rec.spots : null;
+  const xOf = (who, i, n) => spots?.[who] ?? (n === 1 ? 0.5 : i === 0 ? 0.3 : 0.7);
+  const out = (lines) => lines.map((l, i) => ({ who: l.who, text: shortLine(l.text, 80), kind: l.kind, x: xOf(l.who, i, lines.length) }));
+  // 1) the planner's lines (exact speakers)
+  if (Array.isArray(rec.lines)) return out(rec.lines.map((l) => ({ who: l.who, text: l.text, kind: l.how || lineKind(l.text, m.text) })));
+  // 2) older pictures: guess from the passage, matching names loosely (first names, "you")
   const segs = segmentSpeech(m.text, npcs().map((l) => ({ name: l.name, keys: l.keys })), S.char?.name).filter((g) => g.who && g.text.trim().length > 1);
   if (!segs.length) return [];
-  const spots = bubbleStore()[p.id]?.spots;
-  const nameOf = (w) => (w === '__you__' ? S.char?.name : w);
-  // join a speaker's back-to-back lines, keep only people in the picture (when we know who's in it), last two lines
+  const inPic = (w) => {
+    const name = w === '__you__' ? S.char?.name : w;
+    if (!spots) return name;
+    if (name in spots) return name;
+    const first = String(name || '').split(/\s+/)[0].toLowerCase();
+    return Object.keys(spots).find((k) => k.split(/\s+/)[0].toLowerCase() === first) || null;
+  };
   const lines = [];
   for (const g of segs) {
-    const who = nameOf(g.who);
-    if (spots && Object.keys(spots).length && !(who in spots)) continue;
+    const who = inPic(g.who); if (!who) continue;
     const prev = lines.at(-1), t = g.text.trim();
     if (prev && prev.who === who) { prev.text += ' ' + t; prev.last = t; } else lines.push({ who, text: t, last: t });
   }
-  const pick = lines.slice(-2);
-  return pick.map((l, i) => {
-    const x = spots?.[l.who] ?? (pick.length === 1 ? 0.5 : i === 0 ? 0.3 : 0.7);
-    return { who: l.who, text: shortLine(l.text, 80), kind: lineKind(l.last, m.text), x: Math.min(0.8, Math.max(0.2, x)), row: i, tail: x < 0.42 ? 'left' : x > 0.58 ? 'right' : 'mid' };
-  });
+  return out(lines.slice(-2).map((l) => ({ ...l, kind: lineKind(l.last, m.text) })));
 }
+// Bubbles are built once per picture and kept between screen refreshes (rebuilding them on every redraw made them blink out).
+const bubbleDom = new Map();
 function bubbleLayer(m, p) {
   const bs = bubblesFor(m, p);
   if (!bs.length) return null;
-  const key = bs.map((b) => `${b.kind}:${b.text}`).join('|');
+  const key = `${String(p.url || '').length}:${String(p.url || '').slice(-24)}|` + bs.map((b) => `${b.who}:${b.kind}:${b.text}`).join('|');
+  const hit = bubbleDom.get(p.id);
+  if (hit?.key === key) return hit.wrap;
   const stored = bubbleStore()[p.id]?.lay;
   const wrap = h('div', { class: 'sbubs', title: 'Drag a bubble to move it' });
+  bubbleDom.set(p.id, { key, wrap });
+  if (bubbleDom.size > 60) bubbleDom.delete(bubbleDom.keys().next().value);
   const keep = (lay, manual) => { const all = bubbleStore(); all[p.id] = { ...(all[p.id] || {}), lay: { key, items: lay, manual: !!manual } }; bubbleSave(all); };
+  const people = Object.entries(bubbleStore()[p.id]?.spots || {}).map(([name, x]) => ({ name, x }));
   requestAnimationFrame(() => {
     const img = wrap.parentElement?.querySelector('img.art');
-    if (img) mountBubbles(wrap, img, bs, { saved: stored?.key === key ? stored.items : null, manual: !!stored?.manual, onLayout: (l) => keep(l), onMove: (l) => keep(l, true) });
+    if (img) mountBubbles(wrap, img, bs, { people, saved: stored?.key === key ? stored.items : null, manual: !!stored?.manual, onLayout: (l) => keep(l), onMove: (l) => keep(l, true) });
   });
   return wrap;
 }
