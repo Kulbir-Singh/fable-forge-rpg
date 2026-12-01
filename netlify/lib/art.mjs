@@ -115,14 +115,21 @@ export function dressTags(dress, { explicit = false, sex = '' } = {}) {
 
 // Turn a shot plan into a V4.5 base prompt + one caption per person (appearance, then pose/expression/role#action).
 // looks: { name → appearance tags }
+// Expression words baked into a saved look ("smile", "blush") would freeze every picture into that face — the moment decides.
+const FACE_RE = /^(?:light |slight |gentle |soft |big |wide |warm |shy |sad |evil |seductive |closed-mouth |open-mouth )?(?:smile|smiling|grin|grinning|smirk|:d|:\)|;\)|:o|:p|blush|blushing|frown|frowning|pout|pouting|expressionless|happy|sad|angry|annoyed|surprised|open mouth|closed mouth|closed eyes|one eye closed|wink|half-closed eyes|looking at viewer|tongue out|laughing|crying|tears|embarrassed|nervous|serious)$/i;
+export const faceless = (look) => String(look || '').split(',').map((x) => x.trim()).filter((x) => x && !FACE_RE.test(x)).join(', ');
+// V4.5 weighting: "1.25::tags::" makes the model honour them more strongly
+const weigh = (t, w) => (t ? `${w}::${t}::` : '');
+
 export function planToPrompt(plan, looks = {}, { nsfw = false } = {}) {
   const people = placePeople((plan.people || []).filter((p) => p && p.name).slice(0, 6));
   const chars = people.map((p) => {
-    const look = characterCaption(undress(looks[p.name] || p.look || '', p.dress));
+    const look = characterCaption(faceless(undress(looks[p.name] || p.look || '', p.dress)));
     const act = p.action && p.action.tag ? `${ROLES.includes(p.action.role) ? p.action.role : 'mutual'}#${clip(p.action.tag, 40).trim()}` : null;
-    // order that works best: who (adult) → look → state of dress → pose → expression → interaction
-    const caption = [look.caption.replace(/^(girl|boy|other)(,\s*|$)/, (m0, sx, sep) => (nsfw ? `${sx}, adult${sep}` : m0)),
-      ...tags(dressTags(p.dress, { explicit: nsfw, sex: look.sex })), ...tags(p.clothing), ...tags(p.pose), ...tags(p.expression), ...tags(p.gaze), act].filter(Boolean).join(', ').slice(0, 900);
+    // order: who (adult) → look → face (weighted, so it isn't drowned out) → gaze → state of dress → body language → interaction
+    const face = weigh(tags(p.expression).join(', '), 1.3);
+    const caption = [look.caption.replace(/^(girl|boy|other)(,\s*|$)/, (m0, sx, sep) => (nsfw ? `${sx}, adult${sep}` : m0)), face, ...tags(p.gaze),
+      ...tags(dressTags(p.dress, { explicit: nsfw, sex: look.sex })), ...tags(p.clothing), weigh(tags(p.pose).join(', '), 1.15), act].filter(Boolean).join(', ').slice(0, 1000);
     return { name: p.name, sex: look.sex, caption, x: p.x, y: 0.5 };
   });
   const actionTags = [...new Set(people.map((p) => p.action?.tag && clip(p.action.tag, 40).trim()).filter(Boolean))];
@@ -133,14 +140,17 @@ export function planToPrompt(plan, looks = {}, { nsfw = false } = {}) {
   const base = [
     chars.length ? countTags(chars.map((c) => c.sex)) : 'no humans',
     ...sexTags, ...extraTags,
-    ...tags(plan.setting), ...tags(plan.camera), ...tags(plan.lighting), ...tags(plan.mood), ...actionTags,
+    ...tags(plan.setting), ...tags(plan.camera), ...tags(plan.lighting), ...tags(plan.mood), ...tags(plan.motion), ...actionTags,
   ].filter(Boolean).join(', ');
   const natural = clip(plan.natural || plan.moment || '', 300).replace(/\s+/g, ' ').trim();
   return { base: natural ? `${base}. ${natural}` : base, chars };
 }
 
 // Never in any picture: anything child-like or non-consensual (stripped from every plan, whatever the planner wrote).
-const BANNED = /\b(?:loli\w*|shota\w*|child\w*|kids?|toddler|infant|underage|minors?|preteen|teen\w*|young (?:girl|boy)|little (?:girl|boy)|schoolgirl|school uniform|elementary|aged down|petite child|rape\w*|non-?con\w*|forced|unwilling|unconscious|asleep sex|sleep sex|drugged|crying|tears|struggling|restrained against will)\b/i;
+const BANNED = /\b(?:loli\w*|shota\w*|child\w*|kids?|toddler|infant|underage|minors?|preteen|teen\w*|young (?:girl|boy)|little (?:girl|boy)|schoolgirl|school uniform|elementary|aged down|petite child|rape\w*|non-?con\w*|forced|unwilling|unconscious|asleep sex|sleep sex|drugged|restrained against will)\b/i;
+// Distress next to anything sexual reads as non-consent, so it is removed there; in ordinary scenes tears are just emotion.
+const DISTRESS = /\b(?:crying|cry|tears|tearing up|sobbing|sob|struggling|scared|terrified|fear|afraid|pained expression|in pain)\b/i;
+const noDistress = (t) => String(t || '').split(',').map((x) => x.trim()).filter((x) => x && !DISTRESS.test(x)).join(', ');
 export const cleanTags = (t, n) => String(t ?? '').split(',').map((x) => x.trim()).filter((x) => x && !BANNED.test(x)).join(', ').slice(0, n);
 
 // A prompt the player typed: drop banned tags always; drop sexual/undressing tags too unless explicit is allowed.
@@ -162,16 +172,18 @@ export function cleanPlan(raw, allowed = []) {
     const a = x.action && typeof x.action === 'object' ? x.action : null;
     people.push({
       name, position: Object.keys(POSITIONS).includes(String(x.position).toLowerCase()) ? String(x.position).toLowerCase() : 'center',
-      pose: cleanTags(x.pose, 200), expression: cleanTags(x.expression, 120), clothing: cleanTags(x.clothing, 160), gaze: cleanTags(x.gaze, 80),
+      pose: cleanTags(x.pose, 220), expression: cleanTags(x.expression, 160), clothing: cleanTags(x.clothing, 160), gaze: cleanTags(x.gaze, 80),
       dress: DRESS.includes(String(x.dress || '').toLowerCase()) ? String(x.dress).toLowerCase() : 'dressed',
       action: a?.tag && !BANNED.test(a.tag) ? { tag: clip(a.tag, 40), role: ROLES.includes(a.role) ? a.role : 'mutual', with: clip(a.with, 60) } : null,
     });
     if (people.length >= 4) break;
   }
+  const sexual = !!sex || people.some((q) => ['partly', 'underwear', 'topless', 'nude'].includes(q.dress) || NSFW_WORDS.test(`${q.clothing}, ${q.pose}, ${q.expression}, ${q.action?.tag || ''}`) || /\b(kiss\w*|embrac\w*|caress\w*|groping|on bed|lying on|pinned)\b/i.test(`${q.pose}, ${q.action?.tag || ''}`));
+  if (sexual) for (const q of people) { q.expression = noDistress(q.expression); q.pose = noDistress(q.pose); }
   return {
     ...(p.summary && !BANNED.test(p.summary) ? { summary: clip(p.summary, 900) } : {}),
     moment: clip(p.moment, 300), moved: p.moved === true || p.moved === 'true', setting: cleanTags(p.setting, 300), camera: cleanTags(p.camera, 120), lighting: cleanTags(p.lighting, 120),
-    mood: cleanTags(p.mood, 120), natural: BANNED.test(p.natural || '') ? '' : clip(p.natural, 300), people,
+    mood: cleanTags(p.mood, 120), motion: cleanTags(p.motion, 120), natural: BANNED.test(p.natural || '') ? '' : clip(p.natural, 300), people,
     lines: (Array.isArray(p.lines) ? p.lines : []).map((l) => {
       const key = String(l?.who || '').toLowerCase().trim();
       const who = names.get(key) || firstNames.get(key.split(/\s+/)[0]);

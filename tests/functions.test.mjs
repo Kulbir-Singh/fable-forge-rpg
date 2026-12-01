@@ -167,8 +167,8 @@ test('image render from a plan: per-person captions with role#action, positions 
   assert.equal(p.model, 'nai-diffusion-4-5-full');
   assert.match(p.input, /^2girls, campus quad, rain, cowboy shot, grabbing another's wrist\. Bianca grips Ash by the wrist\./);
   assert.deepEqual(p.parameters.v4_prompt.caption.char_captions.map((c) => [c.char_caption, c.centers[0].x]), [
-    ["girl, adult woman, long black hair, leather jacket, leaning forward, angry, source#grabbing another's wrist", 0.3],
-    ["girl, silver hair, scar over left eye, grey cloak, surprised, target#grabbing another's wrist", 0.7]]);
+    ["girl, adult woman, long black hair, leather jacket, 1.3::angry::, 1.15::leaning forward::, source#grabbing another's wrist", 0.3],
+    ["girl, silver hair, scar over left eye, grey cloak, 1.3::surprised::, target#grabbing another's wrist", 0.7]]);
   assert.equal(p.parameters.v4_prompt.use_coords, true); assert.equal(p.parameters.use_coords, true);
   assert.equal(p.parameters.director_reference_images, undefined);
   assert.ok(!calls.some((c) => c.url.includes('chat'))); // a ready plan + saved looks → no extra AI calls
@@ -182,7 +182,7 @@ test('image render: protagonist alone keeps the reference; missing look is gener
   assert.equal(j.usedReference, true);
   const p = JSON.parse(calls.find((c) => c.url.includes('generate-image')).opts.body);
   assert.deepEqual(p.parameters.director_reference_images, ['QUJD']);
-  assert.equal(p.parameters.v4_prompt.caption.char_captions[0].char_caption, 'girl, silver hair, scar over left eye, grey cloak, reading');
+  assert.equal(p.parameters.v4_prompt.caption.char_captions[0].char_caption, 'girl, silver hair, scar over left eye, grey cloak, 1.15::reading::');
 });
 
 test('image: V5 requested → falls back to V4.5 when NovelAI rejects it', async () => {
@@ -1180,7 +1180,7 @@ test('scene painting: the artist summarises the frame first, gaze is kept, and p
   const { cleanPlan, planToPrompt } = await import('../netlify/lib/art.mjs');
   const plan = cleanPlan({ summary: 'A rainy quad at dusk. Mindy grips your wrist.', people: [{ name: 'Mindy', gaze: 'looking at another', pose: 'leaning forward' }] }, ['Mindy Knowles']);
   assert.equal(plan.summary, 'A rainy quad at dusk. Mindy grips your wrist.');
-  assert.match(planToPrompt(plan, { 'Mindy Knowles': '1girl, blonde hair' }).chars[0].caption, /leaning forward, looking at another/);
+  assert.match(planToPrompt(plan, { 'Mindy Knowles': '1girl, blonde hair' }).chars[0].caption, /looking at another, 1.15::leaning forward::/);
   globalThis.planJson = { summary: 'x', moment: 'x', setting: 'quad, rain', people: [{ name: 'Mindy Knowles', position: 'left' }] };
   calls = [];
   await (await image(req('/api/image', 'good', { action: 'render', kind: 'scene', character: { name: 'Janice' }, cast: [{ name: 'Mindy Knowles', imagePrompt: '1girl, blonde hair' }], text: 'Rain.' }))).json();
@@ -1297,4 +1297,15 @@ test('bubbles: the picture plan names who said each line, only people in the pic
   const p = cleanPlan({ people: [{ name: 'Mindy' }, { name: 'Janice' }], lines: [
     { who: 'mindy', text: '"Stay with me."', how: 'whisper' }, { who: 'Bob', text: 'hi' }, { who: 'Janice', text: 'Okay.', how: 'odd' }, { who: 'Janice', text: 'GET OUT!', how: 'shout' } ] }, ['Mindy Knowles', 'Janice']);
   assert.deepEqual(p.lines, [{ who: 'Janice', text: 'Okay.', how: 'talk' }, { who: 'Janice', text: 'GET OUT!', how: 'shout' }]);
+});
+
+test('faces: expressions lead each caption (weighted), saved looks lose baked-in smiles, tears allowed only outside sexual scenes', async () => {
+  const { cleanPlan, planToPrompt } = await import('../netlify/lib/art.mjs');
+  const sad = cleanPlan({ people: [{ name: 'Mindy', expression: 'teary eyes, tears, frown, trembling lips', pose: 'hand on own chest, looking down' }], motion: 'wind, floating hair' }, ['Mindy Knowles']);
+  assert.equal(sad.people[0].expression, 'teary eyes, tears, frown, trembling lips');
+  const pr = planToPrompt(sad, { 'Mindy Knowles': '1girl, blonde hair, smile, blush, blue eyes' });
+  assert.equal(pr.chars[0].caption, 'girl, blonde hair, blue eyes, 1.3::teary eyes, tears, frown, trembling lips::, 1.15::hand on own chest, looking down::');
+  assert.match(pr.base, /wind, floating hair/);
+  const intimate = cleanPlan({ people: [{ name: 'Mindy', dress: 'nude', expression: 'blush, tears, crying, parted lips' }] }, ['Mindy Knowles']);
+  assert.equal(intimate.people[0].expression, 'blush, parted lips');
 });
