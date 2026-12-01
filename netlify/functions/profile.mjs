@@ -25,12 +25,41 @@ export function cleanProfile(j = {}) {
   };
 }
 
+// Rate story characters on the protagonist's traits (0-20, 10 = ordinary), from who they are. Several at once.
+export function cleanRatings(j, names = [], traits = []) {
+  const out = {};
+  const norm = (x) => String(x).toLowerCase().replace(/[\s_-]+/g, ' ').trim();
+  for (const [n, vals] of Object.entries(j?.characters || j || {})) {
+    const who = names.find((x) => norm(x) === norm(n)) || names.find((x) => norm(x).split(' ')[0] === norm(n).split(' ')[0]);
+    if (!who || !vals || typeof vals !== 'object') continue;
+    const row = {};
+    for (const t of traits) {
+      const k = Object.keys(vals).find((x) => norm(x) === norm(t));
+      const v = Math.round(Number(k ? vals[k] : NaN));
+      row[t] = Number.isFinite(v) ? Math.max(0, Math.min(20, v)) : 10;
+    }
+    out[who] = row;
+  }
+  return out;
+}
+async function rate(b) {
+  const traits = (Array.isArray(b.traits) ? b.traits : []).slice(0, 16).map((t) => ({ name: clip(t?.name || t, 40), description: clip(t?.description, 120) })).filter((t) => t.name);
+  const people = (Array.isArray(b.characters) ? b.characters : []).slice(0, 12).map((c) => ({ name: clip(c?.name, 60), summary: clip(c?.summary, 500) })).filter((c) => c.name);
+  if (!traits.length || !people.length) return json({ ratings: {} });
+  const r = await naiJson({ tag: 'rate', maxTokens: 1400, temperature: 0.4, parse: looseJson,
+    system: 'You rate characters from a story on personality traits. Each value is an integer from 0 to 20: 10 is ordinary, 14-16 is a real strength, 18-20 is exceptional, 4-6 is a clear weakness, 0-3 is almost none. Base every rating on who the character is (their personality, history, behaviour) — spread them out, most characters have a few strengths and a few weaknesses. Reply with JSON only: {"characters": {"Name": {"Trait": value}}} with every trait for every character.',
+    user: `Story: ${clip(b.genre, 100) || 'drama'}\nTraits:\n${traits.map((t) => `- ${t.name}${t.description ? `: ${t.description}` : ''}`).join('\n')}\n\nCharacters:\n${people.map((c) => `- ${c.name}: ${c.summary || '(no description yet)'}`).join('\n')}\n\nJSON: /nothink` });
+  if (r.error) return json({ error: r.error === 'garbled' ? 'The ratings came back garbled. Try again.' : r.error }, 502);
+  return json({ ratings: cleanRatings(r.value, people.map((c) => c.name), traits.map((t) => t.name)) });
+}
+
 export default async (req) => {
   if (req.method !== 'POST') return json({ error: 'POST only' }, 405);
   if (!env('NOVELAI_API_KEY')) return json({ error: 'NOVELAI_API_KEY is not set on the server.' }, 500);
   const user = await verifyUser(req);
   if (!user?.id) return json({ error: 'Not signed in' }, 401);
   const b = await req.json().catch(() => ({}));
+  if (b.action === 'rate') return rate(b);
   const name = clip(b.name, 80).trim();
   if (!name) return json({ error: 'Give the character a name first.' }, 400);
   const cast = (Array.isArray(b.cast) ? b.cast : []).slice(0, 12).map((c) => `- ${clip(c.name, 60)}: ${clip(c.summary, 160)}`).join('\n');

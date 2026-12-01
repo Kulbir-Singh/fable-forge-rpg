@@ -210,6 +210,7 @@ export default async (req) => {
         let traitChanges = mode === 'act' || mode === 'roll' ? { ...seg.traitChanges } : {};
         const reacts = mode === 'act' || mode === 'roll' || mode === 'continue'; // moments that can change how people feel
         const npcChanges = reacts ? { ...seg.npcChanges } : {};
+        let npcTraitChanges = {};
         let source = 'narrator';
         // Everyone the action touched: who you addressed or named, plus anyone in the scene who reacts in the passage.
         // Everyone in the scene the passage shows reacting — even when you only said "her" or "him", or just tapped Continue.
@@ -268,6 +269,7 @@ export default async (req) => {
                 const jd = sanitizeJudgement(parsed, traits, lore, needNpc());
                 if (needTrait()) traitChanges = { ...traitChanges, ...jd.traitChanges };
                 for (const [n, st] of Object.entries(jd.npcChanges)) if (!Object.keys(npcChanges[n] || {}).length) npcChanges[n] = st;
+                if (jd.npcTraitChanges) npcTraitChanges = jd.npcTraitChanges;
                 source = 'judge';
               }
             }
@@ -344,7 +346,7 @@ export default async (req) => {
         if (reward?.trait) { const t = findTrait(traits, reward.trait); if (t) traitChanges = { ...traitChanges, [t.name]: Math.max(1, Number(traitChanges[t.name]) || 0) }; }
         if (reward?.npc) { const st = lore.find((l) => l.npc === reward.npc)?.stats || {}; const k = Object.keys(st).find((x) => /affection|trust|friend/i.test(x)) || 'affection';
           npcChanges[reward.npc] = { ...(npcChanges[reward.npc] || {}), [k]: Math.max(1, Number(npcChanges[reward.npc]?.[k]) || 0) }; }
-        send({ type: 'done', narrative: seg.narrative, ...(cut ? { cut: true } : {}), ...(reward ? { reward } : {}), ...(roll?.luck ? { usedLuck: true } : {}), rollRequest: seg.rollRequest, traitChanges, npcChanges, involved: affected, source,
+        send({ type: 'done', narrative: seg.narrative, ...(cut ? { cut: true } : {}), ...(reward ? { reward } : {}), ...(roll?.luck ? { usedLuck: true } : {}), rollRequest: seg.rollRequest, traitChanges, npcChanges, ...(Object.keys(npcTraitChanges).length ? { npcTraitChanges } : {}), involved: affected, source,
           cast: castUpdate, scene, outfits: seg.outfits, ...(spice && spice.heat !== 'fade' && seg.moment ? { moment: seg.moment } : {}), ...(spice && spice.heat !== 'fade' && seg.actions?.length ? { actions: seg.actions } : {}) });
       } catch (e) {
         if (upstream.signal.aborted) return; // player cancelled

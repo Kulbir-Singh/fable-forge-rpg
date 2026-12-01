@@ -312,7 +312,7 @@ export function buildSystem({ character = {}, traits = [], lore = [], spice = nu
   const traitLines = traits.map((t) =>
     `- ${clip(t.name, 40)} (${t.value}/20)${t.description ? `: ${clip(t.description, 160)}` : ''}`).join('\n');
   const statLine = (st) => Object.entries(st || {}).slice(0, 30).map(([k, v]) => `${clip(k, 40)} ${Number(v)}`).join(', ');
-  const loreText = lore.map((l) => `[${clip(l.name, 80)}]${l.present ? ' — present in the current scene' : ''}\n${clip(l.text, 3000)}${l.appearance ? `\nAppearance: ${clip(l.appearance, 800)}` : ''}${Array.isArray(l.moments) && l.moments.length ? `\nKey moments with the protagonist so far: ${l.moments.slice(-8).map((m) => clip(m, 160)).join('; ')}` : ''}${l.stats && Object.keys(l.stats).length
+  const loreText = lore.map((l) => `[${clip(l.name, 80)}]${l.present ? ' — present in the current scene' : ''}\n${clip(l.text, 3000)}${l.appearance ? `\nAppearance: ${clip(l.appearance, 800)}` : ''}${Array.isArray(l.moments) && l.moments.length ? `\nKey moments with the protagonist so far: ${l.moments.slice(-8).map((m) => clip(m, 160)).join('; ')}` : ''}${l.traits && typeof l.traits === 'object' && Object.keys(l.traits).length ? `\nTheir traits (0-20, 10 = ordinary; write them true to these): ${Object.entries(l.traits).slice(0, 16).map(([k, v]) => `${clip(k, 30)} ${Math.max(0, Math.min(20, Number(v) || 10))}`).join(', ')}` : ''}${l.stats && Object.keys(l.stats).length
     ? `\nStats (0 = none, 10 = extreme): ${statLine(l.stats)}` : ''}${l.npc && spice ? spiceLines(l) : ''}${l.speech ? `\nHow ${clip(l.npc || l.name, 60)} talks — write their dialogue in this voice (vocabulary, rhythm, quirks), but never reuse these exact lines:\n${clip(l.speech, 1500)}` : ''}`).join('\n\n');
   const onStage = lore.filter((l) => l.present && l.npc).map((l) => l.npc);
   const hasNpcStats = lore.some((l) => l.npc && l.stats && Object.keys(l.stats).length);
@@ -509,7 +509,14 @@ export function sanitizeJudgement(j, traits = [], lore = [], names = []) {
       if (stat && d) (npcChanges[l.npc] ||= {})[stat] = d;
     }
   }
-  return { traitChanges, npcChanges };
+  // story characters' own traits (they have the protagonist's trait names): only clear shifts from what they did
+  const npcTraitChanges = {};
+  for (const [n, st] of Object.entries(j?.npcTraits || {})) {
+    const l = lore.find((x) => x.npc && normKey(x.npc) === normKey(n) && (!names.length || names.some((m) => normKey(m) === normKey(x.npc))));
+    if (!l || !st || typeof st !== 'object') continue;
+    for (const [k, v] of Object.entries(st)) { const t = findTrait(traits, k); const d = clampDelta(v); if (t && d) (npcTraitChanges[l.npc] ||= {})[t.name] = d; }
+  }
+  return { traitChanges, npcChanges, ...(Object.keys(npcTraitChanges).length ? { npcTraitChanges } : {}) };
 }
 
 // Last resort so an interaction never goes unrecorded: the trait used grows; the relationship moves with the outcome.
@@ -686,6 +693,7 @@ export function ledgerMessages({ protagonist, heroOutfit = '', cast = [], passag
   const list = cast.map((c) => `- ${clip(c.name, 60)}${c.present ? ' (in the scene)' : ''}${c.outfit ? ` — wearing on record: ${clip(c.outfit, 120)}` : ''}`).join('\n') || '- (nobody yet)';
   const judgePart = judge
     ? (judge.traits.length ? ` Also include "traits": {"TraitName": delta} — the protagonist's traits that this action clearly shows or goes against (1-2 of: ${judge.traits.map((t) => t.name).join(', ')}; acting against a trait lowers it).` : '') +
+      (judge.names.length ? ` Also include "npcTraits": {"Name": {"Trait": delta}} only for characters whose OWN behaviour in this passage clearly shows one of the traits above (e.g. they lie → Cunning +1, they risk themselves for someone → Courage +1, they break a promise → Honor -1); leave everyone else out.` : '') +
       (judge.names.length ? ` Also include "npc": {"Name": {"stat": delta}} ${judge.optional ? 'only for those of these characters whose feelings clearly shift in this passage (leave the rest out)' : 'for each of these characters'}: ${judge.names.join(', ')} (stats: ${judge.lore.filter((l) => judge.names.includes(l.npc)).map((l) => `${l.npc}: ${Object.keys(l.stats || {}).join('/')}`).join('; ')}) — how they feel about the protagonist after this.` : '') +
       ' Deltas are integers -2..2, never 0, based on what happened and how it went.'
     : '';

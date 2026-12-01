@@ -1351,7 +1351,7 @@ function activeLore(msgs, input, talkTo, extra) {
     size += e.text.length;
     hits.push({ name: e.kind && e.kind !== 'other' ? `${e.name} (${e.kind})` : e.name, text: fillNames(e.text, S.char.name, e.name),
       ...(e.kind === 'character' ? { npc: e.name, stats: npcStats(e), ...(e.age != null && e.age !== '' ? { age: Number(e.age) } : {}),
-        ...(isAdult(e) ? { turnOns: e.turnOns, turnOffs: e.turnOffs, limits: e.limits, secret: !!e.secret } : {}), ...(e.outfit ? { outfit: e.outfit } : {}),
+        ...(isAdult(e) ? { turnOns: e.turnOns, turnOffs: e.turnOffs, limits: e.limits, secret: !!e.secret } : {}), ...(e.outfit ? { outfit: e.outfit } : {}), ...(S.traits.length && e.traits ? { traits: npcTraits(e) } : {}),
         ...(Array.isArray(e.moments) && e.moments.length ? { moments: e.moments.slice(-8).map((m) => fillNames(m.text, S.char.name, e.name)) } : {}) }
         : e.stats ? { stats: e.stats } : {}),
       ...(e.speech ? { speech: fillNames(e.speech, S.char.name, e.name).slice(0, 1500) } : {}),
@@ -1505,6 +1505,7 @@ async function runTurn(mode, opts = {}) {
     if (mode !== 'dream') momentFromTurn(done);
     rewardsFrom(start, done);
     if (mode !== 'dream') await chapterProgress(done.cast).catch(() => {});
+    if (mode !== 'dream' && npcs().some(unrated)) setTimeout(() => whileWriting().then(() => rateNpcTraits()).catch(() => {}), 4000); // newcomers get your traits
     if (mode !== 'dream' && !done.cut) setTimeout(() => maybeChapter().catch(() => {}), 2500);
     if (mode !== 'dream' && !cancelled) autoPicture(narr, done);
     if (mode !== 'dream' && settings.wardrobe) { applyWearing(done.cast?.wearing || {}); if (!done.cast) trackUndress(done.narrative, { ...(done.outfits || {}) }); }
@@ -1526,10 +1527,11 @@ async function runTurn(mode, opts = {}) {
 
     // 3. decisions: player actions and dice rolls shape the traits
     // (a Continue passage can change how characters feel too — recorded the same way, so Undo and "How things changed" see it)
-    const contChanges = mode === 'continue' && Object.keys(done.npcChanges || {}).length > 0;
+    const contChanges = mode === 'continue' && (Object.keys(done.npcChanges || {}).length > 0 || Object.keys(done.npcTraitChanges || {}).length > 0);
     if (mode === 'act' || mode === 'roll' || contChanges) {
       const npcFlat = {};
       for (const [npc, st] of Object.entries(done.npcChanges || {})) for (const [k, v] of Object.entries(st)) npcFlat[`${npc} · ${k}`] = v;
+      for (const [npc, st] of Object.entries(done.npcTraitChanges || {})) for (const [k, v] of Object.entries(st)) npcFlat[`${npc}${NPC_TRAIT_KEY}${k}`] = v;
       const applied = await applyTraitChanges({ ...(done.traitChanges || {}), ...npcFlat }, +1);
       const r = meta.roll;
       const summary = mode === 'roll' ? (r?.reason || 'Crucial roll') : contChanges ? '(the story continued)' : input;
@@ -1600,8 +1602,21 @@ async function applyTraitChanges(changes, sign) {
     npcEdits.set(e, { ...base, [stat]: next });
   }
   for (const [e, stats] of npcEdits) { const { id, ...rest } = e; await persistLore({ id, ...rest, stats }); }
+  const traitEdits = new Map();
+  for (const [key, delta] of Object.entries(changes)) {
+    if (!key.includes(NPC_TRAIT_KEY)) continue;
+    const [npc, tname] = key.split(NPC_TRAIT_KEY);
+    const e = S.lore.find((l) => l.name === npc); if (!e) continue;
+    const cur = traitEdits.get(e) || npcTraits(e), t = Object.keys(cur).find((k) => k.toLowerCase() === String(tname).toLowerCase());
+    if (!t) continue;
+    const next = Math.max(0, Math.min(20, cur[t] + sign * delta));
+    if (next === cur[t]) continue;
+    applied[`${e.name}${NPC_TRAIT_KEY}${t}`] = next - cur[t];
+    traitEdits.set(e, { ...cur, [t]: next });
+  }
+  for (const [e, traits] of traitEdits) { const { id, ...rest } = e; await persistLore({ id, ...rest, traits }); }
   for (const [name, delta] of Object.entries(changes)) {
-    if (name.includes(' · ')) continue;
+    if (name.includes(' · ') || name.includes(NPC_TRAIT_KEY)) continue;
     const t = S.traits.find((x) => x.name === name) || S.traits.find((x) => x.name.toLowerCase() === String(name).trim().toLowerCase());
     if (!t) continue;
     const next = Math.max(0, Math.min(20, t.value + sign * delta));
@@ -2930,6 +2945,9 @@ function drawCharacter() {
         h('textarea', { id: 'bulktraits', rows: 4, value: S.bulkTraits || '', placeholder: 'One per line or comma-separated, e.g.\nCharm\nConfidence\nJealousy' }),
         h('button', { class: 'ghost full', disabled: S.busy, onclick: (e) => addTraitsFitted(e.currentTarget) }, '✦ Add & fit them to my story'),
         h('p', { class: 'muted small' }, 'Descriptions, keywords and starting values are filled in from your story; you can edit them before adding.')],
+      S.traitProposal ? null : (npcs().length ? [h('h3', {}, 'Everyone in this story'),
+        h('button', { class: 'ghost full', disabled: rating, onclick: () => rateNpcTraits(npcs(), { manual: true }) }, rating ? '✦ Rating…' : `⇶ Give all these traits to everyone in this story (${npcs().length})`),
+        h('p', { class: 'muted small' }, 'Each character gets every trait above, rated from who they are (a schemer gets high Cunning, a gentle soul high Compassion); after that their traits change with what they do. New characters get them automatically. Values they already have are kept.')] : null),
       S.traitProposal ? null : shareTraitsRow(),
       S.traitProposal ? null : copyTraitsRow(),
       h('h3', {}, 'Add a trait'),
@@ -3498,10 +3516,46 @@ async function paintNpc(e) {
   S.painting = null; draw();
 }
 
-function statBars(stats, onAdjust, trend = {}) {
+// ---------- everyone in the story has your traits ----------
+// Each story character has every one of the protagonist's traits, with their own value (0-20, 10 = ordinary).
+// Values are rated from who they are, then move with what they do in the story.
+const NPC_TRAIT_KEY = ' ✦ ';
+function npcTraits(e) {
+  const own = e?.traits && typeof e.traits === 'object' ? e.traits : {};
+  return Object.fromEntries(S.traits.map((t) => [t.name, Number.isFinite(Number(own[t.name])) ? Number(own[t.name]) : 10]));
+}
+const unrated = (e) => S.traits.some((t) => !(e?.traits && t.name in e.traits));
+let rating = false;
+// Rate characters on your traits from their profiles (several per request). Only fills in traits they don't have yet.
+async function rateNpcTraits(list = npcs(), { manual = false } = {}) {
+  const todo = list.filter(unrated);
+  if (rating || !todo.length || !S.traits.length) { if (manual && !todo.length) { S.notice = 'Everyone already has all your traits.'; draw(); } return; }
+  rating = true; if (manual) { S.notice = `✦ Rating ${todo.length} character${todo.length === 1 ? '' : 's'} on your traits…`; draw(); }
+  const charId = S.char.id;
+  try {
+    for (let i = 0; i < todo.length; i += 8) {
+      const batch = todo.slice(i, i + 8);
+      const res = await aiFetch('/api/profile', { method: 'POST', headers: authHeaders(), body: JSON.stringify({ action: 'rate', genre: S.char.genre,
+        traits: S.traits.map((t) => ({ name: t.name, description: t.description })),
+        characters: batch.map((e) => ({ name: e.name, summary: fillNames(`${e.text || ''} ${e.appearance || ''}`, S.char.name, e.name).slice(0, 500) })) }) });
+      const j = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(j.error || `Error ${res.status}`);
+      if (S.char?.id !== charId) return;
+      for (const e of batch) {
+        const got = j.ratings?.[e.name] || {};
+        const traits = { ...Object.fromEntries(S.traits.map((t) => [t.name, 10])), ...got, ...(e.traits || {}) }; // never overwrite values already earned in play
+        const { id, ...rest } = e; await persistLore({ id, ...rest, traits });
+      }
+    }
+    if (manual) S.notice = `✓ Everyone in this story now has all ${S.traits.length} of your traits, rated from who they are.`;
+  } catch (err) { if (manual) S.error = `Couldn’t rate the characters: ${err.message}`; }
+  finally { rating = false; draw(); }
+}
+
+function statBars(stats, onAdjust, trend = {}, max = null) {
   return h('div', { class: 'stats' }, ...Object.entries(stats || {}).map(([k, v]) => h('div', { class: 'tbar' },
     h('span', {}, k.replace(/_/g, ' '), trend[k] ? h('span', { class: `trend ${trend[k] > 0 ? 'up' : 'down'}`, title: 'Last change' }, ` ${trend[k] > 0 ? '▲' : '▼'}${Math.abs(trend[k])}`) : null),
-    h('div', { class: 'meter' }, h('div', { class: `fill ${/hostil|jealous|anger|hate|fear|suspic/i.test(k) ? 'hot' : ''}`, style: `width:${Math.max(0, Math.min(100, (v / statMax(v)) * 100))}%` })),
+    h('div', { class: 'meter' }, h('div', { class: `fill ${/hostil|jealous|anger|hate|fear|suspic/i.test(k) ? 'hot' : ''}`, style: `width:${Math.max(0, Math.min(100, (v / (max || statMax(v))) * 100))}%` })),
     onAdjust ? h('span', { class: 'adj' },
       h('button', { class: 'tool', onclick: () => onAdjust(k, -1) }, '−'), h('b', {}, v), h('button', { class: 'tool', onclick: () => onAdjust(k, +1) }, '+'))
       : h('b', {}, v))));
@@ -3518,6 +3572,7 @@ function npcCard(name) {
     const mine = Object.fromEntries(Object.entries(d.trait_changes || {}).filter(([k]) => k.startsWith(prefix)));
     if (!Object.keys(mine).length) continue;
     for (const [k, v] of Object.entries(mine)) trend[k.slice(prefix.length)] = v;
+    for (const [k, v] of Object.entries(d.trait_changes || {})) if (k.startsWith(`${name}${NPC_TRAIT_KEY}`)) trend[`✦ ${k.slice(name.length + NPC_TRAIT_KEY.length)}`] = v;
     recent.push({ d, mine });
   }
   const close = () => { S.sheet = null; };
@@ -3541,7 +3596,12 @@ function npcCard(name) {
             : h('button', { class: 'ghost', disabled: S.busy, onclick: () => { close(); bringIn([name]); } }, '✦ Bring into the story'),
           h('button', { class: 'ghost', disabled: !!S.painting, onclick: () => askSelfie(name) }, S.painting === `selfie:${name}` ? '📸 Taking it…' : '📸 Ask for a selfie'),
           h('button', { class: 'ghost', disabled: !!S.painting, onclick: () => paintNpc(e) }, e.portrait ? '↻ New portrait' : '🎨 Portrait')))),
-    h('h3', {}, 'Stats'),
+    h('h3', {}, 'Traits'),
+    S.traits.length ? statBars(npcTraits(e), async (k, d) => { const { id, ...rest } = e; const cur = npcTraits(e);
+      try { await persistLore({ id, ...rest, traits: { ...cur, [k]: Math.max(0, Math.min(20, cur[k] + d)) } }); draw(); } catch (err) { fail(err); } }, Object.fromEntries(Object.entries(trend).filter(([k]) => k.startsWith('✦')).map(([k, v]) => [k.slice(2), v])), 20)
+      : null,
+    S.traits.length && unrated(e) ? h('button', { class: 'ghost small', disabled: rating, onclick: () => rateNpcTraits([e], { manual: true }) }, rating ? '✦ Rating…' : '✦ Rate their traits from who they are') : null,
+    h('h3', {}, 'Feelings toward you'),
     stats ? statBars(stats, adjust, trend)
       : h('p', { class: 'muted small' }, 'No stats yet. They get trust, affection and hostility the first time you interact with them.'),
     h('h3', {}, 'Voice'),

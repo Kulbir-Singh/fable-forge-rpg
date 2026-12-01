@@ -1403,3 +1403,15 @@ test('surprises: fitted to the scene, tied to the chapter goal, no cheerful bonu
     assert.equal(ev[0].event, null);
   } finally { globalThis.extraEnv = null; }
 });
+
+test('story characters have the protagonist\'s traits: rated from who they are, changed by what they do, seen by the narrator', async () => {
+  const { cleanRatings } = await import('../netlify/functions/profile.mjs');
+  assert.deepEqual(cleanRatings({ characters: { mindy: { courage: 14, cunning: '6', Honor: 99 }, Nobody: { Courage: 3 } } }, ['Mindy Knowles'], ['Courage', 'Cunning', 'Honor', 'Wisdom']),
+    { 'Mindy Knowles': { Courage: 14, Cunning: 6, Honor: 20, Wisdom: 10 } });
+  const { sanitizeJudgement, buildSystem } = await import('../netlify/lib/game.mjs');
+  const lore = [{ npc: 'Mindy Knowles', stats: { trust: 5 }, traits: { Courage: 12 } }];
+  const jd = sanitizeJudgement({ traits: { Courage: 1 }, npc: { 'Mindy Knowles': { trust: 1 } }, npcTraits: { Mindy: { Greed: 2 }, 'Mindy Knowles': { greed: 1, Flying: 2 }, Ghost: { Courage: 1 } } }, traits, lore, ['Mindy Knowles']);
+  assert.deepEqual(jd.npcTraitChanges, { 'Mindy Knowles': { Greed: 1 } });
+  const sys = buildSystem({ character: { name: 'Janice' }, traits, lore: [{ name: 'Mindy Knowles', npc: 'Mindy Knowles', text: 'A clerk.', traits: { Courage: 12, Cunning: 6 } }] });
+  assert.match(sys, /Their traits \(0-20, 10 = ordinary; write them true to these\): Courage 12, Cunning 6/);
+});
