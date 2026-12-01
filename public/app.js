@@ -371,7 +371,10 @@ function drawCharacters() {
       if (Number(val('cage'))) setYouAge(val('cage'), ch.id);
       let base = DEFAULT_TRAITS.filter((t) => picked.has(t.name)).map((t) => ({ ...t, value: 10 }));
       const source = traitSource();
-      if (source === 'last') {
+      if (source === 'all') {
+        try { base = await traitUnion(); }
+        catch (e) { S.error = `Couldn’t copy your traits (${e.message}) — using the standard ones.`; }
+      } else if (source === 'last') {
         try { base = await traitsOf(traitSourceStory().id); }
         catch (e) { S.error = `Couldn’t copy your traits (${e.message}) — using the standard ones.`; }
       } else if (source === 'fit') {
@@ -418,12 +421,14 @@ function drawCharacters() {
       h('p', { class: 'muted small' }, 'Who else is in your story? They start in the opening scene unless marked “joins later”. You can add more later too.'),
       castBuilder('new'),
       h('h3', {}, 'Starting traits'),
-      S.characters.length ? h('label', { class: 'muted small block' }, h('input', { type: 'radio', name: 'tsrc', checked: traitSource() === 'last', onchange: () => { setTraitSource('last'); draw(); } }),
+      S.characters.length ? h('label', { class: 'muted small block' }, h('input', { type: 'radio', name: 'tsrc', checked: traitSource() === 'last', onchange: () => { setTraitSync(false); setTraitSource('last'); draw(); } }),
         ' Same traits as ', h('select', { onchange: (ev) => { S.traitFrom = ev.target.value; } }, ...S.characters.map((c) => h('option', { value: c.id, selected: c.id === traitSourceStory()?.id }, c.name))),
         ' (they start at 10)') : null,
-      h('label', { class: 'muted small block' }, h('input', { type: 'radio', name: 'tsrc', checked: traitSource() === 'fit', onchange: () => { setTraitSource('fit'); draw(); } }),
+      S.characters.length ? h('label', { class: 'muted small block' }, h('input', { type: 'radio', name: 'tsrc', checked: traitSource() === 'all', onchange: () => { setTraitSource('all'); draw(); } }),
+        ' Every trait from all my characters (they start at 10)') : null,
+      h('label', { class: 'muted small block' }, h('input', { type: 'radio', name: 'tsrc', checked: traitSource() === 'fit', onchange: () => { setTraitSync(false); setTraitSource('fit'); draw(); } }),
         ' ✦ Choose traits that fit this genre and backstory'),
-      h('label', { class: 'muted small block' }, h('input', { type: 'radio', name: 'tsrc', checked: traitSource() === 'pick', onchange: () => { setTraitSource('pick'); draw(); } }),
+      h('label', { class: 'muted small block' }, h('input', { type: 'radio', name: 'tsrc', checked: traitSource() === 'pick', onchange: () => { setTraitSync(false); setTraitSource('pick'); draw(); } }),
         ' Use the ones I tick below'),
       traitSource() === 'pick' ? h('div', { class: 'chips' }, ...DEFAULT_TRAITS.map((t) => h('label', { class: 'chip' },
         h('input', { type: 'checkbox', checked: true, onchange: (e) => e.target.checked ? picked.add(t.name) : picked.delete(t.name) }), t.name))) : null,
@@ -433,10 +438,66 @@ function drawCharacters() {
       h('button', { onclick: create, disabled: S.busy }, S.busy ? 'Creating…' : 'Create & begin'))));
 }
 
+// ---------- one set of traits for all your characters ----------
+// With sync on, every character has every trait (each with its own value): new characters start with all of them,
+// and a trait added to one character is added to all the others (starting at 10). Removing stays per character.
+const traitSyncOn = () => { try { return localStorage.getItem('ff_traitsync') === 'on'; } catch { return false; } };
+const setTraitSync = (on) => { try { localStorage.setItem('ff_traitsync', on ? 'on' : 'off'); } catch {} };
+async function allTraits() {
+  const ids = S.characters.map((c) => c.id);
+  if (!ids.length) return [];
+  const { data, error } = await S.sb.from('traits').select('character_id,name,description,keywords,created_at').in('character_id', ids).order('created_at');
+  if (error) throw error;
+  return data;
+}
+// Give each listed trait to every character that doesn't have it yet. Returns how many traits were added in total.
+async function shareTraits(list, { skip } = {}) {
+  const rows = await allTraits(), seen = new Map();
+  for (const r of rows) { const k = r.character_id; if (!seen.has(k)) seen.set(k, new Set()); seen.get(k).add(r.name.toLowerCase()); }
+  const add = [];
+  for (const c of S.characters) {
+    if (c.id === skip) continue;
+    const has = seen.get(c.id) || new Set();
+    for (const t of list) if (t?.name && !has.has(t.name.toLowerCase())) { has.add(t.name.toLowerCase()); add.push({ character_id: c.id, name: t.name, description: t.description || '', keywords: t.keywords || [], value: 10, is_custom: true }); }
+  }
+  for (let i = 0; i < add.length; i += 200) { const { error } = await S.sb.from('traits').insert(add.slice(i, i + 200)); if (error) throw error; }
+  return add.length;
+}
+// Every trait from every character, once each (the first description wins).
+async function traitUnion() {
+  const out = new Map();
+  for (const r of await allTraits()) if (!out.has(r.name.toLowerCase())) out.set(r.name.toLowerCase(), { name: r.name, description: r.description || '', keywords: r.keywords || [], value: 10, is_custom: true });
+  return [...out.values()];
+}
+// After adding traits to this character: with sync on, everyone else gets them too.
+function spreadTraits(list) {
+  if (!traitSyncOn() || !list?.length) return;
+  shareTraits(list, { skip: S.char?.id }).then((n) => { if (n) { S.notice = `Also added to your other characters (${list.map((t) => t.name).join(', ')}).`; draw(); } }).catch((e) => { S.error = `Couldn’t add to your other characters: ${e.message}`; draw(); });
+}
+function shareTraitsRow() {
+  if (S.characters.length < 2) return null;
+  return [h('h3', {}, 'All your characters'),
+    h('button', { class: 'ghost full', disabled: S.busy, onclick: async (ev) => {
+      const btn = ev.currentTarget; btn.disabled = true; btn.textContent = 'Adding…';
+      try {
+        const n = await shareTraits(S.traits, { skip: S.char.id });
+        // and anything the others have that this character doesn't
+        const mine = new Set(S.traits.map((t) => t.name.toLowerCase()));
+        const missing = (await traitUnion()).filter((t) => !mine.has(t.name.toLowerCase()));
+        if (missing.length) { const { data, error } = await S.sb.from('traits').insert(missing.map((t) => ({ ...t, character_id: S.char.id }))).select(); if (error) throw error; S.traits.push(...data); }
+        setTraitSync(true);
+        S.notice = n || missing.length ? `Done: every character now has all ${S.traits.length} traits (new ones start at 10; existing values unchanged). New characters will get them too.` : 'Every character already has all of these traits. New characters will get them too.';
+      } catch (e) { fail(e); }
+      draw();
+    } }, '⇶ Give these traits to all my characters'),
+    h('label', { class: 'muted small block' }, h('input', { type: 'checkbox', checked: traitSyncOn(), onchange: (e) => { setTraitSync(e.target.checked); if (e.target.checked) setTraitSource('all'); draw(); } }),
+      ' Keep traits the same for all my characters: new characters start with every trait, and a trait added to one is added to all (each keeps its own value; removing only affects this character).')];
+}
+
 // ---------- traits carried over from another story ----------
 // New stories copy the traits of your last story by default (your choice is remembered).
 const traitSource = () => { let v = null; try { v = localStorage.getItem('ff_traitsrc'); } catch {}
-  if (v === 'last' && !S.characters.length) v = null; return v || (S.characters.length ? 'last' : 'fit'); };
+  if ((v === 'last' || v === 'all') && !S.characters.length) v = null; if (traitSyncOn() && S.characters.length) v = 'all'; return v || (S.characters.length ? 'last' : 'fit'); };
 const setTraitSource = (v) => { try { localStorage.setItem('ff_traitsrc', v); } catch {} };
 const traitSourceStory = () => S.characters.find((c) => c.id === S.traitFrom) || S.characters.find((c) => c.id !== S.char?.id);
 async function traitsOf(storyId) {
@@ -451,6 +512,7 @@ async function copyTraitsInto(storyId, fromId) {
   const { data, error } = await S.sb.from('traits').insert(rows).select();
   if (error) throw error;
   S.traits.push(...data);
+  spreadTraits(data);
   return data;
 }
 function copyTraitsRow() {
@@ -2743,7 +2805,7 @@ async function applyFit() {
         if (clash) { const { error } = await S.sb.from('traits').update(row).eq('id', clash.id); if (error) throw error; Object.assign(clash, row); continue; }
         const { data, error } = await S.sb.from('traits').insert({ ...row, character_id: S.char.id }).select().single();
         if (error) throw error;
-        S.traits.push(data);
+        S.traits.push(data); (P.addedNow ||= []).push(data);
       }
     }
     // traits that weren't carried over and weren't kept are removed
@@ -2767,6 +2829,7 @@ async function applyFit() {
     }
     if (P.adding) S.bulkTraits = '';
     S.traitProposal = null; S.busy = false;
+    spreadTraits(P.addedNow); P.addedNow = null;
     S.notice = `Traits updated: ${S.traits.map((t) => t.name).join(', ')}.`;
     draw();
   } catch (e) { fail(e); }
@@ -2867,12 +2930,13 @@ function drawCharacter() {
         h('textarea', { id: 'bulktraits', rows: 4, value: S.bulkTraits || '', placeholder: 'One per line or comma-separated, e.g.\nCharm\nConfidence\nJealousy' }),
         h('button', { class: 'ghost full', disabled: S.busy, onclick: (e) => addTraitsFitted(e.currentTarget) }, '✦ Add & fit them to my story'),
         h('p', { class: 'muted small' }, 'Descriptions, keywords and starting values are filled in from your story; you can edit them before adding.')],
+      S.traitProposal ? null : shareTraitsRow(),
       S.traitProposal ? null : copyTraitsRow(),
       h('h3', {}, 'Add a trait'),
       traitForm(async (t) => {
         if (S.traits.some((x) => x.name.toLowerCase() === t.name.toLowerCase())) return fail('That trait already exists.');
         const { data, error } = await S.sb.from('traits').insert({ ...t, character_id: S.char.id, is_custom: true }).select().single();
-        if (error) return fail(error); S.traits.push(data); draw();
+        if (error) return fail(error); S.traits.push(data); spreadTraits([data]); draw();
       })),
     castPanel());
 }
