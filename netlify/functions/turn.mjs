@@ -75,7 +75,7 @@ export default async (req) => {
       const ev = momentEvent({ partners, cast, stage: b.moment.stage }); // something happens in the moment
       if (ev) ({ label: event, detail: eventDetail } = ev);
     } else if (d(100) <= Number(env('EVENT_CHANCE', String(RANDOM_EVENT_CHANCE)))) {
-      const ev = storyEvent({ cast, lore }); // a surprise that grows out of this story
+      const ev = storyEvent({ cast, lore, plan: b.chapterPlan && typeof b.chapterPlan === 'object' ? b.chapterPlan : null }); // a surprise that grows out of this story (and this chapter)
       if (ev) ({ label: event, detail: eventDetail } = ev);
     }
     // a character with a spark takes the initiative
@@ -85,7 +85,8 @@ export default async (req) => {
       event = initiativeEvent(cand);
     }
     // easter eggs (a hidden phrase, a special day) and, now and then, a small bonus
-    if (!('event' in b) && !event && !b.resume) {
+    const atClimax = Array.isArray(b.chapterPlan?.beats) && b.chapterPlan.beats.length && b.chapterPlan.beats.every((x) => x?.done);
+    if (!('event' in b) && !event && !b.resume && !partners.length && !atClimax) {
       if (d(100) <= Number(env('BONUS_CHANCE', String(BONUS_CHANCE)))) {
         const bonus = bonusEvent({ traits, cast });
         if (bonus) { ({ label: event, detail: eventDetail } = bonus); reward = bonus.reward; }
@@ -236,7 +237,7 @@ export default async (req) => {
           method: 'POST', headers: naiHeaders(), signal: deadline(25000),
           body: JSON.stringify({ model: env('NOVELAI_MODEL', 'glm-4-6'), max_tokens: 900, temperature: 0.3,
             messages: trackCast
-              ? ledgerMessages({ protagonist: character.name, heroOutfit: String(character.outfit || '').slice(0, 160), beats: planBeats, cast, passage: seg.narrative, action: mode === 'roll' ? roll?.reason : input, judge: judging ? { traits: needTrait() ? traits : [], lore, names: needNpc(), optional: mode === 'continue' } : null })
+              ? ledgerMessages({ protagonist: character.name, heroOutfit: String(character.outfit || '').slice(0, 160), beats: planBeats, surprise: event && !/^\p{Extended_Pictographic}/u.test(event) ? event : '', cast, passage: seg.narrative, action: mode === 'roll' ? roll?.reason : input, judge: judging ? { traits: needTrait() ? traits : [], lore, names: needNpc(), optional: mode === 'continue' } : null })
               : judgeMessages({ input: mode === 'roll' ? roll?.reason : input, narrative: seg.narrative, roll, traits, lore, names: needNpc() }) }),
         }, { priority: 2, tag: 'ledger' }).catch((e) => ({ ok: false, error: e })) : null;
         const presenceP = trackCast && seg.narrative && baseCast.length ? (async () => {

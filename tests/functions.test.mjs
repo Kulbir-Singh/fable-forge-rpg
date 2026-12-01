@@ -912,7 +912,7 @@ test('surprise events grow out of the story: its characters, feelings and storyl
     event: 'Grace turns up unexpectedly', eventDetail: 'Grace Whitfield unexpectedly turns up here. Give them a real reason.' })));
   assert.equal(ev[0].event, 'Grace turns up unexpectedly');
   const sent = JSON.parse(calls.find((c) => c.url.includes('chat')).opts.body).messages.map((m) => m.content).join('\n');
-  assert.match(sent, /Weave in this surprise .*Grace Whitfield unexpectedly turns up here/);
+  assert.match(sent, /A surprise for this passage: .*Grace Whitfield unexpectedly turns up here/); assert.match(sent, /Fit it to this exact moment/);
 });
 
 test('ages are read from descriptions when none was entered, so adults are recognised (and minors never are)', async () => {
@@ -1384,4 +1384,22 @@ test('chapters: a planned mini-arc (goal, events that build, an open climax), gu
   assert.ok(narr.some((m) => m.role === 'system' && /Chapter plan — PRIVATE/.test(m.content)));
   assert.match(globalThis.ledgerAsked[1].content, /Planned events still to happen:\n1\. A guard/);
   assert.deepEqual(ev.at(-1).cast.beatsDone, [1]);
+});
+
+test('surprises: fitted to the scene, tied to the chapter goal, no cheerful bonus at the climax, and the label says what really happened', async () => {
+  const { storyEvent, ledgerMessages, sanitizeLedger } = await import('../netlify/lib/game.mjs');
+  const plan = { goal: 'Get into the archive before dawn', beats: [{ text: 'a', done: true }] };
+  const lore = [{ name: 'Storyline', text: '- A later twist that must not come early\n- Another later twist' }];
+  const labels = new Set();
+  for (let i = 1; i <= 40; i++) { const ev = storyEvent({ cast: [], lore, plan }, (n) => ((i * 7) % n) + 1); labels.add(ev.label); assert.ok(!/later twist/.test(ev.detail)); }
+  assert.ok(labels.has('Things get harder'));
+  const m = ledgerMessages({ protagonist: 'Janice', cast: [], passage: 'x', surprise: 'Grace turns up unexpectedly' });
+  assert.match(m[0].content, /what the planned surprise "Grace turns up unexpectedly" actually turned into/);
+  assert.equal(sanitizeLedger({ surprise: '"Grace texts a warning"' }, { cast: [] }).surprise, 'Grace texts a warning');
+  // at the chapter's climax no lucky charms pop up
+  globalThis.extraEnv = { BONUS_CHANCE: '100', EVENT_CHANCE: '0' }; scripted = 'Footsteps.';
+  try {
+    const ev = await readEvents(await turn(req('/api/turn', 'good', { mode: 'act', input: '> I wait.', traits, chapterPlan: { goal: 'x', beats: [{ text: 'a b c d e f g', done: true }], climax: 'c' } })));
+    assert.equal(ev[0].event, null);
+  } finally { globalThis.extraEnv = null; }
 });

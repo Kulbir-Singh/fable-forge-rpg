@@ -126,7 +126,7 @@ export const maybeEvent = (rng = d) =>
 
 // Surprises that grow out of THIS story: its characters (who's here, who isn't, how they feel), its storyline and
 // its loose threads. Returns { label, detail } — the label is shown to the player, the detail steers the narrator.
-export function storyEvent({ cast = [], lore = [] } = {}, rng = d) {
+export function storyEvent({ cast = [], lore = [], plan = null } = {}, rng = d) {
   const first = (n) => String(n).split(/\s+/)[0];
   const info = (n) => lore.find((l) => l.npc && l.npc.toLowerCase() === String(n).toLowerCase()) || {};
   const st = (n) => info(n).stats || {};
@@ -155,7 +155,11 @@ export function storyEvent({ cast = [], lore = [] } = {}, rng = d) {
     if (a.name !== b.name) add(2, `${first(a.name)} and ${first(b.name)} clash`,
       `${a.name} and ${b.name} clash over something that matters to them (an old grudge, a rivalry, a clash of goals) and the protagonist is caught in the middle.`);
   }
-  const plot = lore.find((l) => !l.npc && /^storyline/i.test(String(l.name || '')));
+  if (plan?.goal) {
+    add(4, 'Things get harder', `Add a complication that makes the protagonist's current goal harder — ${clip(plan.goal, 200)} — growing directly out of what is happening right now (because of this…). Don't resolve it.`);
+    add(2, 'An unexpected opening', `Something happening right now opens an unexpected path toward the protagonist's current goal — ${clip(plan.goal, 200)} — at a price or with a catch.`);
+  }
+  const plot = plan?.goal ? null : lore.find((l) => !l.npc && /^storyline/i.test(String(l.name || '')));
   const beats = String(plot?.text || '').split('\n').map((x) => x.replace(/^\s*[-*•]\s*/, '').trim()).filter((x) => x && x.length < 300 && !/^(where the story|the story opens)/i.test(x));
   if (beats.length > 1) {
     const beat = beats[rng(beats.length) - 1];
@@ -398,13 +402,16 @@ export function instructionFor({ mode, input, roll, event, talkTo, introduce = [
     : '';
   return instructionCore({ mode, input, roll, event, talkTo, introduce }) + tagNote;
 }
+// Surprises are random, but they must fit what is going on: who is where, what is happening, the mood, what's established.
+const surpriseNote = (event) => `\n\nA surprise for this passage: ${event}\nFit it to this exact moment before you use it: it must be possible here and now (who is actually in this place, how they could plausibly get here or get in touch, the time, the world's rules, everything already established) and it must suit the mood (no jokes or trinkets in a tense, sad or intimate moment). Reshape it as much as needed — a different person, a different way it happens, a smaller version — so it feels like a natural consequence of what is going on. Make it matter now. If no version of it could fit without breaking the story, bring in the closest thing that does.`;
+
 function instructionCore({ mode, input, roll, event, talkTo, introduce = [] }) {
   const intro = introduce.filter(Boolean).slice(0, 8).map((n) => clip(n, 60));
   if (intro.length && (mode === 'continue' || mode === 'begin')) {
     let s = mode === 'begin'
       ? `Begin the story with an evocative opening scene that introduces ${intro.join(', ')} through action and dialogue, true to their descriptions, and leads toward a first decision.`
       : `Continue the story from where it left off, and bring ${intro.join(', ')} into the scene naturally — show each through action and dialogue, true to their descriptions — then stop at a point where the protagonist can respond.`;
-    if (event) s += `\n\nWeave in this surprise (make it matter to what is happening now): ${event}`;
+    if (event) s += surpriseNote(event);
     return s;
   }
   let s;
@@ -412,7 +419,7 @@ function instructionCore({ mode, input, roll, event, talkTo, introduce = [] }) {
     s = `${clip(input, 2000)}\n\n${describeRoll(roll)}\n(The dice decide how this attempt goes. Narrate the result faithfully${
       talkTo ? ` — ${clip(talkTo, 80)} reacts accordingly, in character, mostly dialogue, then stop when it is the protagonist's turn to reply` : ''
     }. Do not request another roll for this same action.)`;
-    if (event) s += `\n\nWeave in this surprise (make it matter to what is happening now): ${event}`;
+    if (event) s += surpriseNote(event);
     return s;
   }
   if (mode === 'begin') s = 'Begin the story with an evocative opening scene that leads toward a first decision.';
@@ -420,7 +427,7 @@ function instructionCore({ mode, input, roll, event, talkTo, introduce = [] }) {
   else if (mode === 'continue') s = 'Continue the story from exactly where it left off.';
   else if (talkTo) s = `${clip(input, 2000)}\n\n(The protagonist is speaking to ${clip(talkTo, 80)}. Have ${clip(talkTo, 80)} answer in character — mostly dialogue, true to their personality, knowledge and agenda, 1-3 paragraphs — then stop when it is the protagonist's turn to reply. Other characters present may react briefly.)`;
   else s = `${clip(input, 2000)}\n\n(Continue the story from this action. If its outcome is uncertain and important, stop and request a roll.)`;
-  if (event) s += `\n\nWeave in this surprise (make it matter to what is happening now): ${event}`;
+  if (event) s += surpriseNote(event);
   return s;
 }
 
@@ -675,7 +682,7 @@ export function matchCast(name, cast = []) {
     || null;
 }
 
-export function ledgerMessages({ protagonist, heroOutfit = '', cast = [], passage, action, judge, beats = null }) {
+export function ledgerMessages({ protagonist, heroOutfit = '', cast = [], passage, action, judge, beats = null, surprise = '' }) {
   const list = cast.map((c) => `- ${clip(c.name, 60)}${c.present ? ' (in the scene)' : ''}${c.outfit ? ` — wearing on record: ${clip(c.outfit, 120)}` : ''}`).join('\n') || '- (nobody yet)';
   const judgePart = judge
     ? (judge.traits.length ? ` Also include "traits": {"TraitName": delta} — the protagonist's traits that this action clearly shows or goes against (1-2 of: ${judge.traits.map((t) => t.name).join(', ')}; acting against a trait lowers it).` : '') +
@@ -690,6 +697,7 @@ export function ledgerMessages({ protagonist, heroOutfit = '', cast = [], passag
       `"new": named characters who appear for the first time and speak or act (never ${clip(protagonist, 60)}, never someone on the known list, never unnamed extras like "a guard"). For each: summary = 2-3 sentences on who they are, personality, and attitude toward ${clip(protagonist, 60)}; appearance = 2-3 sentences describing how they look (face, hair, eyes, build, height, how they dress, anything distinctive) — invent fitting details if the passage gives none; image_prompt = NovelAI tags starting with 1girl/1boy/1other then age range, build, hair, eyes, clothing; stats = 4-7 integers 0-10 that fit them, always including trust and hostility; keys = names/nicknames they are called. Use [] when nothing applies. ` +
       '"wearing": {"Name": "what they have on at the END of the passage, as short tags (e.g. white blouse, black pencil skirt, stockings) — or exactly \'nude\', \'underwear only\', \'topless\' or \'towel\'"} for the protagonist (key "you") and for every character whose clothing is described, changed, removed or put back on in this passage. ALSO correct the record: anyone on record as nude, underwear only, topless or towel who is clearly dressed again at the end of this passage — they got dressed, the scene moved to a new place or a new day, they are out in public, at work or school, or time has passed — gets their clothes back (give what they would be wearing). Only undress someone when the passage really says they take their clothes off or are naked; words like a naked blade, the naked eye, a strip of light or nude lipstick are not undressing. Leave out anyone whose clothes are not mentioned and whose record is still right.' +
       `${judgePart}` +
+      (surprise ? ` Also include "surprise": a short label (3-7 words, no emoji) naming what the planned surprise "${clip(surprise, 120)}" actually turned into in this passage (e.g. "Mindy texts a warning"), or "" if nothing like it happened.` : '') +
       (beats ? ` Also include "beats": [numbers of the planned events below that clearly happened in this passage (fully, even if in a different form than planned)], and "climax": true only if the chapter's decisive moment below was reached and resolved in this passage (won, lost or knocked sideways), else false.` : '') },
     { role: 'user', content: `${beats ? `Planned events still to happen:\n${beats.pending.map((b) => `${b.i}. ${clip(b.text, 240)}`).join('\n') || '(none — all happened)'}\nThe chapter's decisive moment: ${clip(beats.climax, 300)}\n\n` : ''}Known characters:\n${list}\n${heroOutfit ? `The protagonist's clothes on record: ${clip(heroOutfit, 120)}\n` : ''}\n${action ? `Protagonist's action: ${clip(action, 500)}\n\n` : ''}Passage:\n${clip(passage, 3500)}\n\nJSON: /nothink` },
   ];
@@ -734,8 +742,9 @@ export function sanitizeLedger(j, { cast = [], protagonist = '' } = {}) {
     const who = /^(you|yourself|the protagonist|protagonist)$/i.test(String(k).trim()) || norm2(k) === norm2(protagonist) ? '__you__' : matchCast(k, cast)?.name || fresh.find((f) => norm2(f.name) === norm2(k))?.name;
     if (who) wearing[who] = tags;
   }
+  const surprise = typeof j?.surprise === 'string' ? j.surprise.replace(/["{}\[\]]/g, '').trim().slice(0, 60) : '';
   const beatsDone = Array.isArray(j?.beats) ? [...new Set(j.beats.map(Number).filter((n) => Number.isInteger(n) && n >= 0 && n < 8))] : [];
-  return { entered, left, fresh, scene, here, ...(Object.keys(wearing).length ? { wearing } : {}), ...(beatsDone.length ? { beatsDone } : {}), ...(j?.climax === true ? { climax: true } : {}) };
+  return { entered, left, fresh, scene, here, ...(Object.keys(wearing).length ? { wearing } : {}), ...(beatsDone.length ? { beatsDone } : {}), ...(j?.climax === true ? { climax: true } : {}), ...(surprise ? { surprise } : {}) };
 }
 
 // A new scene replaces who's present: exactly the people named for it (plus anyone new), everyone else has left.

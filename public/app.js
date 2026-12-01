@@ -1421,7 +1421,7 @@ async function runTurn(mode, opts = {}) {
       Object.assign(playerMsg, data, { meta: data.roll, pending: false });
     }
     // 2. save the passage
-    const meta = { mode, ...(opts.introduce?.length ? { introduce: opts.introduce } : {}), roll: start?.roll || null, sig: start?.sig || null, event: start?.event || null, ...(start?.eventDetail ? { eventDetail: start.eventDetail } : {}),
+    const meta = { mode, ...(opts.introduce?.length ? { introduce: opts.introduce } : {}), roll: start?.roll || null, sig: start?.sig || null, event: (start?.event && !/^\p{Extended_Pictographic}/u.test(start.event) && done?.cast?.surprise) || start?.event || null, ...(start?.eventDetail ? { eventDetail: start.eventDetail } : {}),
       rollRequest: done.rollRequest || null, ...(cancelled ? { cancelled: true } : {}), ...(opts.talkTo ? { talkTo: opts.talkTo } : {}),
       ...(done.scene?.title ? { scene: { title: String(done.scene.title).slice(0, 80) } } : {}),
       ...(mode === 'dream' ? { dream: true, dreamOf: opts.dreamOf || null } : {}), ...(opts.pace ? { pace: opts.pace } : {}) };
