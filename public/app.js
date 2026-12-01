@@ -31,6 +31,9 @@ window.fetch = async (url, opts) => {
   return origFetch(url, opts);
 };
 probeRender();
+// Render's free plan sleeps after ~15 idle minutes and then takes up to a minute to wake: while the app is open and
+// visible, a tiny ping every 10 minutes keeps it awake, so the next passage after a long read starts right away.
+setInterval(() => { if (backend.base && document.visibilityState === 'visible') origFetch(`${backend.base}/healthz`, { cache: 'no-store' }).catch(() => {}); }, 10 * 60 * 1000);
 
 const DEFAULT_TRAITS = [
   { name: 'Courage',    description: 'Faces danger head-on.',           keywords: ['fight', 'charge', 'protect', 'defend', 'stand my ground', 'brave'] },
@@ -738,7 +741,8 @@ async function openCharacter(c) {
   S.busy = true; S.char = { ...c }; S.tab = 'story'; S.editing = null; S.error = ''; draw();
   try {
     const q = (t, order = 'created_at') => S.sb.from(t).select('*').eq('character_id', c.id).order(order);
-    const [t, m, d, l, im] = await Promise.all([q('traits'), q('messages'), q('decisions'), q('lore_entries'), q('images')]);
+    const [t, m, d, l, im] = await Promise.all([q('traits'), q('messages'), q('decisions'), q('lore_entries'),
+      S.sb.from('images').select('id,kind,message_id,created_at').eq('character_id', c.id).order('created_at')]);
     for (const r of [t, m, d, l, im]) if (r.error) throw r.error;
     S.traits = t.data;
     S.char.backstory = await safeDecrypt(c.backstory_ct, c.backstory_iv);
@@ -748,7 +752,9 @@ async function openCharacter(c) {
     S.messages = await Promise.all(m.data.map(async (r) => ({ ...r, meta: r.roll || {}, text: await safeDecrypt(r.ciphertext, r.iv) })));
     S.decisions = await Promise.all(d.data.map(async (r) => ({ ...r, summary: await safeDecrypt(r.summary_ct, r.summary_iv) })));
     S.lore = (await Promise.all(l.data.map(async (r) => ({ id: r.id, ...(await unseal(r.data_ct, r.data_iv)) })))).filter((x) => x.name !== undefined);
-    S.images = await Promise.all(im.data.map(async (r) => ({ id: r.id, kind: r.kind, message_id: r.message_id, url: await safeDecrypt(r.data_ct, r.data_iv) })));
+    S.images = im.data.map((r) => ({ id: r.id, kind: r.kind, message_id: r.message_id, url: null }));
+    const first = [...S.images.filter((i) => i.kind === 'portrait'), ...S.images.filter((i) => i.kind === 'scene').slice(-4)];
+    await Promise.all(first.map(ensureImage));
   } catch (e) { S.char = null; return fail(e); }
   S.busy = false; S.scrollEnd = true; draw();
   loadMoment();
@@ -1010,7 +1016,7 @@ function drawStory() {
       editing ? editorFor(m) : h('div', { class: 'prose' }, m.text),
       // pictures go under the passage they show
       S.paintingFor === m.id ? h('div', { class: 'painting muted small' }, h('span', { class: 'spin' }, '🎨'), ' Painting this scene…') : null,
-      ...pics.map((p) => h('figure', { class: `artwrap${spice().art && !(S.revealed || new Set()).has(p.id) ? ' veiled' : ''}`,
+      ...pics.map((p) => !p.url ? lazyPic(p) : h('figure', { class: `artwrap${spice().art && !(S.revealed || new Set()).has(p.id) ? ' veiled' : ''}`,
         onclick: (ev) => { if (!ev.currentTarget.classList.contains('veiled')) return; ev.stopPropagation(); (S.revealed ||= new Set()).add(p.id); ev.currentTarget.classList.remove('veiled'); } },
         h('div', { class: 'artframe' },
           h('img', { class: 'art', src: p.url, alt: m.meta?.selfies?.[p.id] ? `Selfie from ${m.meta.selfies[p.id]}` : 'Scene illustration',
@@ -1803,6 +1809,33 @@ async function ensureLook() {
   let look = savedLook();
   if (!look) { look = (await imageApi({ action: 'tags', character: heroInfo() })).tags || ''; if (look) setLook(look); }
   return look;
+}
+// Pictures load on demand: a story opens with just the list of its pictures, and each one is fetched and decrypted
+// when it scrolls near the screen (or something needs it). Opening a long, picture-heavy story stays quick and cheap.
+const imageLoads = new Map();
+function ensureImage(p) {
+  if (!p || p.url) return Promise.resolve(p?.url);
+  if (!imageLoads.has(p.id)) imageLoads.set(p.id, (async () => {
+    const { data, error } = await S.sb.from('images').select('data_ct,data_iv').eq('id', p.id).single();
+    if (error) throw error;
+    p.url = await safeDecrypt(data.data_ct, data.data_iv);
+    return p.url;
+  })().finally(() => imageLoads.delete(p.id)));
+  return imageLoads.get(p.id);
+}
+let lazyDraw = null;
+const imgObserver = 'IntersectionObserver' in window ? new IntersectionObserver((entries) => {
+  for (const en of entries) {
+    if (!en.isIntersecting) continue;
+    imgObserver.unobserve(en.target);
+    const p = S.images.find((i) => i.id === en.target.dataset.img);
+    ensureImage(p).then(() => { clearTimeout(lazyDraw); lazyDraw = setTimeout(draw, 60); }).catch(() => { en.target.textContent = 'Picture unavailable'; });
+  }
+}, { rootMargin: '1200px 0px' }) : null;
+function lazyPic(p, cls = 'artph') {
+  const el = h('div', { class: cls, 'data-img': p.id }, h('span', { class: 'muted small' }, '🖼 Loading picture…'));
+  if (imgObserver) imgObserver.observe(el); else ensureImage(p).then(() => draw()).catch(() => {});
+  return el;
 }
 async function saveImage(kind, messageId, dataUrl, replaceId) {
   const url = await toJpegDataUrl(dataUrl);
@@ -4123,6 +4156,7 @@ async function branchFrom(m) {
       if (de) throw de;
     }
     const pics = S.images.filter((i) => i.kind === 'portrait' || keepIds.has(i.message_id));
+    for (const p of pics) await ensureImage(p);
     for (const p of pics) {
       const e = await encrypt(S.key, p.url);
       const { error: ie } = await S.sb.from('images').insert({ character_id: ch.id, kind: p.kind, message_id: p.message_id ? idMap.get(p.message_id) : null, data_ct: e.ct, data_iv: e.iv });
@@ -4237,11 +4271,11 @@ function sceneLogCard() {
 // ---------- gallery ----------
 function galleryCard() {
   const items = [
-    ...S.images.filter((i) => i.kind === 'portrait').map((i) => ({ url: i.url, caption: `${S.char.name} — portrait` })),
+    ...S.images.filter((i) => i.kind === 'portrait').map((i) => ({ url: i.url, pic: i, caption: `${S.char.name} — portrait` })),
     ...npcs().filter((l) => l.portrait).map((l) => ({ url: l.portrait, caption: `${l.name} — portrait` })),
     ...S.images.filter((i) => i.kind === 'scene').map((i) => {
       const n = S.messages.findIndex((m) => m.id === i.message_id);
-      return { url: i.url, caption: n >= 0 ? `Scene — ${S.messages[n].text.slice(0, 60)}…` : 'Scene' };
+      return { url: i.url, pic: i, caption: n >= 0 ? `Scene — ${S.messages[n].text.slice(0, 60)}…` : 'Scene' };
     }),
   ];
   const pickable = [{ name: S.char.name, you: true }, ...npcs().map((n) => ({ name: n.name, portrait: n.portrait }))];
@@ -4249,7 +4283,7 @@ function galleryCard() {
   const maker = h('button', { class: 'ghost full', onclick: () => openShot(null) }, '🎨 Make a picture with your characters');
   return h('div', { class: 'card' }, h('h2', {}, `Gallery (${items.length})`), maker,
     items.length ? h('div', { class: 'gallery' }, ...items.map((it) =>
-      h('button', { class: 'gthumb', onclick: () => { S.lightbox = it; draw(); } }, h('img', { src: it.url, alt: it.caption, loading: 'lazy' }))))
+      !it.url && it.pic ? lazyPic(it.pic, 'gthumb artph') : h('button', { class: 'gthumb', onclick: () => { S.lightbox = it; draw(); } }, h('img', { src: it.url, alt: it.caption, loading: 'lazy' }))))
       : h('p', { class: 'muted' }, 'Portraits and illustrated scenes will collect here.'));
 }
 

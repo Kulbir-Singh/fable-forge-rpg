@@ -24,9 +24,11 @@ export const ART_STYLES = {
   semireal: { tags: 'semi-realistic, detailed shading, realistic lighting, painterly', neg: '3d render, ' },
 };
 // The wardrobe: a known outfit replaces whatever clothes are in someone's usual look (so the two never mix).
+// An outfit note only counts if it names actual clothes.
+export const CLOTHES = /\b(shirt|t-shirt|blouse|top|tank|hoodie|sweater|jumper|cardigan|jacket|coat|blazer|vest|dress|gown|skirt|jeans|pants|trousers|shorts|leggings|tights|stockings|socks|uniform|suit|robe|kimono|yukata|armor|armour|cloak|cape|tunic|apron|overalls|jumpsuit|bodysuit|swimsuit|bikini|pajamas|pyjamas|nightgown|sundress|boots|shoes|sneakers|heels|sandals|hat|cap|scarf|gloves|corset|camisole|crop top|polo|sweatshirt|tracksuit|leotard|lingerie|bra|panties|underwear|towel|apron|sarong|toga|hakama|cheongsam|qipao)\b/i;
 export function wearOutfit(look, outfit) {
   const o = String(outfit || '').trim();
-  if (!o || dressFromOutfit(o)) return look; // nude / towel / underwear are handled by the state of dress
+  if (!o || dressFromOutfit(o) || !CLOTHES.test(o)) return look; // nude / towel / underwear: the state of dress handles it; vague notes: keep the usual look
   return [undress(look, 'nude'), o.replace(/^wearing\s+/i, '')].filter(Boolean).join(', ');
 }
 // what an outfit note means for the picture
@@ -44,11 +46,12 @@ const MODELS = { v45: 'nai-diffusion-4-5-full', v5: 'nai-diffusion-5-full' };
 const clip = (s, n) => String(s ?? '').slice(0, n);
 
 async function glm(system, user, maxTokens = 400, temperature = 0.5) {
+  // picture planning waits behind the story itself (priority 0), so painting never holds up your next passage
   const res = await naiChat({
     method: 'POST', headers: naiHeaders(),
     body: JSON.stringify({ model: env('NOVELAI_MODEL', 'glm-4-6'), max_tokens: maxTokens, temperature,
       messages: [{ role: 'system', content: system }, { role: 'user', content: `${user} /nothink` }] }),
-  });
+  }, { priority: 0, tag: 'picture' });
   if (!res.ok) throw new Error(`NovelAI text error ${res.status}`);
   const j = await res.json();
   return replyText(j).trim();
@@ -89,7 +92,13 @@ async function planShot({ character, moment, passage, cast, only, adults = null,
     (place ? `Where the last picture was (keep the SAME place — same room, furniture, props, colours — and reuse these tags in "setting"; set "moved": true only if the passage clearly goes somewhere else): ${clip(place, 300)}\n` : '') + `Setting of the story: ${clip(character.genre, 80)}\nThe protagonist is ${clip(character.name, 60)} (refer to them by that name).\nAllowed people: ${names.join(', ')}\n` +
     (only?.length ? `The picture MUST show exactly: ${only.join(', ')}\n` : '') +
     `Moment to draw: ${clip(moment, 800) || '(choose the single most visual moment of the passage)'}\n${passage ? `Passage for context:\n${clip(passage, 3500)}` : ''}`, 1100, 0.4);
-  return cleanPlan(parseJson(out) || {}, names);
+  const parsed = parseJson(out);
+  if (!parsed || !Array.isArray(parsed.people)) {
+    // the planner's reply couldn't be read: draw who the scene is about (the protagonist and whoever was asked for)
+    const fallback = (only?.length ? only : [character.name]).filter(Boolean).slice(0, 3);
+    return cleanPlan({ ...(parsed || {}), moment: clip(moment || passage, 300), people: fallback.map((name, i) => ({ name, position: fallback.length === 1 ? 'center' : i ? 'right' : 'left' })) }, names);
+  }
+  return cleanPlan(parsed, names);
 }
 
 // Same place → same scenery: the remembered place's tags lead the setting (a locked place always wins), new details are added after.
@@ -113,7 +122,7 @@ async function render({ input, chars, kind, ref, model, positions, nsfw = false,
   const body = (withRef, modelId) => JSON.stringify({
     input, model: modelId, action: 'generate',
     parameters: {
-      params_version: 3, width, height, scale: 5, sampler: 'k_euler_ancestral', steps: nsfw ? 28 : 23, seed,
+      params_version: 3, width, height, scale: 5, sampler: 'k_euler_ancestral', steps: 28, seed, // 28 = the most Opus generates for free at this size: cleaner faces and hands
       n_samples: 1, ucPreset: 0, qualityToggle: true, noise_schedule: 'karras',
       cfg_rescale: 0, dynamic_thresholding: false, sm: false, sm_dyn: false, use_coords: useCoords,
       negative_prompt: NEG,
@@ -209,7 +218,7 @@ export default async (req) => {
       for (const p of plan.people) {
         const d = dressFromOutfit(outfitOf(p.name));
         if (d && (!p.dress || p.dress === 'dressed')) { p.dress = d; if (d !== 'partly') p.clothing = ''; }
-        else if (!d && outfitOf(p.name) && (!p.dress || p.dress === 'dressed')) p.clothing = ''; // the wardrobe already says what they wear
+        else if (!d && CLOTHES.test(outfitOf(p.name) || '') && (!p.dress || p.dress === 'dressed')) p.clothing = ''; // the wardrobe already says what they wear
       }
       for (const p of plan.people) if (!(Number(ages[p.name]) >= 18)) p.dress = 'dressed'; // anyone not a confirmed adult is always fully dressed
       if (!explicitOk) for (const p of plan.people) { // keep it safe: no undressing or sexual poses (adults out of their clothes are shown covered)

@@ -713,7 +713,7 @@ export function sanitizeLedger(j, { cast = [], protagonist = '' } = {}) {
   const wearing = {};
   for (const [k, v] of Object.entries(j?.wearing && typeof j.wearing === 'object' ? j.wearing : {})) {
     const tags = clip(String(v || '').replace(/["{}\[\]]/g, '').trim(), 160);
-    if (!tags || /^(unchanged|same|unknown|n\/a)$/i.test(tags)) continue;
+    if (!tags || /^(unchanged|same|unknown|n\/a|none|nothing new|no change)$/i.test(tags) || /\b(same as|as before|usual|normal clothes|regular clothes|her clothes|his clothes|their clothes|unspecified|not mentioned|unchanged)\b/i.test(tags)) continue;
     const who = /^(you|yourself|the protagonist|protagonist)$/i.test(String(k).trim()) || norm2(k) === norm2(protagonist) ? '__you__' : matchCast(k, cast)?.name || fresh.find((f) => norm2(f.name) === norm2(k))?.name;
     if (who) wearing[who] = tags;
   }

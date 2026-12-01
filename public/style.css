@@ -542,3 +542,7 @@ textarea.mono { font-family: ui-monospace, Menlo, monospace; font-size: 12px; }
 
 .okmsg { color: #3fae6a; }
 .errmsg { color: #e0605a; }
+
+/* v40 — pictures load as they scroll into view */
+.artph { min-height: 220px; aspect-ratio: 832 / 1216; max-height: 70vh; display: grid; place-items: center; border-radius: 12px; background: rgba(255,255,255,.04); margin: .6em 0; }
+.gthumb.artph { min-height: 0; margin: 0; }

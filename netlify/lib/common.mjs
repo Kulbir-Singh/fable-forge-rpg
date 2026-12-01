@@ -83,13 +83,16 @@ async function joinStream(res) {
 }
 // One NovelAI text request at a time from this server: helper calls (cast check, bookkeeping, choices…) wait their
 // turn instead of colliding with each other and getting "Concurrent generation is locked".
-let naiLine = Promise.resolve();
+// Waiting requests are served by priority, then arrival: the story you're waiting to read (priority 3) goes before
+// its bookkeeping (2), which goes before everything else (1) and background picture planning (0).
+let naiBusy = false, naiSeq = 0;
+const naiWaiting = [];
 export async function naiChat(init, opts = {}) {
-  let release;
-  const mine = new Promise((r) => { release = r; });
-  const before = naiLine; naiLine = naiLine.then(() => mine);
-  await before;
-  try { return await naiChatNow(init, opts); } finally { release(); }
+  const pri = Number.isFinite(opts.priority) ? opts.priority : 1;
+  if (naiBusy) await new Promise((wake) => { naiWaiting.push({ pri, seq: naiSeq++, wake }); naiWaiting.sort((a, b) => b.pri - a.pri || a.seq - b.seq); });
+  naiBusy = true;
+  try { return await naiChatNow(init, opts); }
+  finally { const next = naiWaiting.shift(); if (next) next.wake(); else naiBusy = false; }
 }
 async function naiChatNow(init, { waitMs = Number(env('NAI_BUSY_WAIT_MS', '20000')), tag = 'chat' } = {}) {
   const t0 = Date.now();

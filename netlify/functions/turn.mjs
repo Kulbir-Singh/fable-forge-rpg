@@ -25,8 +25,16 @@ export default async (req) => {
 
   let b;
   try { b = await req.json(); } catch { return json({ error: 'Bad JSON' }, 400); }
-  const { mode = 'act', input = '', character = {}, traits = [], lore = [], history = [], authorsNote = '',
-    request, fixedRoll, talkTo } = b;
+  const { mode = 'act', input = '', request, fixedRoll, talkTo } = b;
+  // whatever arrives, the shapes below are guaranteed (a bad field never crashes a turn)
+  const arr = (x) => (Array.isArray(x) ? x : []);
+  const character = b.character && typeof b.character === 'object' ? b.character : {};
+  const traits = arr(b.traits).filter((t) => t && typeof t === 'object' && typeof t.name === 'string' && t.name.trim())
+    .map((t) => ({ ...t, value: Number.isFinite(Number(t.value)) ? Number(t.value) : 10, keywords: arr(t.keywords).map(String) }));
+  const lore = arr(b.lore).filter((l) => l && typeof l === 'object');
+  const history = arr(b.history).filter((h) => h && typeof h === 'object' && (typeof h.text === 'string' || typeof h.text === 'number'))
+    .map((h) => ({ ...h, role: h.role === 'user' || h.role === 'player' ? h.role : 'assistant', text: String(h.text) }));
+  const authorsNote = typeof b.authorsNote === 'string' ? b.authorsNote : '';
   // the whole cast (names + who's in the scene), for spotting entrances, exits and new characters
   const cast = (Array.isArray(b.cast) ? b.cast : []).slice(0, 80).map((c) => ({ name: String(c.name || '').slice(0, 80), present: !!c.present,
     sex: ['f', 'm', 'n'].includes(c.sex) ? c.sex : undefined,
@@ -141,7 +149,7 @@ export default async (req) => {
       messages, stream: true, max_tokens: maxTokens,
       temperature: Number(env('NOVELAI_TEMPERATURE', '0.9')), top_p: 0.95,
     }),
-  });
+  }, { priority: 3, tag: 'narrate' });
   if (!ai.ok || !ai.body) {
     const detail = (await ai.text()).slice(0, 400);
     return json({ error: `NovelAI error ${ai.status}`, detail }, 502);
@@ -188,6 +196,12 @@ export default async (req) => {
         const cut = (cutByTime || finish === 'length') && !resumeOf && words < LENGTHS[length][2] * 0.8;
         if (cutByTime || finish === 'length') full = trimToSentence(full);
         const seg = parseSegment(full, traits, lore);
+        // an empty reply (it happens now and then) must not become a blank passage: say so, nothing is saved, retry works
+        if (!seg.narrative.trim() && !seg.rollRequest) {
+          send({ type: 'error', error: 'The narrator came back empty this time. Tap Retry — nothing was saved or used up.', empty: true });
+          try { controller.close(); } catch {}
+          return;
+        }
         // the narrator's own [[TRAIT]] lines first; then the judge; keywords only as a last resort
         let traitChanges = mode === 'act' || mode === 'roll' ? { ...seg.traitChanges } : {};
         const reacts = mode === 'act' || mode === 'roll' || mode === 'continue'; // moments that can change how people feel
@@ -221,7 +235,7 @@ export default async (req) => {
             messages: trackCast
               ? ledgerMessages({ protagonist: character.name, heroOutfit: String(character.outfit || '').slice(0, 160), cast, passage: seg.narrative, action: mode === 'roll' ? roll?.reason : input, judge: judging ? { traits: needTrait() ? traits : [], lore, names: needNpc(), optional: mode === 'continue' } : null })
               : judgeMessages({ input: mode === 'roll' ? roll?.reason : input, narrative: seg.narrative, roll, traits, lore, names: needNpc() }) }),
-        }).catch((e) => ({ ok: false, error: e })) : null;
+        }, { priority: 2, tag: 'ledger' }).catch((e) => ({ ok: false, error: e })) : null;
         const presenceP = trackCast && seg.narrative && baseCast.length ? (async () => {
           try {
             const r = await naiChat({

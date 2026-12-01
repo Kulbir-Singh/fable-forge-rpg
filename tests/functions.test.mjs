@@ -1317,3 +1317,40 @@ test('wardrobe: the cast check sees who is on record as undressed and is told to
   assert.match(m[1].content, /protagonist's clothes on record: towel/);
   assert.match(m[0].content, /new day/); assert.match(m[0].content, /naked blade/);
 });
+
+test('edge: malformed traits/history never crash a turn; an empty narrator reply is a retryable error, not a blank passage', async () => {
+  scripted = 'Something happens.';
+  for (const body of [{ mode: 'act', input: '> I wave.', traits: 'Courage' }, { mode: 'act', input: '> I wave.', traits: [null, { name: 5 }, { name: 'Wit', value: 'x' }], history: [null, 5, { role: 'x' }, { role: 'user', text: 7 }] }]) {
+    const r = await turn(req('/api/turn', 'good', body));
+    assert.equal(r.status, 200);
+    assert.equal((await readEvents(r)).at(-1).type, 'done');
+  }
+  for (const text of ['', '[[TRAITS: Courage +1]]']) {
+    scripted = text;
+    const ev = await readEvents(await turn(req('/api/turn', 'good', { mode: 'act', input: '> I knock.', traits })));
+    assert.equal(ev.at(-1).type, 'error'); assert.match(ev.at(-1).error, /Retry/);
+  }
+});
+
+test('edge: a vague outfit note never strips clothes; an unreadable picture plan still draws the protagonist', async () => {
+  const { wearOutfit } = await import('../netlify/functions/image.mjs');
+  assert.equal(wearOutfit('1girl, blonde hair, pink hoodie', 'same as before'), '1girl, blonde hair, pink hoodie');
+  assert.equal(wearOutfit('1girl, blonde hair, pink hoodie', 'her usual'), '1girl, blonde hair, pink hoodie');
+  const { sanitizeLedger } = await import('../netlify/lib/game.mjs');
+  assert.equal(sanitizeLedger({ wearing: { Mindy: 'same as before', you: 'her usual clothes' } }, { cast: [{ name: 'Mindy Knowles' }], protagonist: 'Janice' }).wearing, undefined);
+  globalThis.planJson = null; // the mock planner answers with plain tags, not JSON
+  const j = await (await image(req('/api/image', 'good', { action: 'build', kind: 'scene', text: 'x', character: { name: 'Janice' }, looks: { Janice: '1girl, red hair' } }))).json();
+  assert.deepEqual(j.characters.map((c) => c.name), ['Janice']);
+});
+
+test('edge: the story jumps the NovelAI queue ahead of picture planning', async () => {
+  const { naiChat } = await import('../netlify/lib/common.mjs');
+  const order = [];
+  const saved = globalThis.fetch;
+  globalThis.fetch = async (url, opts) => { const t = JSON.parse(opts.body).tag; await new Promise((r) => setTimeout(r, 20)); order.push(t); return new Response('{"choices":[{"message":{"content":"x"}}]}', { headers: { 'content-type': 'application/json' } }); };
+  try {
+    const call = (tag, priority) => naiChat({ method: 'POST', body: JSON.stringify({ tag, stream: true }) }, { priority });
+    await Promise.all([call('first', 1), call('picture', 0), call('picture2', 0), call('story', 3), call('ledger', 2)]);
+  } finally { globalThis.fetch = saved; }
+  assert.deepEqual(order, ['first', 'story', 'ledger', 'picture', 'picture2']);
+});
