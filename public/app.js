@@ -1505,7 +1505,7 @@ async function runTurn(mode, opts = {}) {
     if (added.length) await fillAges().catch(() => {});
     if (mode !== 'dream') momentFromTurn(done);
     rewardsFrom(start, done);
-    if (mode !== 'dream') await chapterProgress(done.cast).catch(() => {});
+    if (mode !== 'dream') await chapterProgress(done.cast, narr?.id).catch(() => {});
     if (mode !== 'dream' && npcs().some(unrated)) setTimeout(() => whileWriting().then(() => rateNpcTraits()).catch(() => {}), 4000); // newcomers get your traits
     if (mode !== 'dream' && !done.cut) setTimeout(() => maybeChapter().catch(() => {}), 2500);
     if (mode !== 'dream' && !cancelled) autoPicture(narr, done);
@@ -1640,7 +1640,25 @@ async function restorePresence(beforeIdx) {
   await setPresent([...want], true);
   return true;
 }
+// Undo / delete / retry of a passage rewinds the chapter with it: events and a climax that passage brought about are
+// un-ticked, and if the chapter closed on that passage it opens again (its summary and timeline moments go, its plan returns).
+async function rewindChapter(msgId) {
+  const ch = chronicle(); if (!ch) return;
+  const chapters = ch.chapters || [], last = chapters.at(-1);
+  const untick = (plan) => plan ? { ...plan, climaxed: plan.climaxBy === msgId ? false : plan.climaxed, climaxBy: plan.climaxBy === msgId ? undefined : plan.climaxBy,
+    beats: (plan.beats || []).map((b) => (b.by === msgId ? { ...b, done: false, by: undefined } : b)) } : plan;
+  if (last && last.upto === msgId) {
+    const rest = chapters.slice(0, -1);
+    for (const e of npcs()) if ((e.moments || []).some((x) => x.ch === last.n)) { const { id, ...r } = e; await persistLore({ id, ...r, moments: e.moments.filter((x) => x.ch !== last.n) }).catch(() => {}); }
+    await persistLore({ ...ch, chapters: rest, text: chronicleText(rest), plan: untick(last.plan) || null });
+    S.notice = `📖 Chapter ${last.n} is open again (it ended on the passage you undid).`;
+    return;
+  }
+  const plan = untick(ch.plan);
+  if (plan && JSON.stringify(plan) !== JSON.stringify(ch.plan)) await persistLore({ ...ch, plan });
+}
 async function removeNarrator(m) {
+  await rewindChapter(m.id).catch(() => {});
   const idx = S.messages.indexOf(m);
   // new characters this passage created are removed; everyone else goes back to where they were
   const c = m.meta?.cast;
@@ -3136,22 +3154,26 @@ const chronicleText = (chapters) => ['The story so far, chapter by chapter (alwa
   ...chapters.slice(0, -12).map((c) => `${c.n}. ${c.title}`),
   ...chapters.slice(-12).map((c) => `${c.n}. ${c.title} — ${c.summary}`)].join('\n');
 function sinceLastChapter() {
-  const ch = chronicle(), upto = ch?.chapters?.at(-1)?.upto;
-  const start = upto ? S.messages.findIndex((m) => m.id === upto) + 1 : 0;
+  const ch = chronicle(), last = ch?.chapters?.at(-1), upto = last?.upto;
+  let start = upto ? S.messages.findIndex((m) => m.id === upto) + 1 : 0;
+  if (upto && start === 0) { // that passage is gone: start after the chapter's closing time instead of counting the whole story
+    const at = Number(last.at) || 0, i = S.messages.findIndex((m) => new Date(m.created_at).getTime() > at);
+    start = i < 0 ? S.messages.length : i;
+  }
   return S.messages.slice(Math.max(0, start)).filter((m) => !m.pending && m.id);
 }
 let chapterBusy = false, planBusy = false;
 const CHAPTER_MAX = 30; // a planned chapter that never reaches its climax still closes eventually
 // After each passage: tick off the planned events that happened; the chapter closes once its mini-climax plays out.
-async function chapterProgress(cast) {
+async function chapterProgress(cast, msgId = null) {
   const ch = chronicle(), plan = ch?.plan;
   if (!settings.chapters || !plan) return;
   const done = new Set(cast?.beatsDone || []);
   let changed = false;
-  const beats = plan.beats.map((b, i) => (done.has(i) && !b.done ? ((changed = true), { ...b, done: true }) : b));
+  const beats = plan.beats.map((b, i) => (done.has(i) && !b.done ? ((changed = true), { ...b, done: true, by: msgId }) : b));
   const left = beats.filter((b) => !b.done).length;
   const climaxed = !!cast?.climax && left <= 1; // the decisive moment came (allowing one event to have been skipped over)
-  if (changed || climaxed) await persistLore({ ...ch, plan: { ...plan, beats, ...(climaxed ? { climaxed: true } : {}) } });
+  if (changed || climaxed) await persistLore({ ...ch, plan: { ...plan, beats, ...(climaxed ? { climaxed: true, climaxBy: msgId } : {}) } });
   if (changed && !climaxed) { const n = beats.length - left; S.notice = `🗺 The chapter moves on (${n} of ${beats.length})…`; }
 }
 async function maybeChapter() {
@@ -3201,7 +3223,9 @@ async function writeChapter({ manual = false } = {}) {
     const j = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(j.error || `Error ${res.status}`);
     if (S.char?.id !== charId) return;
-    const next = [...chapters, { n: chapters.length + 1, title: ch?.plan?.title || j.title, summary: j.summary, upto: msgs.at(-1).id, at: Date.now(), ...(ch?.plan ? { goal: ch.plan.goal } : {}) }];
+    // undone while the chapter was being written? then it isn't over yet
+    if (!S.messages.some((m) => m.id === msgs.at(-1).id) || (!manual && settings.chapters && chronicle()?.plan && !chronicle().plan.climaxed && sinceLastChapter().filter((m) => m.role === 'narrator').length < CHAPTER_MAX)) return;
+    const next = [...chapters, { n: chapters.length + 1, title: ch?.plan?.title || j.title, summary: j.summary, upto: msgs.at(-1).id, at: Date.now(), ...(ch?.plan ? { goal: ch.plan.goal, plan: ch.plan } : {}) }];
     const entry = { ...(ch || { name: 'Chronicle', kind: 'other', keys: [], enabled: true, alwaysOn: true, chronicle: true }), chapters: next, text: chronicleText(next), plan: null };
     await persistLore(entry);
     // key moments go onto each character's timeline
