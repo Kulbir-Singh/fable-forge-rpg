@@ -559,3 +559,5 @@ textarea.mono { font-family: ui-monospace, Menlo, monospace; font-size: 12px; }
 .beats li { display: flex; gap: .4em; align-items: flex-start; margin: .35em 0; }
 .beats li textarea { flex: 1; font-size: .9em; }
 .beats li.done textarea { opacity: .55; text-decoration: line-through; }
+
+.notepre { white-space: pre-wrap; font-size: .82em; line-height: 1.4; opacity: .85; background: rgba(255,255,255,.03); padding: .6em; border-radius: 8px; }

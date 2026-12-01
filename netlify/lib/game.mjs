@@ -447,8 +447,8 @@ export function chapterGuide(plan) {
       : 'Steer toward the NEXT event within the next one to three passages, so it grows naturally out of what just happened (because of this… therefore…). Bring it about through the world and the other characters — what they want and do, what is revealed — never by taking control of the protagonist. If the player heads somewhere else, adapt the event to fit where they are: its purpose matters more than its exact form. Keep the protagonist always pushing toward the chapter goal, with tension rising a little each passage.') + ']';
 }
 
-export function buildMessages({ system, history = [], authorsNote, plan = '', instruction, budget = 24000, reserve = 900 }) {
-  const fixed = estTokens(system) + estTokens(authorsNote) + estTokens(plan) + estTokens(instruction) + reserve;
+export function buildMessages({ system, history = [], authorsNote, castNote = '', plan = '', instruction, budget = 24000, reserve = 900 }) {
+  const fixed = estTokens(system) + estTokens(authorsNote) + estTokens(castNote) + estTokens(plan) + estTokens(instruction) + reserve;
   let left = Math.max(1000, budget - fixed);
   const kept = [];
   for (let i = history.length - 1; i >= 0; i--) {
@@ -467,7 +467,7 @@ export function buildMessages({ system, history = [], authorsNote, plan = '', in
   }
   const messages = [{ role: 'system', content: system }, ...merged];
   if (plan) messages.push({ role: 'system', content: plan });
-  if (authorsNote) messages.push({ role: 'system', content: `[Author's note — style and direction: ${clip(authorsNote, 1500)}]` });
+  if (authorsNote || castNote) messages.push({ role: 'system', content: `[Author's note — style and direction: ${[authorsNote ? clip(authorsNote, 1500) : '', castNote ? clip(castNote, 2500) : ''].filter(Boolean).join('\n\n')}]` });
   messages.push({ role: 'user', content: `${instruction} /nothink` });
   return { messages, trimmed: history.length - kept.length };
 }

@@ -1403,6 +1403,7 @@ async function runTurn(mode, opts = {}) {
           character: { name: S.char.name, genre: S.char.genre, backstory: fillNames(S.char.backstory, S.char.name),
             memory: fillNames(S.char.memory, S.char.name), appearance: S.char.appearance, ...(youAge() ? { age: youAge() } : {}), ...(settings.wardrobe && youOutfit() ? { outfit: youOutfit() } : {}) },
           authorsNote: fillNames(S.char.authorsNote, S.char.name),
+          ...(mode !== 'dream' ? { castNote: castNote([opts.talkTo, ...(opts.introduce || [])]) } : {}),
           traits: S.traits.map(({ name, value, description, keywords }) => ({ name, value, description, keywords })),
           lore: activeLore(prior, input, opts.talkTo, opts.introduce),
           introduce: opts.introduce,
@@ -3516,6 +3517,33 @@ async function paintNpc(e) {
   S.painting = null; draw();
 }
 
+// ---------- the author's note follows the characters in the scene ----------
+// Built fresh every turn from who is in the scene: what they're like (their profile), their notable traits, and how they
+// talk (their sample lines). It sits next to your own author's note, so as traits shift the direction shifts with them.
+const castNoteOn = () => { try { return localStorage.getItem('ff_castnote') !== 'off'; } catch { return true; } };
+const firstSentences = (t, n = 2) => (String(t || '').replace(/\s+/g, ' ').match(/[^.!?]+[.!?]+/g) || [String(t || '')]).slice(0, n).join(' ').trim().slice(0, 300);
+function notableTraits(vals) {
+  const desc = (n) => S.traits.find((t) => t.name === n)?.description?.replace(/\.$/, '') || '';
+  const word = (v) => (v >= 18 ? 'exceptionally strong' : v >= 15 ? 'strong' : v >= 13 ? 'fairly strong' : v <= 3 ? 'almost no' : v <= 6 ? 'weak' : 'low');
+  const list = Object.entries(vals).filter(([, v]) => v >= 13 || v <= 7).sort((a, b) => Math.abs(b[1] - 10) - Math.abs(a[1] - 10)).slice(0, 5);
+  return list.map(([n, v]) => `${word(v)} ${n} (${v}${desc(n) ? ` — ${desc(n).toLowerCase()}` : ''})`).join('; ');
+}
+function castNote(extra = []) {
+  if (!castNoteOn() || !S.char) return '';
+  const names = new Set([...npcs().filter((e) => e.present).map((e) => e.name), ...extra.filter(Boolean)]);
+  const people = npcs().filter((e) => names.has(e.name)).slice(0, 6);
+  const lines = people.map((e) => {
+    const about = firstSentences(fillNames(e.text, S.char.name, e.name));
+    const traits = S.traits.length && e.traits ? notableTraits(npcTraits(e)) : '';
+    const voice = String(e.speech || '').split(/\n+/).map((x) => x.trim()).filter(Boolean).slice(0, 2).map((x) => fillNames(x, S.char.name, e.name)).join(' / ');
+    return `- ${e.name}: ${about}${traits ? ` Traits that should show in what they say and do: ${traits}.` : ''}${voice ? ` How they talk: ${voice}` : ''}`;
+  });
+  const mine = S.traits.length ? notableTraits(Object.fromEntries(S.traits.map((t) => [t.name, t.value]))) : '';
+  if (!lines.length && !mine) return '';
+  return [lines.length ? `Play the characters in this scene true to who they are — their dialogue, word choice, rhythm and behaviour come from this:\n${lines.join('\n')}\nEach keeps a distinct voice; high and low traits shape how they act and speak (a cunning one deflects and hints, a shy one hesitates, a bold one interrupts).` : '',
+    mine ? `The protagonist (${S.char.name}): ${mine}. Let these colour how their actions come across and how others read them — never decide for them.` : ''].filter(Boolean).join('\n');
+}
+
 // ---------- everyone in the story has your traits ----------
 // Each story character has every one of the protagonist's traits, with their own value (0-20, 10 = ordinary).
 // Values are rated from who they are, then move with what they do in the story.
@@ -3741,7 +3769,10 @@ function drawWorld() {
     h('div', { class: 'card' }, h('h2', {}, "Author's note"),
       h('p', { class: 'muted small' }, 'Placed right before each new passage — the strongest lever on tone, pacing and style.'),
       h('textarea', { id: 'anote', rows: 3, value: S.char.authorsNote || '', placeholder: 'e.g. Dark, tense and grounded. Short punchy paragraphs. Show emotions through action.' }),
-      h('button', { class: 'ghost', onclick: () => saveField('authors_note', 'anote', "Author's note") }, 'Save')),
+      h('button', { class: 'ghost', onclick: () => saveField('authors_note', 'anote', "Author's note") }, 'Save'),
+      h('label', { class: 'muted small block' }, h('input', { type: 'checkbox', checked: castNoteOn(), onchange: (e) => { try { localStorage.setItem('ff_castnote', e.target.checked ? 'on' : 'off'); } catch {} draw(); } }),
+        ' ✦ Add character direction automatically: each turn, the characters in the scene are played from their traits, what they’re like and how they talk (it changes as their traits do)'),
+      castNoteOn() && castNote() ? h('details', {}, h('summary', { class: 'muted small' }, 'What the narrator gets right now'), h('pre', { class: 'notepre' }, castNote())) : null),
     h('div', { class: 'card' }, h('h2', {}, 'Memory'),
       h('p', { class: 'muted small' }, 'Always sent. Keep a running summary of key facts, allies, enemies and goals.'),
       h('textarea', { id: 'memory', rows: 7, value: S.char.memory || '' }),

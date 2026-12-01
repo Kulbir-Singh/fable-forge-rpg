@@ -1415,3 +1415,11 @@ test('story characters have the protagonist\'s traits: rated from who they are, 
   const sys = buildSystem({ character: { name: 'Janice' }, traits, lore: [{ name: 'Mindy Knowles', npc: 'Mindy Knowles', text: 'A clerk.', traits: { Courage: 12, Cunning: 6 } }] });
   assert.match(sys, /Their traits \(0-20, 10 = ordinary; write them true to these\): Courage 12, Cunning 6/);
 });
+
+test('author\'s note: the automatic character direction rides along with your own note', async () => {
+  scripted = 'She smiles.'; calls = [];
+  await readEvents(await turn(req('/api/turn', 'good', { mode: 'act', input: '> I wave.', traits, authorsNote: 'Dark and tense.', castNote: '- Mindy Knowles: A clerk. Traits that should show: strong Cunning (16).' })));
+  const msgs = JSON.parse(calls.find((c) => c.url.includes('chat/completions') && JSON.parse(c.opts.body).stream).opts.body).messages;
+  const note = msgs.find((m) => m.role === 'system' && m.content.startsWith("[Author's note"));
+  assert.match(note.content, /Dark and tense\.\n\n- Mindy Knowles: A clerk\. Traits that should show: strong Cunning \(16\)\./);
+});

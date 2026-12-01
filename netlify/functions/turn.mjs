@@ -132,7 +132,7 @@ export default async (req) => {
       + (STYLES[b.style] && !(b.style === 'steamy' && !spice) ? `\n\n${STYLES[b.style]}` : '')
       + (resumeOf ? `\n\nThe previous passage ran out of room and stopped here: "…${resumeOf.slice(-300)}". Carry on seamlessly from exactly that point — same scene, same moment, no recap and no repeated lines. Wrap it up in at most 1-2 short paragraphs and stop as soon as it's the protagonist's turn to act. Don't start anything new.` : '');
   const { messages, trimmed } = buildMessages({
-    system, history, authorsNote, plan: mode === 'dream' ? '' : chapterGuide(b.chapterPlan), instruction,
+    system, history, authorsNote, castNote: typeof b.castNote === 'string' ? b.castNote : '', plan: mode === 'dream' ? '' : chapterGuide(b.chapterPlan), instruction,
     budget: Number(env('NOVELAI_CONTEXT_TOKENS', '26000')), reserve: maxTokens,
   });
 
