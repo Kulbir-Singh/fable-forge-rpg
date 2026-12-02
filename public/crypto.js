@@ -80,3 +80,13 @@ export async function rewrapForPassphrase(current, next, profile) {
   raw.fill(0);
   return { wrap_salt, wrapped_key: toB64(ct), wrapped_key_iv: toB64(iv), enc_salt: newSalt() };
 }
+
+// ---- binary (pictures): the bytes themselves are encrypted, not a text copy of them (about 25% smaller) ----
+export async function encryptBytes(key, bytes) {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, bytes);
+  return { ct: toB64(ct), iv: toB64(iv) };
+}
+export async function decryptBytes(key, ctB64, ivB64) {
+  return new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: fromB64(ivB64) }, key, fromB64(ctB64)));
+}

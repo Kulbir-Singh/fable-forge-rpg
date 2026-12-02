@@ -896,6 +896,17 @@ export function resolveCast({ cast = [], marks = { enter: [], exit: [] }, check 
 }
 
 // ---------- presence check: after every passage, decide for each character whether they're with the protagonist ----------
+// The presence check is a whole extra AI call. Skip it when nobody could plausibly have come or gone:
+// no new scene, no [[CAST]] marks, no movement words, and nobody who's away is even mentioned.
+const MOVE = /\b(leav(?:e|es|ing)|left|walk(?:s|ed|ing)?\s+(?:in|out|away|off|over|up|back)|arriv\w*|enter\w*|storm(?:s|ed)?\s+(?:in|out|off)|door\w*|exit\w*|depart\w*|good-?bye|bye|c(?:o|a)me?s?\s+(?:in|back|over|along)|show(?:s|ed)?\s+up|join\w*|follow\w*|r[au]n(?:s)?\s+(?:off|away|out|in)|disappear\w*|vanish\w*|step(?:s|ped)?\s+(?:in|out|inside|outside|away)|head(?:s|ed)?\s+(?:out|off|home|back)|gone|returns?|returned|burst\w*\s+in|knock\w*|call(?:s|ed)?\s+out)\b/i;
+export function presenceNeeded({ cast = [], passage = '', action = '', scene = null, marks = null } = {}) {
+  if (scene || marks?.enter?.length || marks?.exit?.length) return true;
+  const text = `${passage}\n${action}`;
+  if (MOVE.test(text)) return true;
+  const low = text.toLowerCase();
+  return cast.some((c) => !c.present && String(c.name || '').toLowerCase().split(/[^\p{L}\p{N}'-]+/u)
+    .some((w) => w.length >= 3 && new RegExp(`(^|[^\\p{L}])${w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}([^\\p{L}]|$)`, 'u').test(low)));
+}
 export function presenceMessages({ protagonist = '', cast = [], recent = [], passage = '', action = '' }) {
   const who = clip(protagonist, 60) || 'the protagonist';
   const list = cast.map((c) => `- ${clip(c.name, 60)} — currently marked: ${c.present ? 'HERE' : 'away'}`).join('\n');

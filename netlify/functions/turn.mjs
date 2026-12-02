@@ -6,7 +6,7 @@ import { env, json, verifyUser, rollSecret, naiHeaders, naiChat, replyText } fro
 import { readScene } from '../lib/scene.mjs';
 import { resolveRoll, signRoll, verifyRoll, maybeEvent, storyEvent, RANDOM_EVENT_CHANCE, buildSystem, instructionFor, buildMessages, chapterGuide, sceneGuide,
   parseSegment, keywordChanges, pickTrait, talkDifficulty, d, involvedCharacters, sanitizeJudgement, fallbackChanges,
-  judgeMessages, ledgerMessages, sanitizeLedger, optionsMessages, findTrait, actingCharacters, sceneCast, castMoves, resolveCast, presenceMessages, sanitizePresence, sceneStartCast, HEAT, PACE, momentInstruction, inferAge, momentEvent, intimateDifficulty, isAdult, STYLES, bonusEvent, easterEgg, BONUS_CHANCE, dreamInstruction, initiativeEvent } from '../lib/game.mjs';
+  judgeMessages, ledgerMessages, sanitizeLedger, optionsMessages, findTrait, actingCharacters, sceneCast, castMoves, resolveCast, presenceMessages, presenceNeeded, sanitizePresence, sceneStartCast, HEAT, PACE, momentInstruction, inferAge, momentEvent, intimateDifficulty, isAdult, STYLES, bonusEvent, easterEgg, BONUS_CHANCE, dreamInstruction, initiativeEvent } from '../lib/game.mjs';
 
 // Cut a passage back to its last complete sentence (and drop a half-written [[tag]]).
 export function trimToSentence(text) {
@@ -21,7 +21,7 @@ export default async (req) => {
   if (req.method !== 'POST') return json({ error: 'POST only' }, 405);
   if (!env('NOVELAI_API_KEY')) return json({ error: 'NOVELAI_API_KEY is not set on the server.' }, 500);
   const user = await verifyUser(req);
-  if (!user?.id) return json({ error: 'Not signed in' }, 401);
+  if (!user?.id) return json({ error: user?.blocked ? 'This account isn’t allowed to use this storyteller.' : 'Not signed in' }, user?.blocked ? 403 : 401);
 
   let b;
   try { b = await req.json(); } catch { return json({ error: 'Bad JSON' }, 400); }
@@ -133,8 +133,8 @@ export default async (req) => {
       + (STYLES[b.style] && !(b.style === 'steamy' && !spice) ? `\n\n${STYLES[b.style]}` : '')
       + (resumeOf ? `\n\nThe previous passage ran out of room and stopped here: "…${resumeOf.slice(-300)}". Carry on seamlessly from exactly that point — same scene, same moment, no recap and no repeated lines. Wrap it up in at most 1-2 short paragraphs and stop as soon as it's the protagonist's turn to act. Don't start anything new.` : '');
   const { messages, trimmed } = buildMessages({
-    system, history, authorsNote, castNote: typeof b.castNote === 'string' ? b.castNote : '',
-    scene: mode === 'dream' ? '' : sceneGuide(sceneState, { cast, protagonist: character.name, heroOutfit: String(character.outfit || '') }), plan: mode === 'dream' ? '' : chapterGuide(b.chapterPlan), instruction,
+    system, history, authorsNote, castNote: typeof b.castNote === 'string' ? b.castNote.slice(0, 2400) : '',
+    scene: mode === 'dream' ? '' : sceneGuide(sceneState, { cast, protagonist: character.name, heroOutfit: String(character.outfit || '') }).slice(0, 3000), plan: mode === 'dream' ? '' : chapterGuide(b.chapterPlan), instruction,
     budget: Number(env('NOVELAI_CONTEXT_TOKENS', '26000')), reserve: maxTokens,
   });
 
@@ -243,7 +243,8 @@ export default async (req) => {
               ? ledgerMessages({ protagonist: character.name, heroOutfit: String(character.outfit || '').slice(0, 160), beats: planBeats, state: mode === 'dream' ? null : sceneState || {}, surprise: event && !/^\p{Extended_Pictographic}/u.test(event) ? event : '', cast, passage: seg.narrative, action: mode === 'roll' ? roll?.reason : input, judge: judging ? { traits: needTrait() ? traits : [], lore, names: needNpc(), optional: mode === 'continue' } : null })
               : judgeMessages({ input: mode === 'roll' ? roll?.reason : input, narrative: seg.narrative, roll, traits, lore, names: needNpc() }) }),
         }, { priority: 2, tag: 'ledger' }).catch((e) => ({ ok: false, error: e })) : null;
-        const presenceP = trackCast && seg.narrative && baseCast.length ? (async () => {
+        const presenceP = trackCast && seg.narrative && baseCast.length
+          && presenceNeeded({ cast: baseCast, passage: seg.narrative, action: actionText, scene: seg.scene, marks: seg.castMarks }) ? (async () => {
           try {
             const r = await naiChat({
               method: 'POST', headers: naiHeaders(), signal: deadline(25000),

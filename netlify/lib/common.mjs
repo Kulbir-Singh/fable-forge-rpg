@@ -13,7 +13,13 @@ export async function verifyUser(req) {
   const res = await fetch(`${env('SUPABASE_URL')}/auth/v1/user`, {
     headers: { authorization: auth, apikey: env('SUPABASE_ANON_KEY') },
   });
-  return res.ok ? res.json() : null;
+  if (!res.ok) return null;
+  const user = await res.json();
+  // Only the people on ALLOWED_EMAILS may use the storyteller (it spends your NovelAI subscription).
+  // Not set = anyone signed in (warned in the logs).
+  const allow = String(env('ALLOWED_EMAILS', '')).split(',').map((x) => x.trim().toLowerCase()).filter(Boolean);
+  if (!allow.length) { if (!verifyUser.warned) { verifyUser.warned = true; console.warn('ALLOWED_EMAILS is not set: anyone who signs up can use this server.'); } return user; }
+  return allow.includes(String(user?.email || '').toLowerCase()) ? user : { blocked: true };
 }
 
 // Secret for signing dice rolls, derived from the NovelAI key so no extra setting is needed.

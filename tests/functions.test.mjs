@@ -27,7 +27,7 @@ const asStream = async (res) => {
 };
 const mockFetch = async (url, opts = {}) => {
   calls.push({ url: String(url), opts });
-  if (String(url).includes('/auth/v1/user')) return new Response(JSON.stringify({ id: 'u1' }), { status: opts.headers.authorization === 'Bearer good' ? 200 : 401 });
+  if (String(url).includes('/auth/v1/user')) return new Response(JSON.stringify({ id: 'u1', email: 'Me@Example.com' }), { status: opts.headers.authorization === 'Bearer good' ? 200 : 401 });
   if (String(url).includes('chat/completions')) {
     const body = JSON.parse(opts.body);
     const sys = body.messages[0].content;
@@ -1546,4 +1546,18 @@ test('the world moves: absent characters take a step toward their goals, one may
   assert.equal(j.previously, 'You promised Mindy you would find the key.'); assert.deepEqual(j.hanging, ['Bianca has a name', 'The archive closes at dawn', 'x4']);
   assert.match(globalThis.worldAsked.map((m) => m.content).join('\n'), /Never invent events/);
   globalThis.worldReply = null;
+});
+
+test('only the emails on ALLOWED_EMAILS can use the storyteller (it spends your NovelAI subscription)', async () => {
+  scripted = 'Hello.';
+  globalThis.extraEnv = { ALLOWED_EMAILS: 'someone@else.com' };
+  try {
+    const r = await turn(req('/api/turn', 'good', { mode: 'act', input: '> I wave.', traits }));
+    assert.equal(r.status, 403); assert.match((await r.json()).error, /isn’t allowed/);
+    const r2 = await image(req('/api/image', 'good', { action: 'render', kind: 'portrait', character: { name: 'A' } }));
+    assert.equal(r2.status, 403);
+    globalThis.extraEnv = { ALLOWED_EMAILS: ' someone@else.com , me@example.com ' };
+    const r3 = await turn(req('/api/turn', 'good', { mode: 'act', input: '> I wave.', traits }));
+    assert.equal(r3.status, 200); await readEvents(r3);
+  } finally { globalThis.extraEnv = null; }
 });

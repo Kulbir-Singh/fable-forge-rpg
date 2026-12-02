@@ -6,7 +6,7 @@ const TIERS = ['Paper', 'Tablet', 'Scroll', 'Opus'];
 export default async (req) => {
   if (!env('NOVELAI_API_KEY')) return json({ error: 'NOVELAI_API_KEY is not set on the server.' }, 500);
   const user = await verifyUser(req);
-  if (!user?.id) return json({ error: 'Not signed in' }, 401);
+  if (!user?.id) return json({ error: user?.blocked ? 'This account isn’t allowed to use this storyteller.' : 'Not signed in' }, user?.blocked ? 403 : 401);
   const res = await fetch('https://api.novelai.net/user/subscription', {
     headers: { authorization: `Bearer ${env('NOVELAI_API_KEY')}` },
   });

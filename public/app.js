@@ -1,5 +1,5 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
-import { deriveKey, encrypt, decrypt, newSalt, makeKeyCheck, verifyKeyCheck, openDataKey, rewrapForPassphrase } from './crypto.js';
+import { deriveKey, encrypt, decrypt, newSalt, makeKeyCheck, verifyKeyCheck, openDataKey, rewrapForPassphrase, encryptBytes, decryptBytes, toB64, fromB64 } from './crypto.js';
 import { normalizeImport, summarize, EXAMPLE, fillNames, lenientParse } from './importer.js';
 import { mountBubbles } from './bubbles.js';
 import { segmentSpeech, speechPlan, pickSeed, guessSex, SEED_POOLS, KOKORO, KOKORO_NARRATOR, kokoroLabel, pickKokoro, wav16 } from './voices.js';
@@ -1944,7 +1944,7 @@ function ensureImage(p) {
   if (!imageLoads.has(p.id)) imageLoads.set(p.id, (async () => {
     const { data, error } = await S.sb.from('images').select('data_ct,data_iv').eq('id', p.id).single();
     if (error) throw error;
-    p.url = await safeDecrypt(data.data_ct, data.data_iv);
+    p.url = await openPicture(data.data_ct, data.data_iv);
     return p.url;
   })().finally(() => imageLoads.delete(p.id)));
   return imageLoads.get(p.id);
@@ -1965,8 +1965,7 @@ function lazyPic(p, cls = 'artph') {
 }
 async function saveImage(kind, messageId, dataUrl, replaceId) {
   const url = await toJpegDataUrl(dataUrl);
-  const e = await encrypt(S.key, url);
-  const { data, error } = await S.sb.from('images').insert({ character_id: S.char.id, message_id: messageId ?? null, kind, data_ct: e.ct, data_iv: e.iv }).select().single();
+  const { data, error } = await S.sb.from('images').insert({ character_id: S.char.id, message_id: messageId ?? null, kind, ...(await sealPicture(url)) }).select().single();
   if (error) throw error;
   S.images.push({ id: data.id, kind, message_id: data.message_id, url });
   const stale = kind === 'portrait' ? S.images.filter((i) => i.kind === 'portrait' && i.id !== data.id).map((i) => i.id) : replaceId ? [replaceId] : [];
@@ -2189,7 +2188,20 @@ async function toJpegDataUrl(dataUrl, maxW = 1024) {
   const c = document.createElement('canvas');
   c.width = Math.round(img.width * scale); c.height = Math.round(img.height * scale);
   c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
-  return c.toDataURL('image/jpeg', 0.86);
+  const webp = c.toDataURL('image/webp', 0.82);
+  return webp.startsWith('data:image/webp') ? webp : c.toDataURL('image/jpeg', 0.82);
+}
+// Pictures are stored as encrypted bytes ("b1:<type>:<ciphertext>"); older ones as an encrypted text copy (still readable).
+async function sealPicture(dataUrl) {
+  const m = String(dataUrl).match(/^data:([^;]+);base64,(.*)$/);
+  if (!m) { const e = await encrypt(S.key, dataUrl); return { data_ct: e.ct, data_iv: e.iv }; }
+  const e = await encryptBytes(S.key, fromB64(m[2]));
+  return { data_ct: `b1:${m[1]}:${e.ct}`, data_iv: e.iv };
+}
+async function openPicture(ct, iv) {
+  if (!String(ct || '').startsWith('b1:')) return safeDecrypt(ct, iv);
+  const [, mime, body] = String(ct).match(/^b1:([^:]+):(.*)$/s) || [];
+  try { return `data:${mime};base64,${toB64(await decryptBytes(S.key, body, iv))}`; } catch { return null; }
 }
 // NovelAI wants references at 1024x1536 / 1536x1024 / 1472x1472, padded with black.
 async function referenceFrom(dataUrl) {
@@ -2226,9 +2238,8 @@ async function generateImage(kind, message, { replaceId, only, description } = {
   const j = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error((j.error || `Error ${res.status}`) + (j.detail ? ` — ${j.detail}` : ''));
   const url = await toJpegDataUrl(j.image);
-  const e = await encrypt(S.key, url);
   const { data, error } = await S.sb.from('images').insert({
-    character_id: S.char.id, message_id: message?.id ?? null, kind, data_ct: e.ct, data_iv: e.iv,
+    character_id: S.char.id, message_id: message?.id ?? null, kind, ...(await sealPicture(url)),
   }).select().single();
   if (error) throw error;
   S.images.push({ id: data.id, kind, message_id: data.message_id, url });
@@ -4428,11 +4439,118 @@ function passwordsSheet() {
     h('button', { disabled: !!st.busy, onclick: changePass }, st.busy === 'pass' ? 'Changing… (a few seconds)' : 'Change passphrase'),
     note('pass'));
 }
+// ---------- 💾 storage & backup ----------
+// The free Supabase database holds 500 MB. Pictures are most of it, so: a meter, a one-tap shrink for older pictures,
+// and a backup file (everything stays encrypted inside it — it's useless without your passphrase).
+const BACKUP_TABLES = ['characters', 'messages', 'traits', 'lore_entries', 'decisions', 'images'];
+async function allRows(table, cols = '*') {
+  const out = [];
+  for (let from = 0; ; from += 500) {
+    const { data, error } = await S.sb.from(table).select(cols).order('created_at').order('id').range(from, from + 499);
+    if (error) throw error;
+    out.push(...data); if (data.length < 500) break;
+  }
+  return out;
+}
+async function storageInfo() {
+  const [all, small] = await Promise.all([
+    S.sb.from('images').select('id', { count: 'exact', head: true }),
+    S.sb.from('images').select('id', { count: 'exact', head: true }).like('data_ct', 'b1:%')]);
+  const total = all.count || 0, fresh = small.count || 0, old = total - fresh;
+  return { total, fresh, old, mb: Math.round((fresh * 0.14 + old * 0.45) * 10) / 10 };
+}
+async function shrinkOldPictures() {
+  S.storage = { ...(S.storage || {}), busy: true, done: 0 }; draw();
+  const skip = new Set();
+  try {
+    for (;;) {
+      let q = S.sb.from('images').select('id,data_ct,data_iv').not('data_ct', 'like', 'b1:%').order('id').limit(4);
+      if (skip.size) q = q.not('id', 'in', `(${[...skip].join(',')})`);
+      const { data, error } = await q;
+      if (error) throw error;
+      if (!data.length) break;
+      for (const r of data) {
+        const url = await safeDecrypt(r.data_ct, r.data_iv);
+        if (!url || !url.startsWith('data:image')) { skip.add(r.id); continue; }  // unreadable: leave it exactly as it is
+        const small = await toJpegDataUrl(url);
+        const { error: ue } = await S.sb.from('images').update(await sealPicture(small)).eq('id', r.id);
+        if (ue) throw ue;
+        const mine = S.images.find((i) => i.id === r.id); if (mine) mine.url = small;
+        S.storage.done++; draw();
+      }
+    }
+    S.notice = `✓ Shrank ${S.storage.done} older picture${S.storage.done === 1 ? '' : 's'}.`;
+  } catch (e) { S.error = `Couldn’t finish shrinking: ${e.message} (what’s done is kept — tap again to continue)`; }
+  S.storage = { ...(await storageInfo().catch(() => ({}))), busy: false }; draw();
+}
+async function downloadBackup({ pictures = true } = {}) {
+  S.storage = { ...(S.storage || {}), backing: true }; draw();
+  try {
+    const { data: prof, error: pe } = await S.sb.from('profiles').select('*').eq('user_id', S.session.user.id).single();
+    if (pe) throw pe;
+    const tables = {};
+    for (const t of BACKUP_TABLES) {
+      if (t === 'images' && !pictures) { tables[t] = (await allRows(t)).filter((r) => r.kind === 'portrait').map(({ user_id, ...r }) => r); continue; }
+      tables[t] = (await allRows(t)).map(({ user_id, ...r }) => r);
+    }
+    const { user_id, id, created_at, updated_at, ...crypto } = prof;
+    const file = { app: 'fable-forge', version: 1, made: new Date().toISOString(), note: 'Everything in here is encrypted with your passphrase.', profile: crypto, tables };
+    const blob = new Blob([JSON.stringify(file)], { type: 'application/json' });
+    const a = document.createElement('a'); a.href = URL.createObjectURL(blob);
+    a.download = `fable-forge-backup-${new Date().toISOString().slice(0, 10)}.json`; document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+    try { localStorage.setItem('ff_lastbackup', String(Date.now())); } catch {}
+    S.notice = `✓ Backup saved (${(blob.size / 1048576).toFixed(1)} MB, ${tables.characters.length} stor${tables.characters.length === 1 ? 'y' : 'ies'}). Keep it somewhere safe.`;
+  } catch (e) { S.error = `Backup failed: ${e.message}`; }
+  S.storage = { ...(S.storage || {}), backing: false }; draw();
+}
+async function restoreBackup(fileEl) {
+  const f = fileEl.files?.[0]; if (!f) return;
+  try {
+    const b = JSON.parse(await f.text());
+    if (b?.app !== 'fable-forge' || !b.tables) throw new Error('That isn’t a Fable Forge backup file.');
+    const same = b.profile?.key_check === S.profile.key_check && b.profile?.key_check_iv === S.profile.key_check_iv;
+    if (!same) {
+      if (S.characters.length) throw new Error('This backup was made with a different passphrase setup. Restore it into an empty account (no stories yet), then unlock with the passphrase you used back then.');
+      if (!confirm('This account is empty. Switch it to the backup’s encryption? You’ll then unlock with the passphrase you used when the backup was made.')) return;
+      const { key_check, key_check_iv, enc_salt, wrap_salt, wrapped_key, wrapped_key_iv } = b.profile;
+      const { error } = await S.sb.from('profiles').update({ key_check, key_check_iv, enc_salt, ...(wrapped_key ? { wrap_salt, wrapped_key, wrapped_key_iv } : {}) }).eq('user_id', S.session.user.id);
+      if (error) throw error;
+    }
+    let added = 0;
+    for (const t of BACKUP_TABLES) {
+      const rows = (b.tables[t] || []).map(({ user_id, ...r }) => r);
+      for (let i = 0; i < rows.length; i += 100) {
+        const { data, error } = await S.sb.from(t).upsert(rows.slice(i, i + 100), { onConflict: 'id', ignoreDuplicates: true }).select('id');
+        if (error) throw error;
+        added += data?.length || 0;
+      }
+    }
+    alert(`Restored ${added} item${added === 1 ? '' : 's'} (anything already here was left alone). The app will reload now.`);
+    location.reload();
+  } catch (e) { S.error = `Restore failed: ${e.message}`; draw(); }
+  finally { fileEl.value = ''; }
+}
+function storageCard() {
+  const st = S.storage || {};
+  if (!st.loaded && !st.loading) { S.storage = { loading: true }; storageInfo().then((i) => { S.storage = { ...i, loaded: true }; draw(); }).catch(() => { S.storage = { loaded: true }; draw(); }); }
+  const last = Number((() => { try { return localStorage.getItem('ff_lastbackup'); } catch { return 0; } })()) || 0;
+  return [h('h3', {}, '💾 Storage & backup'),
+    st.loaded && st.total != null ? h('p', { class: 'small' }, `${st.total} picture${st.total === 1 ? '' : 's'} stored — about ${st.mb} MB of the free 500 MB database.`) : h('p', { class: 'muted small' }, 'Checking storage…'),
+    st.old ? h('button', { class: 'ghost', disabled: st.busy, onclick: shrinkOldPictures }, st.busy ? `Shrinking… ${st.done || 0} done` : `🗜 Shrink ${st.old} older picture${st.old === 1 ? '' : 's'} (about 3× smaller, same look on a phone)`) : null,
+    h('p', { class: 'muted small' }, `A backup is one file with all your stories, characters and pictures — still encrypted, so it only opens with your passphrase. ${last ? `Last backup: ${new Date(last).toLocaleDateString()}.` : 'No backup yet.'}`),
+    h('div', { class: 'row' },
+      h('button', { class: 'ghost', disabled: st.backing, onclick: () => downloadBackup({ pictures: true }) }, st.backing ? 'Preparing…' : '⬇ Download backup'),
+      h('button', { class: 'ghost', disabled: st.backing, onclick: () => downloadBackup({ pictures: false }) }, '⬇ Without scene pictures (small)')),
+    h('label', { class: 'ghost filebtn' }, '⬆ Restore from a backup', h('input', { type: 'file', accept: 'application/json,.json', hidden: true, onchange: (e) => restoreBackup(e.target) }))];
+}
+
 function settingsSheet() {
   const set = (k) => (v) => { settings[k] = v; applyPrefs(); draw(); };
   if (S.char && (!S.anlas || Date.now() - S.anlas.at > 60000) && !S.anlasLoading) fetchAnlas();
   return sheet('Settings',
     h('button', { class: 'chip pick', onclick: () => { S.sheet = { type: 'passwords' }; draw(); } }, '🔑 Change password or passphrase'),
+    ...storageCard(),
     h('h3', {}, 'Reading'),
     h('div', { class: 'muted small' }, 'Text size'), segmented(settings.textSize, [['s', 'S'], ['m', 'M'], ['l', 'L'], ['xl', 'XL']], set('textSize')),
     h('div', { class: 'muted small' }, 'Line spacing'), segmented(settings.spacing, [['normal', 'Normal'], ['relaxed', 'Relaxed']], set('spacing')),
@@ -4672,8 +4790,7 @@ async function branchFrom(m) {
     const pics = S.images.filter((i) => i.kind === 'portrait' || keepIds.has(i.message_id));
     for (const p of pics) await ensureImage(p);
     for (const p of pics) {
-      const e = await encrypt(S.key, p.url);
-      const { error: ie } = await S.sb.from('images').insert({ character_id: ch.id, kind: p.kind, message_id: p.message_id ? idMap.get(p.message_id) : null, data_ct: e.ct, data_iv: e.iv });
+      const { error: ie } = await S.sb.from('images').insert({ character_id: ch.id, kind: p.kind, message_id: p.message_id ? idMap.get(p.message_id) : null, ...(await sealPicture(p.url)) });
       if (ie) throw ie;
     }
     S.busy = false;
@@ -4834,7 +4951,7 @@ async function loadListExtras() {
     S.listExtras = {};
     for (const p of pics || []) {
       const x = (S.listExtras[p.character_id] ||= {});
-      if (!x.portrait) x.portrait = await safeDecrypt(p.data_ct, p.data_iv);
+      if (!x.portrait) x.portrait = await openPicture(p.data_ct, p.data_iv);
     }
     for (const r of lasts) {
       const m = r.data?.[0];

@@ -193,7 +193,7 @@ export default async (req) => {
   if (req.method !== 'POST') return json({ error: 'POST only' }, 405);
   if (!env('NOVELAI_API_KEY')) return json({ error: 'NOVELAI_API_KEY is not set on the server.' }, 500);
   const user = await verifyUser(req);
-  if (!user?.id) return json({ error: 'Not signed in' }, 401);
+  if (!user?.id) return json({ error: user?.blocked ? 'This account isn’t allowed to use this storyteller.' : 'Not signed in' }, user?.blocked ? 403 : 401);
   const b = await req.json();
   const { action = 'render', kind = 'scene', character = {}, text = '', prompt: given, description = '', model = 'v45' } = b;
   const cast = (Array.isArray(b.cast) ? b.cast : []).slice(0, 12)
