@@ -1470,3 +1470,29 @@ test('pictures, tuned for V4.5: official quality and negative presets, names bec
   fitBudget('1girl, room. A long sentence here, style', chars);
   assert.ok(chars[0].caption.length / 3.2 < 480 && chars[0].caption.endsWith('1.3::smile::'));
 });
+
+test('scene record: the bookkeeper updates it from the current one, the narrator continues from it, pictures draw it', async () => {
+  const { cleanState, sceneGuide } = await import('../netlify/lib/game.mjs');
+  const cast = [{ name: 'Mindy Knowles', present: true, outfit: 'red sundress' }, { name: 'Bianca Ruiz', present: false }];
+  assert.deepEqual(cleanState({ place: 'Mindy\'s dorm room', time: 'late night', mood: '', doing: { you: 'sitting on the bed', mindy: 'pouring wine, holding the bottle', Ghost: 'x' }, threads: ['the missing key', '', 'who called at midnight'] }, { cast, protagonist: 'Janice' }),
+    { place: "Mindy's dorm room", time: 'late night', doing: { __you__: 'sitting on the bed', 'Mindy Knowles': 'pouring wine, holding the bottle' }, threads: ['the missing key', 'who called at midnight'] });
+  const g = sceneGuide({ place: 'dorm room', time: 'late night', doing: { __you__: 'on the bed', 'Mindy Knowles': 'holding the bottle' }, threads: ['the missing key'] }, { cast, protagonist: 'Janice', heroOutfit: 'grey hoodie' });
+  assert.match(g, /Place: dorm room · Time: late night/); assert.match(g, /- Janice \(the protagonist\) — wearing grey hoodie; on the bed/);
+  assert.match(g, /- Mindy Knowles — wearing red sundress; holding the bottle/); assert.doesNotMatch(g, /Bianca/); assert.match(g, /Still unresolved:\n- the missing key/);
+  // a turn: narrator reads it, bookkeeper is given it and returns the updated one
+  scripted = 'You follow Mindy into the hall.'; calls = [];
+  globalThis.ledgerReply = { here: ['Mindy Knowles'], state: { place: 'dorm hallway', time: 'late night', doing: { you: 'walking', Mindy: 'leading the way' }, threads: ['the missing key'] } };
+  try {
+    const ev = await readEvents(await turn(req('/api/turn', 'good', { mode: 'act', input: '> I follow her.', traits, character: { name: 'Janice', outfit: 'grey hoodie' }, cast, sceneState: { place: 'dorm room', time: 'late night', threads: ['the missing key'] } })));
+    const narr = JSON.parse(calls.find((c) => c.url.includes('chat/completions') && JSON.parse(c.opts.body).stream).opts.body).messages;
+    assert.ok(narr.some((m) => m.role === 'system' && /Where things stand right now/.test(m.content) && /Place: dorm room/.test(m.content)));
+    assert.match(globalThis.ledgerAsked[1].content, /Current scene record \(before this passage\): place: dorm room\. time: late night/);
+    assert.deepEqual(ev.at(-1).cast.state, { place: 'dorm hallway', time: 'late night', doing: { __you__: 'walking', 'Mindy Knowles': 'leading the way' }, threads: ['the missing key'] });
+  } finally { globalThis.ledgerReply = null; }
+  // the picture planner is told the record
+  globalThis.planJson = { moment: 'x', people: [{ name: 'Janice' }] }; calls = [];
+  try {
+    await image(req('/api/image', 'good', { action: 'build', kind: 'scene', text: 'x', character: { name: 'Janice' }, looks: { Janice: '1girl, red hair' }, sceneState: { place: 'dorm hallway', doing: { __you__: 'holding a candle' } } }));
+    assert.match(JSON.stringify(calls.at(-1).opts.body), /The scene record .*place: dorm hallway\. doing — you: holding a candle/);
+  } finally { globalThis.planJson = null; }
+});

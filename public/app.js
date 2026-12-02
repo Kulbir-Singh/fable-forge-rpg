@@ -1106,6 +1106,7 @@ function drawStory() {
           S.painting === `selfie:${m.meta.selfieFrom}` ? '📸 Taking it…' : `📸 See ${m.meta.selfieFrom.split(/\s+/)[0]}’s selfie`) : null,
       castLine(m.meta?.cast),
       m === [...S.messages].reverse().find((x) => x.role === 'narrator') && !S.live && !editing && npcs().length ? hereLine() : null,
+      m === [...S.messages].reverse().find((x) => x.role === 'narrator') && !S.live && !editing ? placeLine() : null,
       dec ? changeChips(dec.trait_changes) : null,
       !editing ? passageTools(m, isLast, [
         h('button', { class: 'tool', onclick: () => readAloud(m.text) }, '🔊 Read'),
@@ -1255,7 +1256,7 @@ function composerBox() {
         .map(([k, l]) => h('button', { class: 'chip pick', disabled: !S.messages.length, onclick: () => runTurn('continue', { pace: k }) }, l)),
       spicy() && !S.moment && presentAdults().length ? h('button', { class: 'chip pick', onclick: () => startMoment(presentAdults().map((l) => l.name), 'building', true) }, '🔥 In the moment') : null,
       h('button', { class: 'chip pick', onclick: () => { S.sheet = { type: 'dream' }; draw(); } }, '💭 Dream'),
-      h('button', { class: 'chip pick', onclick: () => { S.sheet = { type: 'wardrobe' }; draw(); } }, '👗 Wardrobe & place'),
+      h('button', { class: 'chip pick', onclick: () => { S.sheet = { type: 'wardrobe' }; draw(); } }, '📍 Scene'),
       hasCharm() ? h('span', { class: 'chip charm', title: 'Lucky charm: +2 on your next roll' }, '🍀 +2') : null),
     h('textarea', { id: 'action', rows: S.inputMode === 'story' ? 4 : 2, value: draft, placeholder,
       oninput: (e) => { S.draft = e.target.value; },
@@ -1403,7 +1404,7 @@ async function runTurn(mode, opts = {}) {
           character: { name: S.char.name, genre: S.char.genre, backstory: fillNames(S.char.backstory, S.char.name),
             memory: fillNames(S.char.memory, S.char.name), appearance: S.char.appearance, ...(youAge() ? { age: youAge() } : {}), ...(settings.wardrobe && youOutfit() ? { outfit: youOutfit() } : {}) },
           authorsNote: fillNames(S.char.authorsNote, S.char.name),
-          ...(mode !== 'dream' ? { castNote: castNote([opts.talkTo, ...(opts.introduce || [])]) } : {}),
+          ...(mode !== 'dream' ? { castNote: castNote([opts.talkTo, ...(opts.introduce || [])]), sceneState: sceneState() || {} } : {}),
           traits: S.traits.map(({ name, value, description, keywords }) => ({ name, value, description, keywords })),
           lore: activeLore(prior, input, opts.talkTo, opts.introduce),
           introduce: opts.introduce,
@@ -1484,7 +1485,7 @@ async function runTurn(mode, opts = {}) {
       Object.assign(playerMsg, data, { meta: data.roll, pending: false });
     }
     // 2. save the passage
-    const meta = { mode, ...(opts.introduce?.length ? { introduce: opts.introduce } : {}), roll: start?.roll || null, sig: start?.sig || null, event: (start?.event && !/^\p{Extended_Pictographic}/u.test(start.event) && done?.cast?.surprise) || start?.event || null, ...(start?.eventDetail ? { eventDetail: start.eventDetail } : {}),
+    const meta = { mode, ...(mode !== 'dream' ? { before: await sealSnap(snapScene()) } : {}), ...(opts.introduce?.length ? { introduce: opts.introduce } : {}), roll: start?.roll || null, sig: start?.sig || null, event: (start?.event && !/^\p{Extended_Pictographic}/u.test(start.event) && done?.cast?.surprise) || start?.event || null, ...(start?.eventDetail ? { eventDetail: start.eventDetail } : {}),
       rollRequest: done.rollRequest || null, ...(cancelled ? { cancelled: true } : {}), ...(opts.talkTo ? { talkTo: opts.talkTo } : {}),
       ...(done.scene?.title ? { scene: { title: String(done.scene.title).slice(0, 80) } } : {}),
       ...(mode === 'dream' ? { dream: true, dreamOf: opts.dreamOf || null } : {}), ...(opts.pace ? { pace: opts.pace } : {}) };
@@ -1510,6 +1511,7 @@ async function runTurn(mode, opts = {}) {
     if (mode !== 'dream' && !done.cut) setTimeout(() => maybeChapter().catch(() => {}), 2500);
     if (mode !== 'dream' && !cancelled) autoPicture(narr, done);
     if (mode !== 'dream' && settings.wardrobe) { applyWearing(done.cast?.wearing || {}); if (!done.cast) trackUndress(done.narrative, { ...(done.outfits || {}) }); }
+    if (mode !== 'dream' && done.cast?.state) await applySceneState(done.cast.state).catch(() => {});
     for (const [n, outfit] of Object.entries(done.outfits || {})) { // the narrator changed someone's clothes
       if (n.toLowerCase() === S.char.name.toLowerCase() || /^(you|yourself|the protagonist)$/i.test(n)) { setYouOutfit(outfit); continue; }
       const e = S.lore.find((l) => l.kind === 'character' && l.name.toLowerCase() === n.toLowerCase());
@@ -1659,6 +1661,7 @@ async function rewindChapter(msgId) {
 }
 async function removeNarrator(m) {
   await rewindChapter(m.id).catch(() => {});
+  if (m.meta?.before && S.messages.filter((x) => x.role === 'narrator').at(-1)?.id === m.id) await restoreScene(m.meta.before).catch(() => {});
   const idx = S.messages.indexOf(m);
   // new characters this passage created are removed; everyone else goes back to where they were
   const c = m.meta?.cast;
@@ -1770,27 +1773,43 @@ function placeRow() {
       h('button', { class: 'chip pick', onclick: () => { setSceneArt({}); draw(); } }, '↻ New place next picture')),
     h('p', { class: 'muted small' }, 'Pictures in the same place reuse its room, props and look. It changes when the story moves on — unless you keep it.'));
 }
+// 📍 The Scene panel: everything about the scene in one place — where and when, who's here, what each of them is wearing and
+// doing, and what's still unresolved. It updates after every passage; anything you change here is what the narrator and
+// the pictures use next.
 function wardrobeSheet() {
   const here = npcs().filter((l) => l.present), others = npcs().filter((l) => !l.present);
-  const row = (name, current, usual, adult, save) => h('div', { class: 'wardrow' },
-    h('div', { class: 'row' }, h('strong', { class: 'grow' }, name), current ? h('span', { class: 'muted small' }, UNDRESSED.test(current) ? '🔥' : '👕') : h('span', { class: 'muted small' }, 'usual')),
-    h('input', { value: current || '', placeholder: usual ? `usual: ${usual}` : 'what they’re wearing (tags, e.g. red sundress, sandals)', onchange: (ev) => save(ev.target.value.trim()) }),
-    h('div', { class: 'chips' },
+  const st = sceneState() || {};
+  const saveState = async (patch) => { try { await setSceneState({ ...(sceneState() || {}), ...patch }); draw(); } catch (err) { fail(err); } };
+  const setDoing = (who, v) => { const doing = { ...((sceneState() || {}).doing || {}) }; if (v) doing[who] = v; else delete doing[who]; saveState({ doing }); };
+  const row = (name, current, usual, adult, save, doingKey) => h('div', { class: 'wardrow' },
+    h('div', { class: 'row' }, h('strong', { class: 'grow' }, name), current ? h('span', { class: 'muted small' }, UNDRESSED.test(current) ? '🔥' : '👕') : h('span', { class: 'muted small' }, 'usual clothes')),
+    doingKey ? h('input', { value: st.doing?.[doingKey] || '', placeholder: 'doing / holding (e.g. sitting on the bed, holding a wine glass)', onchange: (ev) => setDoing(doingKey, ev.target.value.trim()) }) : null,
+    settings.wardrobe ? h('input', { value: current || '', placeholder: usual ? `wearing — usual: ${usual}` : 'wearing (tags, e.g. red sundress, sandals)', onchange: (ev) => save(ev.target.value.trim()) }) : null,
+    settings.wardrobe ? h('div', { class: 'chips' },
       ...(adult ? [['nude', 'Nude'], ['underwear only', 'Underwear'], ['topless', 'Topless'], ['towel', 'Towel']] : []).map(([v, l]) => h('button', { class: `chip pick ${current === v ? 'on' : ''}`, onclick: () => save(v) }, l)),
-      h('button', { class: 'chip pick', onclick: () => save('') }, '↺ Usual clothes')));
+      h('button', { class: 'chip pick', onclick: () => save('') }, '↺ Usual clothes')) : null);
   const saveNpc = (e) => async (v) => { const { id, ...rest } = e; try { await persistLore({ id, ...rest, outfit: v || undefined }); e.outfit = v || undefined; draw(); } catch (err) { fail(err); } };
-  return sheet('👗 Wardrobe & place',
-    h('p', { class: 'muted small' }, 'What everyone has on right now. It updates from the story as people change, undress or dress again — and pictures draw exactly this, instead of their usual clothes. Edit anything.'),
-    h('label', { class: 'muted small block' }, h('input', { type: 'checkbox', checked: settings.wardrobe, onchange: (ev) => { settings.wardrobe = ev.target.checked; draw(); } }), ' Keep track of clothing and use it in pictures'),
+  const field = (k, label, ph) => h('label', { class: 'scenefield' }, h('span', { class: 'muted small' }, label),
+    h('input', { value: st[k] || '', placeholder: ph, onchange: (ev) => saveState({ [k]: ev.target.value.trim() || undefined }) }));
+  return sheet('📍 Scene',
+    h('p', { class: 'muted small' }, 'Where things stand right now. It updates after every passage, the narrator continues from exactly this, and pictures draw it. Change anything — Undo rolls it back with the passage.'),
+    field('place', 'Where', 'e.g. Mindy’s dorm room'), field('time', 'When', 'e.g. late night'), field('mood', 'Mood', 'e.g. tense, flirty'),
+    h('h3', {}, 'Who’s here'),
+    row(`You (${S.char.name})`, youOutfit(), '', youAdult(), (v) => { setYouOutfit(v); draw(); }, '__you__'),
+    ...here.map((e) => row(e.name, e.outfit, usualClothes(e), isAdult(e), saveNpc(e), e.name)),
+    here.length ? null : h('p', { class: 'muted small' }, 'Nobody else is here.'),
+    h('h3', {}, 'Still unresolved'),
+    h('textarea', { rows: 3, value: (st.threads || []).join('\n'), placeholder: 'One per line: promises, questions, dangers still hanging…',
+      onchange: (ev) => saveState({ threads: ev.target.value.split(/\n+/).map((x) => x.trim()).filter(Boolean).slice(0, 5) }) }),
+    h('h3', {}, 'In pictures'),
     placeRow(),
-    h('button', { class: 'chip pick', onclick: () => {
+    h('label', { class: 'muted small block' }, h('input', { type: 'checkbox', checked: settings.wardrobe, onchange: (ev) => { settings.wardrobe = ev.target.checked; draw(); } }), ' Track clothing and draw exactly what everyone has on'),
+    settings.wardrobe ? h('button', { class: 'chip pick', onclick: () => {
       setYouOutfit('');
       for (const e of npcs()) if (e.outfit) { const { id, ...rest } = e; e.outfit = undefined; persistLore({ id, ...rest, outfit: undefined }).catch(() => {}); }
       S.notice = 'Everyone is back in their usual clothes.'; syncToast(); draw();
-    } }, '👕 Everyone back in usual clothes'),
-    row(`You (${S.char.name})`, youOutfit(), '', youAdult(), (v) => { setYouOutfit(v); draw(); }),
-    ...here.map((e) => row(e.name, e.outfit, usualClothes(e), isAdult(e), saveNpc(e))),
-    others.length ? h('details', {}, h('summary', { class: 'muted small' }, `Not in the scene (${others.length})`), ...others.map((e) => row(e.name, e.outfit, usualClothes(e), isAdult(e), saveNpc(e)))) : null,
+    } }, '👕 Everyone back in usual clothes') : null,
+    others.length && settings.wardrobe ? h('details', {}, h('summary', { class: 'muted small' }, `Clothes of people not here (${others.length})`), ...others.map((e) => row(e.name, e.outfit, usualClothes(e), isAdult(e), saveNpc(e)))) : null,
     h('button', { class: 'big', onclick: () => { S.sheet = null; draw(); } }, 'Done'));
 }
 
@@ -1845,7 +1864,7 @@ async function imageApi(body) {
   const extra = { nsfw: !!(sp.art && sp.heat === 'explicit' && youAdult()), spicy: !!(S.char && spicy()), protagonist: S.char?.name,
     ...(S.moment && spicy() ? { intimate: true, stage: S.moment.stage } : {}), ...(youAge() ? { protagonistAge: youAge() } : {}),
     ages: Object.fromEntries(npcs().filter((l) => l.age != null && l.age !== '').map((l) => [l.name, Number(l.age)])) };
-  if (body.kind !== 'portrait' && ['plan', 'render', 'build'].includes(body.action || 'render') && S.char) { const sc = sceneArt(); if (sc.setting || sc.seed != null) extra.scene = sc; }
+  if (body.kind !== 'portrait' && ['plan', 'render', 'build'].includes(body.action || 'render') && S.char) { const sc = sceneArt(); if (sc.setting || sc.seed != null) extra.scene = sc; if (sceneState()) extra.sceneState = sceneState(); }
   const res = await fetch('/api/image', { method: 'POST', headers: authHeaders(), body: JSON.stringify({ model: settings.imageModel, artStyle: settings.artStyle, ...extra, ...body }) });
   const j = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error((j.error || `Error ${res.status}`) + (j.detail ? ` — ${j.detail}` : ''));
@@ -3042,6 +3061,13 @@ function hereLine() {
     h('span', { class: 'muted small' }, 'In the scene:'), ...here.slice(0, 6).map((l) => face(l.name)),
     h('span', { class: 'small' }, here.length ? here.map((l) => l.name.split(/\s+/)[0]).join(', ') : 'just you'), h('span', { class: 'muted small' }, '✎'));
 }
+// 📍 where and when, above the story: tap to open the Scene panel
+function placeLine() {
+  const st = sceneState();
+  if (!st || !(st.place || st.time)) return null;
+  return h('button', { class: 'hereline placeline', 'aria-label': 'The scene — tap to see or fix it', onclick: (ev) => { ev.stopPropagation(); S.sheet = { type: 'wardrobe' }; draw(); } },
+    h('span', { class: 'small' }, `📍 ${[st.place, st.time].filter(Boolean).join(' · ')}`), (st.threads || []).length ? h('span', { class: 'muted small' }, `· ${st.threads.length} open`) : null, h('span', { class: 'muted small' }, '✎'));
+}
 function castLine(c) {
   if (!c) return null;
   const item = (name, sym, label, cls) => h('button', { class: `castev ${cls}`, onclick: (ev) => { ev.stopPropagation(); openCard(name); } },
@@ -3465,7 +3491,7 @@ function momentPanel() {
     h('div', { class: 'chips' }, step('build', '🐢 Build slowly'), step('next', '➜ Go further'), step('peak', '🔥 To the peak'), step('checkin', '💬 Check in'),
       step('afterglow', '🌙 Afterglow'), step('fade', '🌑 Fade out'), step('end', '⏹ End it'),
       h('button', { class: 'chip pick', disabled: busy || !!S.painting, onclick: () => pictureScene() }, S.painting === 'scene' ? '📸 Picturing…' : '📸 Picture this'),
-      h('button', { class: 'chip pick', onclick: () => { S.sheet = { type: 'wardrobe' }; draw(); } }, '👗 Wardrobe & place')),
+      h('button', { class: 'chip pick', onclick: () => { S.sheet = { type: 'wardrobe' }; draw(); } }, '📍 Scene')),
     h('button', { class: 'ghost small steer', onclick: () => set({ more: !M.more }) },
       M.more ? 'Hide ▴' : `🎚 Steer it${[M.focus, M.mood, M.thoughts && 'thoughts', M.ambient && 'ambience'].filter(Boolean).length ? ` · ${[M.focus, M.mood, M.thoughts && 'thoughts', M.ambient && 'ambience'].filter(Boolean).join(', ')}` : ''} ▾`),
     !M.more ? null : [...partners.map((e) => {
@@ -3539,6 +3565,44 @@ async function paintNpc(e) {
     S.notice = '';
   } catch (err) { S.notice = ''; S.error = err.message; }
   S.painting = null; draw();
+}
+
+// ---------- the scene record ----------
+// One record of where things stand, shared by the narrator, the pictures and the Scene panel: place, time, mood, what each
+// person present is doing, the open threads (kept in the Chronicle entry) — plus who is present and what everyone wears
+// (kept with each character). Every passage saves a snapshot of all of it first, so Undo and Retry roll the scene back too.
+const sceneState = () => chronicle()?.state || null;
+async function setSceneState(next) {
+  const ch = chronicle() || { name: 'Chronicle', kind: 'other', keys: [], enabled: true, alwaysOn: true, chronicle: true, chapters: [], text: chronicleText([]) };
+  await persistLore({ ...ch, state: next });
+}
+function snapScene() {
+  return { state: sceneState(), present: npcs().filter((e) => e.present).map((e) => e.name),
+    outfits: Object.fromEntries(npcs().filter((e) => e.outfit).map((e) => [e.name, e.outfit])), you: youOutfit() || '' };
+}
+// the snapshot rides along with the passage, encrypted with your key like everything else you write
+async function sealSnap(snap) { try { const e = await encrypt(S.key, JSON.stringify(snap)); return { ct: e.ct, iv: e.iv }; } catch { return null; } }
+async function openSnap(sealed) { try { return sealed?.ct ? JSON.parse(await decrypt(S.key, sealed.ct, sealed.iv)) : null; } catch { return null; } }
+async function restoreScene(sealed) {
+  const snap = await openSnap(sealed);
+  if (!snap) return;
+  const here = new Set(snap.present || []);
+  for (const e of npcs()) {
+    const present = here.has(e.name), outfit = snap.outfits?.[e.name];
+    if (!!e.present !== present || (e.outfit || undefined) !== (outfit || undefined)) { const { id, ...rest } = e; await persistLore({ id, ...rest, present, outfit: outfit || undefined }).catch(() => {}); }
+  }
+  if ((youOutfit() || '') !== (snap.you || '')) setYouOutfit(snap.you || '');
+  await setSceneState(snap.state || null).catch(() => {});
+}
+const samePlace = (a, b) => String(a || '').toLowerCase().replace(/[^a-z]+/g, ' ').trim() === String(b || '').toLowerCase().replace(/[^a-z]+/g, ' ').trim();
+async function applySceneState(update) {
+  if (!update) return;
+  const prev = sceneState() || {};
+  const next = { ...prev, ...update };
+  if (!update.doing) delete next.doing; // nobody listed as doing anything = nothing carried over from before
+  // a new place: pictures start from fresh scenery too (unless you locked the place)
+  if (update.place && prev.place && !samePlace(update.place, prev.place) && !sceneArt().locked) setSceneArt({});
+  await setSceneState(next);
 }
 
 // ---------- the author's note follows the characters in the scene ----------

@@ -447,8 +447,8 @@ export function chapterGuide(plan) {
       : 'Steer toward the NEXT event within the next one to three passages, so it grows naturally out of what just happened (because of this… therefore…). Bring it about through the world and the other characters — what they want and do, what is revealed — never by taking control of the protagonist. If the player heads somewhere else, adapt the event to fit where they are: its purpose matters more than its exact form. Keep the protagonist always pushing toward the chapter goal, with tension rising a little each passage.') + ']';
 }
 
-export function buildMessages({ system, history = [], authorsNote, castNote = '', plan = '', instruction, budget = 24000, reserve = 900 }) {
-  const fixed = estTokens(system) + estTokens(authorsNote) + estTokens(castNote) + estTokens(plan) + estTokens(instruction) + reserve;
+export function buildMessages({ system, history = [], authorsNote, castNote = '', plan = '', scene = '', instruction, budget = 24000, reserve = 900 }) {
+  const fixed = estTokens(system) + estTokens(authorsNote) + estTokens(castNote) + estTokens(plan) + estTokens(scene) + estTokens(instruction) + reserve;
   let left = Math.max(1000, budget - fixed);
   const kept = [];
   for (let i = history.length - 1; i >= 0; i--) {
@@ -466,6 +466,7 @@ export function buildMessages({ system, history = [], authorsNote, castNote = ''
     else merged.push({ role, content: String(h.text) });
   }
   const messages = [{ role: 'system', content: system }, ...merged];
+  if (scene) messages.push({ role: 'system', content: scene });
   if (plan) messages.push({ role: 'system', content: plan });
   if (authorsNote || castNote) messages.push({ role: 'system', content: `[Author's note — style and direction: ${[authorsNote ? clip(authorsNote, 1500) : '', castNote ? clip(castNote, 2500) : ''].filter(Boolean).join('\n\n')}]` });
   messages.push({ role: 'user', content: `${instruction} /nothink` });
@@ -689,7 +690,45 @@ export function matchCast(name, cast = []) {
     || null;
 }
 
-export function ledgerMessages({ protagonist, heroOutfit = '', cast = [], passage, action, judge, beats = null, surprise = '' }) {
+// ---------- the scene record ----------
+// One record of where things stand: place, time, mood, what each person present is doing, and the open threads.
+// Who is present and what they wear live with each character (cast + wardrobe); this holds the rest.
+const S_LEN = { place: 90, time: 40, mood: 40 };
+export function cleanState(j, { cast = [], protagonist = '' } = {}) {
+  if (!j || typeof j !== 'object') return null;
+  const norm = (x) => String(x).toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  const nameOf = (n) => {
+    const k = norm(n);
+    if (!k) return null;
+    if (/^(you|protagonist|player|me|i)$/.test(k) || (protagonist && k === norm(protagonist))) return '__you__';
+    return cast.find((c) => norm(c.name) === k)?.name || cast.find((c) => norm(c.name).split(' ')[0] === k.split(' ')[0])?.name || null;
+  };
+  const out = {};
+  for (const f of ['place', 'time', 'mood']) { const v = String(j[f] ?? '').replace(/["{}[\]]/g, '').trim(); if (v) out[f] = clip(v, S_LEN[f]); }
+  const doing = {};
+  for (const [n, v] of Object.entries(j.doing && typeof j.doing === 'object' ? j.doing : {})) { const who = nameOf(n), t = String(v ?? '').trim(); if (who && t) doing[who] = clip(t, 100); }
+  if (Object.keys(doing).length) out.doing = doing;
+  if (Array.isArray(j.threads)) out.threads = j.threads.map((t) => clip(String(t ?? '').trim(), 140)).filter((t) => t.length > 3).slice(0, 5);
+  return Object.keys(out).length ? out : null;
+}
+export function sceneLine(state = {}) {
+  const doing = Object.entries(state.doing || {}).map(([n, v]) => `${n === '__you__' ? 'you' : n}: ${v}`).join('; ');
+  return [state.place && `place: ${state.place}`, state.time && `time: ${state.time}`, state.mood && `mood: ${state.mood}`, doing && `doing — ${doing}`,
+    (state.threads || []).length && `open threads — ${state.threads.join(' | ')}`].filter(Boolean).join('. ') || '(empty)';
+}
+// What the narrator reads every turn: the scene as it stands, so the next passage picks up exactly from there.
+export function sceneGuide(state, { cast = [], protagonist = '', heroOutfit = '' } = {}) {
+  if (!state || typeof state !== 'object') return '';
+  const here = cast.filter((c) => c.present);
+  const who = here.map((c) => `- ${clip(c.name, 60)}${c.outfit ? ` — wearing ${clip(c.outfit, 120)}` : ''}${state.doing?.[c.name] ? `; ${clip(state.doing[c.name], 100)}` : ''}`);
+  const me = `- ${clip(protagonist, 60) || 'You'} (the protagonist)${heroOutfit ? ` — wearing ${clip(heroOutfit, 120)}` : ''}${state.doing?.__you__ ? `; ${clip(state.doing.__you__, 100)}` : ''}`;
+  const head = [state.place && `Place: ${clip(state.place, 90)}`, state.time && `Time: ${clip(state.time, 40)}`, state.mood && `Mood: ${clip(state.mood, 40)}`].filter(Boolean).join(' · ');
+  const threads = (state.threads || []).slice(0, 5).map((t) => `- ${clip(t, 140)}`);
+  return `[Where things stand right now — continue from exactly this (it overrides older details in the history):\n${head ? `${head}\n` : ''}In the scene:\n${me}\n${who.join('\n') || '- nobody else'}\n` +
+    `${threads.length ? `Still unresolved:\n${threads.join('\n')}\n` : ''}Nobody changes clothes, place or what they hold without the story showing it.]`;
+}
+
+export function ledgerMessages({ protagonist, heroOutfit = '', cast = [], passage, action, judge, beats = null, surprise = '', state = null }) {
   const list = cast.map((c) => `- ${clip(c.name, 60)}${c.present ? ' (in the scene)' : ''}${c.outfit ? ` — wearing on record: ${clip(c.outfit, 120)}` : ''}`).join('\n') || '- (nobody yet)';
   const judgePart = judge
     ? (judge.traits.length ? ` Also include "traits": {"TraitName": delta} — the protagonist's traits that this action clearly shows or goes against (1-2 of: ${judge.traits.map((t) => t.name).join(', ')}; acting against a trait lowers it).` : '') +
@@ -705,9 +744,12 @@ export function ledgerMessages({ protagonist, heroOutfit = '', cast = [], passag
       `"new": named characters who appear for the first time and speak or act (never ${clip(protagonist, 60)}, never someone on the known list, never unnamed extras like "a guard"). For each: summary = 2-3 sentences on who they are, personality, and attitude toward ${clip(protagonist, 60)}; appearance = 2-3 sentences describing how they look (face, hair, eyes, build, height, how they dress, anything distinctive) — invent fitting details if the passage gives none; image_prompt = NovelAI tags starting with 1girl/1boy/1other then age range, build, hair, eyes, clothing; stats = 4-7 integers 0-10 that fit them, always including trust and hostility; keys = names/nicknames they are called. Use [] when nothing applies. ` +
       '"wearing": {"Name": "what they have on at the END of the passage, as short tags (e.g. white blouse, black pencil skirt, stockings) — or exactly \'nude\', \'underwear only\', \'topless\' or \'towel\'"} for the protagonist (key "you") and for every character whose clothing is described, changed, removed or put back on in this passage. ALSO correct the record: anyone on record as nude, underwear only, topless or towel who is clearly dressed again at the end of this passage — they got dressed, the scene moved to a new place or a new day, they are out in public, at work or school, or time has passed — gets their clothes back (give what they would be wearing). Only undress someone when the passage really says they take their clothes off or are naked; words like a naked blade, the naked eye, a strip of light or nude lipstick are not undressing. Leave out anyone whose clothes are not mentioned and whose record is still right.' +
       `${judgePart}` +
+      (state ? ' Also include "state": the scene record updated to how things stand at the END of this passage — {"place": "where they are, 2-8 words", "time": "time of day / when, 1-4 words", "mood": "the mood, 1-4 words", ' +
+        '"doing": {"you": "what the protagonist is doing and holding, 3-10 words", "Name": "same for each character in the scene"}, "threads": ["unresolved situations, promises, questions or dangers still hanging — up to 5, one short line each"]}. ' +
+        'Start from the current record below: keep what hasn\'t changed, change only what the passage changed, drop threads that got resolved, add new ones. Only people who are in the scene at the end go in "doing".' : '') +
       (surprise ? ` Also include "surprise": a short label (3-7 words, no emoji) naming what the planned surprise "${clip(surprise, 120)}" actually turned into in this passage (e.g. "Mindy texts a warning"), or "" if nothing like it happened.` : '') +
       (beats ? ` Also include "beats": [numbers of the planned events below that clearly happened in this passage (fully, even if in a different form than planned)], and "climax": true only if the chapter's decisive moment below was reached and resolved in this passage (won, lost or knocked sideways), else false.` : '') },
-    { role: 'user', content: `${beats ? `Planned events still to happen:\n${beats.pending.map((b) => `${b.i}. ${clip(b.text, 240)}`).join('\n') || '(none — all happened)'}\nThe chapter's decisive moment: ${clip(beats.climax, 300)}\n\n` : ''}Known characters:\n${list}\n${heroOutfit ? `The protagonist's clothes on record: ${clip(heroOutfit, 120)}\n` : ''}\n${action ? `Protagonist's action: ${clip(action, 500)}\n\n` : ''}Passage:\n${clip(passage, 3500)}\n\nJSON: /nothink` },
+    { role: 'user', content: `${state ? `Current scene record (before this passage): ${sceneLine(state)}\n\n` : ''}${beats ? `Planned events still to happen:\n${beats.pending.map((b) => `${b.i}. ${clip(b.text, 240)}`).join('\n') || '(none — all happened)'}\nThe chapter's decisive moment: ${clip(beats.climax, 300)}\n\n` : ''}Known characters:\n${list}\n${heroOutfit ? `The protagonist's clothes on record: ${clip(heroOutfit, 120)}\n` : ''}\n${action ? `Protagonist's action: ${clip(action, 500)}\n\n` : ''}Passage:\n${clip(passage, 3500)}\n\nJSON: /nothink` },
   ];
 }
 
@@ -750,9 +792,10 @@ export function sanitizeLedger(j, { cast = [], protagonist = '' } = {}) {
     const who = /^(you|yourself|the protagonist|protagonist)$/i.test(String(k).trim()) || norm2(k) === norm2(protagonist) ? '__you__' : matchCast(k, cast)?.name || fresh.find((f) => norm2(f.name) === norm2(k))?.name;
     if (who) wearing[who] = tags;
   }
+  const state = cleanState(j?.state, { cast, protagonist });
   const surprise = typeof j?.surprise === 'string' ? j.surprise.replace(/["{}\[\]]/g, '').trim().slice(0, 60) : '';
   const beatsDone = Array.isArray(j?.beats) ? [...new Set(j.beats.map(Number).filter((n) => Number.isInteger(n) && n >= 0 && n < 8))] : [];
-  return { entered, left, fresh, scene, here, ...(Object.keys(wearing).length ? { wearing } : {}), ...(beatsDone.length ? { beatsDone } : {}), ...(j?.climax === true ? { climax: true } : {}), ...(surprise ? { surprise } : {}) };
+  return { entered, left, fresh, scene, here, ...(Object.keys(wearing).length ? { wearing } : {}), ...(beatsDone.length ? { beatsDone } : {}), ...(j?.climax === true ? { climax: true } : {}), ...(surprise ? { surprise } : {}), ...(state ? { state } : {}) };
 }
 
 // A new scene replaces who's present: exactly the people named for it (plus anyone new), everyone else has left.

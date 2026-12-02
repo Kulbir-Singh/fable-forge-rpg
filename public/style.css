@@ -565,3 +565,7 @@ textarea.mono { font-family: ui-monospace, Menlo, monospace; font-size: 12px; }
 /* per-character author's notes */
 .cnote { border-top: 1px solid rgba(255,255,255,.07); padding: .6em 0; }
 .cnote textarea { width: 100%; margin: .35em 0; font-size: .92em; }
+
+/* scene panel */
+.scenefield { display: grid; grid-template-columns: 4.5em 1fr; gap: .5em; align-items: center; margin: .25em 0; }
+.wardrow input + input { margin-top: .3em; }

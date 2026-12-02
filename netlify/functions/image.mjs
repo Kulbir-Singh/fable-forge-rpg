@@ -5,7 +5,7 @@
 // Scenes use V4.5 multi-character prompts with positions on, and source#/target#/mutual# action tags so people
 // actually interact. A precise reference (your portrait) is only used when you're the only person drawn.
 import { env, json, verifyUser, naiHeaders, firstFileFromZip, naiChat, replyText } from '../lib/common.mjs';
-import { stripThink } from '../lib/game.mjs';
+import { stripThink, sceneLine } from '../lib/game.mjs';
 import { characterCaption, countTags, planToPrompt, cleanPlan, SEX_TAGS, cleanPromptText, undress, cleanTags, isClose } from '../lib/art.mjs';
 
 // NovelAI's V4.5 Full "Human Focus" preset (the API doesn't add presets itself), plus hands/anatomy/text
@@ -67,7 +67,7 @@ async function appearanceTags(character) {
   return out.replace(/^["'\s]+|["'\s]+$/g, '');
 }
 
-async function planShot({ character, moment, passage, cast, only, adults = null, explicit = false, place = '' }) {
+async function planShot({ character, moment, passage, cast, only, adults = null, explicit = false, place = '', record = '' }) {
   const outfits = [character.outfit ? `${character.name}: ${clip(character.outfit, 120)}` : '', ...cast.filter((c) => c.outfit).map((c) => `${c.name}: ${clip(c.outfit, 120)}`)].filter(Boolean).join('; ');
   const names = [character.name, ...cast.map((c) => c.name)].filter(Boolean);
   const spicy = Array.isArray(adults) && adults.length;
@@ -91,6 +91,7 @@ async function planShot({ character, moment, passage, cast, only, adults = null,
     'State of dress: read the passage carefully — if someone has taken clothes off, been undressed, is in the shower, in bed under the sheets, in a towel or only in underwear, say so ("dress"), and list only what they still wear ("clothing"). Otherwise "dressed", with their current outfit. Keep track of what came off earlier in the passage. ' +
     (spicy ? '' : '') + 'Rules: only people from the allowed list, max 4, only those actually visible in this moment. Interactions use one shared action tag (e.g. hug, holding hands, pointing at another, grabbing another\'s wrist, slapping, kissing cheek, looking at another): the one doing it is "source", the one receiving it is "target", both doing it is "mutual". Put characters who face each other on opposite sides. FACES AND LIFE — this matters most: give every person a specific, vivid face that matches exactly what they feel at this instant in the passage, never a neutral one. "expression" = 4-6 tags covering the emotion plus eyes, eyebrows, mouth and cheeks, e.g. happy: smile, :d, open mouth, sparkling eyes, laughing; shy: blush, averting eyes, embarrassed, closed-mouth smile, nose blush; angry: furrowed brow, glaring, clenched teeth, v-shaped eyebrows, angry; sad: frown, downturned eyes, teary eyes, tears, trembling lips; surprised: wide-eyed, open mouth, raised eyebrows, surprised, constricted pupils; smug: smirk, half-closed eyes, raised eyebrow; nervous: sweatdrop, nervous smile, wavy mouth, flustered; tender: gentle smile, soft eyes, light blush; determined: serious, narrowed eyes, determined; aroused: heavy breathing, half-closed eyes, parted lips, blush, drooling. "pose" = 3-5 tags of body language that shows the feeling and the action: what the hands do (hand on own chest, hand to mouth, hands clasped, clenched fist, pointing, waving, reaching out, arms crossed, hand on hip, hand in hair), posture (leaning forward, leaning back, head tilt, slouching, turning around, mid-stride, jumping, looking back), and contact with others. Prefer candid, mid-action moments and dynamic angles over people standing stiffly facing the camera. "lines": the last one or two things said out loud (or clearly thought) at this moment, in story order, each by someone in "people" — use the exact words from the passage (trim to under 90 characters), and work out carefully who actually said each one ("you"/"I" lines belong to the protagonist); "how" is shout for yelling, whisper for whispering or murmuring, thought for unspoken thoughts, shaky for gasping/stammering/sobbing, otherwise talk. Empty list if nobody speaks. No physical appearance details (hair, eyes, body) — those are added separately. Tags are danbooru-style: specific, concrete, no sentences (e.g. "sitting on bed", "hand on another\'s cheek", "holding umbrella", "rain", "classroom", "night", "window"). Every tag must match the summary.',
     nsfwGuide.trim() + (nsfwGuide ? '\n' : '') + (outfits ? `What they were last wearing: ${outfits}\n` : '') +
+    (record ? `The scene record (where things stand — place, time, what each person is doing and holding; draw consistently with it unless the passage clearly changes it): ${clip(record, 700)}\n` : '') +
     (place ? `Where the last picture was (keep the SAME place — same room, furniture, props, colours — and reuse these tags in "setting"; set "moved": true only if the passage clearly goes somewhere else): ${clip(place, 300)}\n` : '') + `Setting of the story: ${clip(character.genre, 80)}\nThe protagonist is ${clip(character.name, 60)} (refer to them by that name).\nAllowed people: ${names.join(', ')}\n` +
     (only?.length ? `The picture MUST show exactly: ${only.join(', ')}\n` : '') +
     `Moment to draw: ${clip(moment, 800) || '(choose the single most visual moment of the passage)'}\n${passage ? `Passage for context:\n${clip(passage, 3500)}` : ''}`, 1100, 0.4);
@@ -207,7 +208,8 @@ export default async (req) => {
     if (b.protagonist && String(b.protagonist) === character.name) ages[character.name] = Number(b.protagonistAge) || ages[character.name] || 18;
     const adults = b.nsfw ? [character.name, ...cast.map((c) => c.name)].filter((n) => Number(ages[n]) >= 18) : null;
     const scene = b.scene && typeof b.scene === 'object' ? { setting: cleanTags(b.scene.setting, 300), seed: Number.isInteger(b.scene.seed) && b.scene.seed >= 0 && b.scene.seed < 4294967295 ? b.scene.seed : null, locked: !!b.scene.locked } : {};
-    if (action === 'plan') return json({ plan: keepPlace(await planShot({ character, moment: b.moment || description, passage: text, cast, only, adults, explicit: !!b.nsfw, place: scene.setting }), scene) });
+    const record = b.sceneState && typeof b.sceneState === 'object' ? sceneLine(b.sceneState) : '';
+    if (action === 'plan') return json({ plan: keepPlace(await planShot({ character, moment: b.moment || description, passage: text, cast, only, adults, explicit: !!b.nsfw, place: scene.setting, record }), scene) });
 
     let input, chars = [], plan = null;
     if (kind === 'portrait') {
@@ -217,7 +219,7 @@ export default async (req) => {
       ref = null;
     } else {
       plan = b.plan ? cleanPlan(b.plan, [character.name, ...cast.map((c) => c.name)])
-        : await planShot({ character, moment: (b.moment || description) + (b.intimate && b.nsfw ? ' (an intimate, sexual moment is under way — draw it explicitly)' : ''), passage: text, cast, only, adults, explicit: !!b.nsfw, place: scene.setting });
+        : await planShot({ character, moment: (b.moment || description) + (b.intimate && b.nsfw ? ' (an intimate, sexual moment is under way — draw it explicitly)' : ''), passage: text, cast, only, adults, explicit: !!b.nsfw, place: scene.setting, record });
       keepPlace(plan, scene);
       const looks = { ...(b.looks || {}) };
       if (character.outfit && looks[character.name]) looks[character.name] = wearOutfit(looks[character.name], character.outfit);

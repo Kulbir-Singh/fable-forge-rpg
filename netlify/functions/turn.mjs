@@ -4,7 +4,7 @@
 // Plaintext only passes through memory here (NovelAI must read it); nothing is logged or stored.
 import { env, json, verifyUser, rollSecret, naiHeaders, naiChat, replyText } from '../lib/common.mjs';
 import { readScene } from '../lib/scene.mjs';
-import { resolveRoll, signRoll, verifyRoll, maybeEvent, storyEvent, RANDOM_EVENT_CHANCE, buildSystem, instructionFor, buildMessages, chapterGuide,
+import { resolveRoll, signRoll, verifyRoll, maybeEvent, storyEvent, RANDOM_EVENT_CHANCE, buildSystem, instructionFor, buildMessages, chapterGuide, sceneGuide,
   parseSegment, keywordChanges, pickTrait, talkDifficulty, d, involvedCharacters, sanitizeJudgement, fallbackChanges,
   judgeMessages, ledgerMessages, sanitizeLedger, optionsMessages, findTrait, actingCharacters, sceneCast, castMoves, resolveCast, presenceMessages, sanitizePresence, sceneStartCast, HEAT, PACE, momentInstruction, inferAge, momentEvent, intimateDifficulty, isAdult, STYLES, bonusEvent, easterEgg, BONUS_CHANCE, dreamInstruction, initiativeEvent } from '../lib/game.mjs';
 
@@ -35,6 +35,7 @@ export default async (req) => {
   const history = arr(b.history).filter((h) => h && typeof h === 'object' && (typeof h.text === 'string' || typeof h.text === 'number'))
     .map((h) => ({ ...h, role: h.role === 'user' || h.role === 'player' ? h.role : 'assistant', text: String(h.text) }));
   const authorsNote = typeof b.authorsNote === 'string' ? b.authorsNote : '';
+  const sceneState = b.sceneState && typeof b.sceneState === 'object' ? b.sceneState : null;
   // the chapter plan's events still to happen, for the bookkeeper to tick off
   const planBeats = mode !== 'dream' && b.chapterPlan && Array.isArray(b.chapterPlan.beats) && b.chapterPlan.beats.length
     ? { pending: b.chapterPlan.beats.slice(0, 5).map((x, i) => ({ i, text: String(x?.text || ''), done: !!x?.done })).filter((x) => !x.done && x.text), climax: String(b.chapterPlan.climax || '') } : null;
@@ -132,7 +133,8 @@ export default async (req) => {
       + (STYLES[b.style] && !(b.style === 'steamy' && !spice) ? `\n\n${STYLES[b.style]}` : '')
       + (resumeOf ? `\n\nThe previous passage ran out of room and stopped here: "…${resumeOf.slice(-300)}". Carry on seamlessly from exactly that point — same scene, same moment, no recap and no repeated lines. Wrap it up in at most 1-2 short paragraphs and stop as soon as it's the protagonist's turn to act. Don't start anything new.` : '');
   const { messages, trimmed } = buildMessages({
-    system, history, authorsNote, castNote: typeof b.castNote === 'string' ? b.castNote : '', plan: mode === 'dream' ? '' : chapterGuide(b.chapterPlan), instruction,
+    system, history, authorsNote, castNote: typeof b.castNote === 'string' ? b.castNote : '',
+    scene: mode === 'dream' ? '' : sceneGuide(sceneState, { cast, protagonist: character.name, heroOutfit: String(character.outfit || '') }), plan: mode === 'dream' ? '' : chapterGuide(b.chapterPlan), instruction,
     budget: Number(env('NOVELAI_CONTEXT_TOKENS', '26000')), reserve: maxTokens,
   });
 
@@ -238,7 +240,7 @@ export default async (req) => {
           method: 'POST', headers: naiHeaders(), signal: deadline(25000),
           body: JSON.stringify({ model: env('NOVELAI_MODEL', 'glm-4-6'), max_tokens: 900, temperature: 0.3,
             messages: trackCast
-              ? ledgerMessages({ protagonist: character.name, heroOutfit: String(character.outfit || '').slice(0, 160), beats: planBeats, surprise: event && !/^\p{Extended_Pictographic}/u.test(event) ? event : '', cast, passage: seg.narrative, action: mode === 'roll' ? roll?.reason : input, judge: judging ? { traits: needTrait() ? traits : [], lore, names: needNpc(), optional: mode === 'continue' } : null })
+              ? ledgerMessages({ protagonist: character.name, heroOutfit: String(character.outfit || '').slice(0, 160), beats: planBeats, state: mode === 'dream' ? null : sceneState || {}, surprise: event && !/^\p{Extended_Pictographic}/u.test(event) ? event : '', cast, passage: seg.narrative, action: mode === 'roll' ? roll?.reason : input, judge: judging ? { traits: needTrait() ? traits : [], lore, names: needNpc(), optional: mode === 'continue' } : null })
               : judgeMessages({ input: mode === 'roll' ? roll?.reason : input, narrative: seg.narrative, roll, traits, lore, names: needNpc() }) }),
         }, { priority: 2, tag: 'ledger' }).catch((e) => ({ ok: false, error: e })) : null;
         const presenceP = trackCast && seg.narrative && baseCast.length ? (async () => {
