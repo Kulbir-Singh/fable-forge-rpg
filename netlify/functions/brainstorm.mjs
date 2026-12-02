@@ -41,7 +41,7 @@ export function cleanBrainstorm(j = {}, { protagonist = '' } = {}) {
   return {
     title: clip(j.title, 100), genre: clip(j.genre, 100), premise: clip(j.premise, 1200),
     storyline: list(j.storyline).slice(0, 8), opening: clip(j.opening, 800),
-    protagonist: { name: clip(pr.name, 80), appearance: clip(pr.appearance, 600), backstory: clip(pr.backstory, 1200) },
+    protagonist: { name: clip(pr.name, 80), ...(Number(pr.age) >= 1 && Number(pr.age) < 1000 ? { age: Math.round(Number(pr.age)) } : {}), appearance: clip(pr.appearance, 600), backstory: clip(pr.backstory, 1200) },
     authorsNote: clip(j.authors_note || j.authorsNote, 400),
     characters,
   };
@@ -61,12 +61,13 @@ export default async (req) => {
     '{"title": "", "genre": "short genre/setting label", "premise": "3-4 sentences: the world, the situation, and what is at stake for the protagonist", ' +
     '"storyline": ["5-7 short beats: how the story could unfold — hooks, conflicts, a turning point, possible endings; leave room for the player\'s choices"], ' +
     '"opening": "1-2 sentences: where and how the first scene starts", ' +
-    '"protagonist": {"name": "", "appearance": "plain description", "backstory": "2-3 sentences"}, ' +
+    '"protagonist": {"name": "", "age": number, "appearance": "plain description", "backstory": "2-3 sentences"}, ' +
     '"authors_note": "tone and style in one line (e.g. slow-burn, witty banter, vivid sensory detail)", ' +
     '"characters": [{"name": "full name", "age": number, "role": "a few words: their part in the story", ' +
     '"summary": "2 sentences — personality, what they want, their secret or flaw, and how they feel about the protagonist"}]}\n' +
     'Be brief: this is an outline (each character gets a full profile afterwards). ' +
     `Make exactly ${count} characters, each distinct, each with a reason to clash with or be drawn to the protagonist or each other. ` +
+    (b.surprise ? 'The idea is only a loose seed: invent something original and specific — a vivid hook, a memorable setting, a cast with chemistry and secrets — not a generic version of the seed. ' : '') +
     'Follow the idea closely: keep every name, place, relationship and detail it gives, and fill in the rest so it fits. Distinct names (no two sharing a first name or initial). Ages are numbers.';
   const user_ = `Idea:\n${idea}\n` + (b.genre ? `Genre/setting: ${clip(b.genre, 100)}\n` : '') + (b.protagonist ? `The protagonist's name: ${clip(b.protagonist, 60)}\n` : '') +
     (keep ? `Already in the cast (keep them, add others):\n${keep}\n` : '') + '\nJSON: /nothink';

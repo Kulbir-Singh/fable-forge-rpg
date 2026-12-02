@@ -435,7 +435,7 @@ function drawCharacters() {
       h('h3', {}, 'Custom traits'), customList,
       traitForm((t) => { custom.push(t); refreshCustom(); }),
       h('p', { class: 'muted small' }, 'Everything above except the name, genre and trait names/values is encrypted.'),
-      h('button', { onclick: create, disabled: S.busy }, S.busy ? 'Creating…' : 'Create & begin'))));
+      h('button', { id: 'createbtn', onclick: create, disabled: S.busy }, S.busy ? 'Creating…' : 'Create & begin'))));
 }
 
 // ---------- one set of traits for all your characters ----------
@@ -563,16 +563,30 @@ async function backfillLooks() {
 const storylineEntry = (r) => ({ name: r.title ? `Storyline — ${r.title}` : 'Storyline', kind: 'other', keys: [], enabled: true, alwaysOn: true,
   text: [r.premise, r.storyline?.length ? `Where the story could go (a guide, not a script — the player's choices come first):\n${r.storyline.map((x) => `- ${x}`).join('\n')}` : '',
     r.opening ? `The story opens: ${r.opening}` : ''].filter(Boolean).join('\n\n') });
-async function brainstorm({ more = false } = {}) {
-  const idea = val('bidea').trim();
-  if (idea.length < 8) return fail('Write a sentence or two about the story you want first.');
+// 🎲 Surprise me: no idea needed — a random seed (setting × hook × mood) that the AI turns into an original pitch.
+const SURPRISE = {
+  setting: ['a seaside college town', 'a neon-lit near-future Tokyo', 'a floating academy of magic', 'a snowed-in mountain resort', 'a royal court on the edge of war',
+    'a run-down idol agency', 'a small café that only opens at night', 'a cyberpunk bounty-hunter crew', 'a summer festival in a rural shrine town', 'a pirate fleet in a sky archipelago',
+    'an exclusive boarding school with a secret society', 'a monster-hunters’ guild', 'a luxury cruise ship', 'a demon lord’s castle after the hero won', 'a rival fashion house in Paris'],
+  hook: ['you inherit something you shouldn’t have', 'someone from your past shows up with a favour to ask', 'you’re mistaken for someone important', 'a contract binds you to a stranger',
+    'you have to share a room with the person you clash with most', 'a secret you’re keeping is about to come out', 'you’re hired to protect someone who doesn’t want protecting',
+    'a bet goes too far', 'you wake up with no memory of last night and three people who remember it differently', 'you’re the new arrival everyone has an opinion about'],
+  mood: ['slow-burn romance with banter', 'flirty comedy with real feelings underneath', 'tense drama full of secrets', 'cozy and warm with growing attraction',
+    'adventure with rivals who might become more', 'dark and seductive intrigue', 'bittersweet and emotional', 'chaotic ensemble with a love triangle'],
+};
+const pick = (a) => a[Math.floor(Math.random() * a.length)];
+const surpriseSeed = () => `Surprise me with an original story. Seed — setting: ${pick(SURPRISE.setting)}; hook: ${pick(SURPRISE.hook)}; mood: ${pick(SURPRISE.mood)}.`;
+async function brainstorm({ more = false, surprise = false } = {}) {
+  const typed = val('bidea').trim();
+  const idea = surprise ? (more && S.brain?.seed) || surpriseSeed() : typed;
+  if (idea.length < 8) return fail('Write a sentence or two about the story you want first — or tap 🎲 Surprise me.');
   const prev = S.brain;
   S.brain = { ...(prev || {}), busy: true, n: 0, used: false };
   S.error = ''; draw();
   try {
     const keep = more && prev?.result ? prev.result.characters.filter((c) => prev.picked?.includes(c.name)) : [];
     const res = await fetch('/api/brainstorm', { method: 'POST', headers: authHeaders(), body: JSON.stringify({
-      idea, count: Number(val('bcount')) || 6, genre: val('cgenre').trim(), protagonist: val('cname').trim(), keep }) });
+      idea, surprise, count: Number(val('bcount')) || 6, genre: val('cgenre').trim(), protagonist: val('cname').trim(), keep }) });
     if (!res.ok) { const j = await res.json().catch(() => ({})); throw new Error((j.error || `Error ${res.status}`) + (j.detail ? ` — ${j.detail}` : '')); }
     const reader = res.body.getReader(), dec = new TextDecoder();
     let buf = '', result = null;
@@ -592,7 +606,7 @@ async function brainstorm({ more = false } = {}) {
     }
     if (!result) throw new Error('No ideas came back — try again.');
     if (more && keep.length) result.characters = [...keep, ...result.characters.filter((c) => !keep.some((k) => k.name.toLowerCase() === c.name.toLowerCase()))];
-    S.brain = { result, picked: result.characters.map((c) => c.name), opening: result.characters.slice(0, 2).map((c) => c.name), open: null };
+    S.brain = { result, picked: result.characters.map((c) => c.name), opening: result.characters.slice(0, 2).map((c) => c.name), open: null, seed: surprise ? idea : null };
   } catch (e) { S.brain = prev ? { ...prev, busy: false } : null; return fail(e); }
   draw();
   fleshOut(S.brain, idea);
@@ -622,6 +636,7 @@ function useBrainstorm() {
   const B = S.brain, r = B.result;
   const set = (id, v, onlyIfEmpty) => { const el = document.getElementById(id); if (el && v && !(onlyIfEmpty && el.value.trim())) el.value = v; };
   set('cname', r.protagonist.name, true);
+  if (r.protagonist.age) set('cage', String(r.protagonist.age), true);
   set('cgenre', r.genre, true);
   set('cappear', r.protagonist.appearance, true);
   set('cback', [r.protagonist.backstory, r.premise].filter(Boolean).join('\n\n'), true);
@@ -638,6 +653,20 @@ function useBrainstorm() {
   draw();
   document.getElementById('cname')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
 }
+// "Yes, build it": wait for every character's full profile, fill in the form, then create the story in one go.
+async function buildAll() {
+  const B = S.brain; if (!B?.result || B.building) return;
+  B.building = true; draw();
+  try {
+    while (B.details > 0) await new Promise((r) => setTimeout(r, 400));
+    if (S.brain !== B) return;
+    useBrainstorm();
+    if (!val('cname').trim()) { const el = document.getElementById('cname'); if (el) el.value = B.result.protagonist.name || 'You'; }
+    if (traitSource() === 'pick' && !S.characters.length) setTraitSource('fit');
+    S.notice = '✦ Building your story — characters, world, traits and the first chapter…';
+    document.getElementById('createbtn')?.click();
+  } finally { B.building = false; }
+}
 function ideaBox() {
   const B = S.brain, r = B?.result;
   const toggle = (arr, name) => { const i = arr.indexOf(name); if (i >= 0) arr.splice(i, 1); else arr.push(name); draw(); };
@@ -646,11 +675,12 @@ function ideaBox() {
     h('textarea', { id: 'bidea', keep: true, rows: 3, placeholder: 'A few sentences about the story you want — e.g. “I’m a new TA at a college where three students are hiding a secret. One of them is my ex.”' }),
     h('div', { class: 'row' },
       h('label', { class: 'muted small' }, 'Characters ', h('select', { id: 'bcount', keep: true }, ...[3, 4, 5, 6, 8, 10].map((n) => h('option', { value: n, selected: n === 6 }, String(n))))),
-      h('button', { class: 'grow', disabled: !!B?.busy, onclick: () => brainstorm() }, B?.busy ? '✦ Thinking…' : r ? '↻ New ideas' : '✦ Suggest a storyline & characters')),
+      h('button', { class: 'grow', disabled: !!B?.busy, onclick: () => brainstorm() }, B?.busy ? '✦ Thinking…' : r ? '↻ New ideas' : '✦ Suggest a storyline & characters'),
+      h('button', { class: 'ghost', disabled: !!B?.busy, title: 'No idea needed — get an original pitch', onclick: () => brainstorm({ surprise: true }) }, '🎲 Surprise me')),
     B?.busy ? h('p', { class: 'muted small', id: 'brainprog' }, brainProgress()) : null,
     r && !B.busy ? h('div', { class: 'brainresult' },
       h('h3', {}, r.title || 'Your story'), r.genre ? h('div', { class: 'muted small' }, r.genre) : null,
-      r.premise ? h('p', {}, r.premise) : null,
+      r.premise ? h('p', {}, h('strong', {}, 'Synopsis: '), r.premise) : null,
       r.storyline.length ? h('details', { class: 'beats', open: true }, h('summary', {}, 'Storyline'), h('ol', {}, ...r.storyline.map((x) => h('li', {}, x)))) : null,
       r.opening ? h('p', { class: 'muted small' }, h('strong', {}, 'Opens: '), r.opening) : null,
       r.protagonist.name || r.protagonist.backstory ? h('p', { class: 'muted small' }, h('strong', {}, 'You: '), [r.protagonist.name, r.protagonist.backstory].filter(Boolean).join(' — ')) : null,
@@ -667,7 +697,12 @@ function ideaBox() {
           h('div', { class: 'muted small' }, statsText(c.stats))] : null,
         h('button', { class: 'ghost small', onclick: () => { B.open = B.open === c.name ? null : c.name; draw(); } }, B.open === c.name ? 'Less' : 'More'))),
       h('div', { class: 'row' },
-        h('button', { class: 'grow', disabled: (!B.picked.length && !r.premise) || B.details > 0, onclick: useBrainstorm },
+        h('button', { class: 'grow primary', disabled: B.building || S.busy || (!B.picked.length && !r.premise), onclick: buildAll },
+          B.building ? (B.details > 0 ? `✦ Writing profiles… ${B.details} left` : '✦ Building…') : '✓ Yes — build this story'),
+        h('button', { class: 'ghost', disabled: !!B.busy, onclick: () => brainstorm({ surprise: !!B.seed }) }, '✗ Pitch me another')),
+      h('p', { class: 'muted small' }, 'Build writes everything — full character profiles, the story world and your traits — and starts the story. Or put it in the form first to tweak it:'),
+      h('div', { class: 'row' },
+        h('button', { class: 'grow ghost', disabled: (!B.picked.length && !r.premise) || B.details > 0, onclick: useBrainstorm },
           B.details > 0 ? `✦ Writing profiles… ${B.details} left` : B.used ? '✓ Used — use again' : '✓ Use this story'),
         h('button', { class: 'ghost', disabled: B.details > 0, title: 'Keep the ticked characters, get new ones and a new storyline', onclick: () => brainstorm({ more: true }) }, '↻ Keep ticked, more')),
       B.used ? h('p', { class: 'muted small' }, 'The storyline is saved as an always-on World entry so the narrator follows it — edit or switch it off any time in World.') : null) : null);
@@ -1049,7 +1084,8 @@ function passageTools(m, isLast, extra = []) {
     h('button', { class: 'tool', onclick: () => branchFrom(m) }, '⑂ Branch from here'),
     !isLast ? h('button', { class: 'tool', onclick: () => rewindTo(m) }, '⏮ Rewind to here') : null,
     isLast && m.role === 'narrator' ? h('button', { class: 'tool', onclick: () => retryLast() }, '↻ Retry') : null,
-    isLast ? h('button', { class: 'tool', onclick: () => undoLast() }, '⌫ Undo') : null);
+    isLast ? h('button', { class: 'tool', onclick: () => undoLast() }, '⌫ Undo') : null,
+    isLast && redoTop() ? h('button', { class: 'tool', onclick: () => redoLast() }, '↷ Redo') : null);
 }
 
 function drawStory() {
@@ -1236,6 +1272,7 @@ function composerBox() {
     h('div', { class: 'compact' },
       h('button', { class: 'writebtn', onclick: expandComposer }, short),
       S.messages.length ? h('button', { class: 'ghost contbtn', 'aria-label': 'Undo', title: 'Undo the last step', onclick: undoLast }, '↶') : null,
+      redoTop() ? h('button', { class: 'ghost contbtn', 'aria-label': 'Redo', title: 'Bring back what you just undid', onclick: redoLast }, '↷') : null,
       S.messages.length ? h('button', { class: 'ghost contbtn', 'aria-label': 'Continue the story', onclick: () => runTurn('continue') }, '➜') : null),
     h('div', { class: 'full' },
     h('div', { class: 'modes' },
@@ -1275,6 +1312,7 @@ function composerBox() {
           h('button', { onclick: send }, S.inputMode === 'say' ? 'Say it' : 'Send'),
           h('button', { class: 'ghost', onclick: () => runTurn('continue') }, '➜ Continue'),
           S.messages.length ? h('button', { class: 'ghost', onclick: undoLast }, '↶ Undo') : null,
+          redoTop() ? h('button', { class: 'ghost', onclick: redoLast }, '↷ Redo') : null,
           speaking ? h('button', { class: 'ghost', onclick: stopReading }, '■ Stop reading') : null),
       h('button', { class: 'ghost small foldbtn', 'aria-label': 'Hide the writing box', onclick: () => { S.draft = val('action'); setReading(true); document.activeElement?.blur(); } }, '▾')));
 }
@@ -1702,20 +1740,62 @@ async function deleteMessage(m) {
     draw();
   } catch (e) { fail(e); }
 }
+// ↷ Redo: before each Undo, the exact stored rows it will touch are copied (still encrypted). Redo puts them back
+// as they were — the passage, its picture, trait and feelings changes, who's here, scene and chapter progress.
+// Only valid until something new is added to the story.
+const stripUid = ({ user_id, ...r }) => r;
+async function captureRedo(m) {
+  const cid = S.char.id, q = (t) => S.sb.from(t).select('*').eq('character_id', cid);
+  const [ch, lore, traits, msg, dec, img] = await Promise.all([
+    S.sb.from('characters').select('*').eq('id', cid).single(), q('lore_entries'), q('traits'),
+    S.sb.from('messages').select('*').eq('id', m.id).single(), S.sb.from('decisions').select('*').eq('message_id', m.id),
+    S.sb.from('images').select('*').eq('message_id', m.id)]);
+  for (const r of [ch, lore, traits, msg, dec, img]) if (r.error) throw r.error;
+  return { charId: cid, character: ch.data, lore: lore.data.map(stripUid), traits: traits.data.map(stripUid),
+    message: stripUid(msg.data), decisions: dec.data.map(stripUid), images: img.data.map(stripUid) };
+}
+const redoTop = () => { const r = S.redo?.at(-1); return r && r.charId === S.char?.id && r.after === (lastMsg()?.id || null) ? r : null; };
+async function redoLast() {
+  const r = redoTop(); if (!r || S.busy) return;
+  S.busy = true; draw();
+  try {
+    const { id, user_id, created_at, updated_at, ...ch } = r.character;
+    const steps = [
+      () => S.sb.from('characters').update(ch).eq('id', id),
+      () => S.sb.from('lore_entries').upsert(r.lore, { onConflict: 'id' }),
+      () => S.sb.from('traits').upsert(r.traits, { onConflict: 'id' }),
+      () => S.sb.from('messages').insert(r.message),
+      () => r.decisions.length && S.sb.from('decisions').insert(r.decisions),
+      () => r.images.length && S.sb.from('images').insert(r.images)];
+    for (const f of steps) { const res = await f(); if (res?.error) throw res.error; }
+    S.redo.pop();
+    if (r.draft != null && S.draft === r.draft) S.draft = '';
+    S.busy = false;
+    await openCharacter({ ...r.character });
+    S.notice = 'Redone.'; draw();
+  } catch (e) { S.busy = false; fail(e); }
+}
 // Undo the last step: a passage goes (and its stat, trait and scene changes are reversed); your own action comes back to the text box.
 async function undoLast() {
   const m = lastMsg();
   if (!m || S.busy) return;
   stopReading();
   const mine = m.role === 'player' && m.meta?.kind !== 'story' ? m.text : null;
+  const snap = await captureRedo(m).catch(() => null);
   await deleteMessage(m);
+  if (snap && !S.messages.includes(m)) {
+    if (!redoTop()) S.redo = [];
+    S.redo.push({ ...snap, after: lastMsg()?.id || null, draft: mine != null ? null : undefined });
+    if (S.redo.length > 10) S.redo.shift();
+  }
   if (mine != null && !S.messages.includes(m)) {
     const said = mine.match(/^>\s*(?:You|I) say(?: to [^,]+)?,\s*"([\s\S]*)"\s*$/i);
     S.draft = said ? said[1] : mine.replace(/^>\s*/, '');
     if (m.meta?.talkTo) S.talkTo = m.meta.talkTo;
     S.inputMode = m.meta?.kind === 'talk' ? 'say' : 'do';
   }
-  S.notice = mine != null ? 'Undone — your words are back in the box.' : 'Undone.';
+  if (snap && S.redo?.at(-1)) S.redo.at(-1).draft = mine != null ? S.draft : null;
+  S.notice = mine != null ? 'Undone — your words are back in the box. ↷ Redo brings it all back.' : 'Undone. ↷ Redo brings it back.';
   draw();
   if (mine != null) expandComposer();
 }
