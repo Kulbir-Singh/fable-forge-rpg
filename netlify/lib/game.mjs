@@ -728,6 +728,8 @@ export function sceneGuide(state, { cast = [], protagonist = '', heroOutfit = ''
     `${threads.length ? `Still unresolved:\n${threads.join('\n')}\n` : ''}` +
     (/\b(flirt\w*|romantic|teas\w*|heated|sultry|intimate|steamy|sexy|seductive|charged|sensual|suggestive)\b/i.test(String(state.mood || ''))
       ? 'The mood is flirty: adult characters who are drawn to the protagonist let it show in what they say — teasing, innuendo, bold or provocative lines in their own voice.\n' : '') +
+    (Array.isArray(state.meanwhile) && state.meanwhile.length ? `Meanwhile, elsewhere (the protagonist does NOT know this unless they were told — use it for consequences they can run into, and let these characters bring it with them when they appear):\n${state.meanwhile.slice(-6).map((m) => `- ${clip(m, 220)}`).join('\n')}\n` : '') +
+    (Array.isArray(state.inbox) && state.inbox.length ? `What reached the protagonist recently (they know this):\n${state.inbox.slice(-4).map((m) => `- ${clip(m, 300)}`).join('\n')}\n` : '') +
     'Nobody changes clothes, place or what they hold without the story showing it.]';
 }
 

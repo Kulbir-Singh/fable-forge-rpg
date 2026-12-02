@@ -60,12 +60,77 @@ async function planChapter(b) {
   });
 }
 
+// ---------- the world moves while you're elsewhere ----------
+// Characters who aren't with the protagonist keep living: each takes a step toward their own goal. Now and then one of
+// them reaches out (a text, a call, word that reaches you, or they're on their way).
+const CONTACTS = ['text', 'call', 'rumor', 'arrive'];
+export function cleanOffscreen(j, names = [], { allowContact = true } = {}) {
+  const norm = (x) => String(x).toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  const find = (n) => names.find((x) => norm(x) === norm(n)) || names.find((x) => norm(x).split(' ')[0] === norm(n).split(' ')[0]);
+  const people = (Array.isArray(j?.characters) ? j.characters : []).map((c) => {
+    const name = find(c?.name || '');
+    const did = clip(String(c?.did || '').trim(), 260);
+    return name && did ? { name, did, agenda: clip(String(c?.goal || c?.agenda || '').trim(), 200) } : null;
+  }).filter(Boolean);
+  const seen = new Set(); const uniq = people.filter((p) => !seen.has(p.name) && seen.add(p.name));
+  let contact = null;
+  const c = j?.contact;
+  if (allowContact && c && typeof c === 'object' && CONTACTS.includes(c.kind)) {
+    const from = find(c.from || '');
+    const text = clip(String(c.message || c.text || '').trim(), 400);
+    if (from && text) contact = { from, kind: c.kind, text };
+  }
+  return { people: uniq, ...(contact ? { contact } : {}) };
+}
+async function offscreen(b) {
+  const you = clip(b.protagonist, 60) || 'the protagonist';
+  const people = (Array.isArray(b.characters) ? b.characters : []).slice(0, 5).map((c) => ({
+    name: clip(c?.name, 60), about: clip(c?.about, 500), goal: clip(c?.agenda, 200), feelings: clip(c?.feelings, 160),
+    lately: (Array.isArray(c?.lately) ? c.lately : []).slice(-3).map((x) => clip(x, 200)) })).filter((c) => c.name);
+  if (!people.length) return { value: { characters: [] } };
+  return naiJson({ tag: 'offscreen', maxTokens: 1100, temperature: 0.85, parse: looseJson,
+    system: `You run the off-screen lives of characters in an interactive story while the protagonist (${you}, "you") is elsewhere. ` +
+      'For each character listed, decide the ONE thing they did since we last saw them, as a step toward what they want — grounded in who they are, how they feel about the protagonist, and what has been happening. Small and concrete beats big and dramatic; it must be plausible for the time that passed and must not contradict the story. ' +
+      'They are not waiting around for the protagonist: they have jobs, friends, schemes, worries, crushes, grudges. Some steps should create consequences the protagonist will run into later. ' +
+      'Optionally ONE of them reaches out or affects the protagonist now — only if it truly follows from what they did: "text" (the exact message they send, in their voice), "call" (what they say when you pick up), "rumor" (what you hear from someone else), "arrive" (they are on their way to where the protagonist is, and why). Often nobody reaches out; then leave "contact" out. ' +
+      'Reply with JSON only: {"characters": [{"name": "", "did": "one sentence, past tense", "goal": "what they want now, one short line"}], "contact": {"from": "", "kind": "text|call|rumor|arrive", "message": ""}}',
+    user: `Story: ${clip(b.genre, 100) || 'drama'}\n${b.chapterGoal ? `The protagonist is currently trying to: ${clip(b.chapterGoal, 240)}\n` : ''}` +
+      `${b.where ? `Where the protagonist is now: ${clip(b.where, 300)}\n` : ''}${b.recent ? `What just happened: ${clip(b.recent, 1200)}\n` : ''}` +
+      `${b.chapters ? `The story so far: ${clip(b.chapters, 1200)}\n` : ''}\nCharacters elsewhere:\n` +
+      people.map((c) => `- ${c.name}: ${c.about || '(little known)'}${c.goal ? ` | wants: ${c.goal}` : ''}${c.feelings ? ` | toward ${you}: ${c.feelings}` : ''}${c.lately.length ? ` | lately: ${c.lately.join('; ')}` : ''}`).join('\n') +
+      `\n\n${b.noContact ? 'Nobody reaches out this time. ' : ''}JSON: /nothink` });
+}
+
+// ---------- "Previously on…" ----------
+async function recap(b) {
+  const you = clip(b.protagonist, 60) || 'the protagonist';
+  return naiJson({ tag: 'recap', maxTokens: 700, temperature: 0.5, parse: looseJson,
+    system: `You write the "Previously on…" recap a player reads when they come back to their interactive story after a break. The protagonist is ${you}, written as "you". ` +
+      'Reply with JSON only: {"previously": "2-4 sentences: the story so far, focused on what matters now", "now": "1-2 sentences: exactly where you are, who is with you and what is going on at this moment", "hanging": ["up to 3 short lines: what is unresolved or about to happen"]}. ' +
+      'Vivid but brief, second person, present tense for "now". Never invent events; only use what is given.',
+    user: `${b.chapters ? `Chapters so far:\n${clip(b.chapters, 2000)}\n` : ''}${b.goal ? `Current goal: ${clip(b.goal, 240)}\n` : ''}${b.scene ? `The scene now: ${clip(b.scene, 600)}\n` : ''}` +
+      `${b.recent ? `The latest passages:\n${clip(b.recent, 3500)}\n` : ''}\nJSON: /nothink` });
+}
+
 export default async (req) => {
   if (req.method !== 'POST') return json({ error: 'POST only' }, 405);
   if (!env('NOVELAI_API_KEY')) return json({ error: 'NOVELAI_API_KEY is not set on the server.' }, 500);
   const user = await verifyUser(req);
   if (!user?.id) return json({ error: 'Not signed in' }, 401);
   const b = await req.json().catch(() => ({}));
+  if (b.action === 'offscreen') {
+    const r = await offscreen(b);
+    if (r.error) return json({ error: r.error === 'garbled' ? 'The off-screen update came back garbled.' : r.error }, 502);
+    return json(cleanOffscreen(r.value, (b.characters || []).map((c) => String(c?.name || '')).filter(Boolean), { allowContact: !b.noContact }));
+  }
+  if (b.action === 'recap') {
+    const r = await recap(b);
+    if (r.error) return json({ error: r.error === 'garbled' ? 'The recap came back garbled. Try again.' : r.error }, 502);
+    const v = r.value || {};
+    const out = { previously: clip(String(v.previously || '').trim(), 900), now: clip(String(v.now || '').trim(), 500),
+      hanging: (Array.isArray(v.hanging) ? v.hanging : []).map((x) => clip(String(x || '').trim(), 160)).filter(Boolean).slice(0, 3) };
+    return out.previously || out.now ? json(out) : json({ error: 'The recap came back empty. Try again.' }, 502);
+  }
   if (b.action === 'plan') {
     const r = await planChapter(b);
     if (r.error === 'garbled') return json({ error: 'The chapter plan came back garbled. Try again.' }, 502);

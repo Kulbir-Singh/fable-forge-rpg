@@ -820,7 +820,8 @@ async function openCharacter(c) {
     const first = [...S.images.filter((i) => i.kind === 'portrait'), ...S.images.filter((i) => i.kind === 'scene').slice(-4)];
     await Promise.all(first.map(ensureImage));
   } catch (e) { S.char = null; return fail(e); }
-  S.busy = false; S.scrollEnd = true; draw();
+  S.busy = false; S.scrollEnd = true; S.recap = null; draw();
+  { const last = S.messages.filter((m) => m.role === 'narrator').at(-1); if (last && Date.now() - new Date(last.created_at).getTime() > 6 * 3600e3) recapNow().catch(() => {}); }
   loadMoment();
   fillAges().then((f) => { if (f.length) draw(); }).catch(() => {});
   setTimeout(() => backfillLooks().catch(() => {}), 1500);
@@ -1107,6 +1108,7 @@ function drawStory() {
       castLine(m.meta?.cast),
       m === [...S.messages].reverse().find((x) => x.role === 'narrator') && !S.live && !editing && npcs().length ? hereLine() : null,
       m === [...S.messages].reverse().find((x) => x.role === 'narrator') && !S.live && !editing ? placeLine() : null,
+      m === [...S.messages].reverse().find((x) => x.role === 'narrator') && !S.live && !editing ? recapCard() : null,
       dec ? changeChips(dec.trait_changes) : null,
       !editing ? passageTools(m, isLast, [
         h('button', { class: 'tool', onclick: () => readAloud(m.text) }, '🔊 Read'),
@@ -1257,6 +1259,8 @@ function composerBox() {
       spicy() && !S.moment && presentAdults().length ? h('button', { class: 'chip pick', onclick: () => startMoment(presentAdults().map((l) => l.name), 'building', true) }, '🔥 In the moment') : null,
       h('button', { class: 'chip pick', onclick: () => { S.sheet = { type: 'dream' }; draw(); } }, '💭 Dream'),
       h('button', { class: 'chip pick', onclick: () => { S.sheet = { type: 'wardrobe' }; draw(); } }, '📍 Scene'),
+      h('button', { class: 'chip pick', onclick: () => { S.sheet = { type: 'wardrobe', focus: 'clothes' }; draw(); setTimeout(() => document.querySelector('.sheet .wardrow')?.scrollIntoView({ block: 'start' }), 60); } }, '👗 Wardrobe'),
+      inbox().length ? h('button', { class: `chip pick${unread() ? ' hot' : ''}`, onclick: openInbox }, unread() ? `📱 ${unread()} new` : '📱 Messages') : null,
       hasCharm() ? h('span', { class: 'chip charm', title: 'Lucky charm: +2 on your next roll' }, '🍀 +2') : null),
     h('textarea', { id: 'action', rows: S.inputMode === 'story' ? 4 : 2, value: draft, placeholder,
       oninput: (e) => { S.draft = e.target.value; },
@@ -1404,7 +1408,7 @@ async function runTurn(mode, opts = {}) {
           character: { name: S.char.name, genre: S.char.genre, backstory: fillNames(S.char.backstory, S.char.name),
             memory: fillNames(S.char.memory, S.char.name), appearance: S.char.appearance, ...(youAge() ? { age: youAge() } : {}), ...(settings.wardrobe && youOutfit() ? { outfit: youOutfit() } : {}) },
           authorsNote: fillNames(S.char.authorsNote, S.char.name),
-          ...(mode !== 'dream' ? { castNote: castNote([opts.talkTo, ...(opts.introduce || [])]), sceneState: sceneState() || {} } : {}),
+          ...(mode !== 'dream' ? { castNote: castNote([opts.talkTo, ...(opts.introduce || [])]), sceneState: { ...(sceneState() || {}), ...worldNotes() } } : {}),
           traits: S.traits.map(({ name, value, description, keywords }) => ({ name, value, description, keywords })),
           lore: activeLore(prior, input, opts.talkTo, opts.introduce),
           introduce: opts.introduce,
@@ -1507,6 +1511,7 @@ async function runTurn(mode, opts = {}) {
     if (mode !== 'dream') momentFromTurn(done);
     rewardsFrom(start, done);
     if (mode !== 'dream') await chapterProgress(done.cast, narr?.id).catch(() => {});
+    if (mode !== 'dream') setTimeout(() => whileWriting().then(() => runOffscreen({ force: !!done.scene && narratorCount() - (chronicle()?.offAt || 0) >= 2 })).catch(() => {}), 6000); // the others keep living
     if (mode !== 'dream' && npcs().some(unrated)) setTimeout(() => whileWriting().then(() => rateNpcTraits()).catch(() => {}), 4000); // newcomers get your traits
     if (mode !== 'dream' && !done.cut) setTimeout(() => maybeChapter().catch(() => {}), 2500);
     if (mode !== 'dream' && !cancelled) autoPicture(narr, done);
@@ -3302,6 +3307,9 @@ function chronicleCard() {
   const ch = chronicle(), chapters = ch?.chapters || [];
   const left = sinceLastChapter().filter((m) => m.role === 'narrator').length;
   return h('div', { class: 'card' }, h('h2', {}, '📖 Chronicle'),
+    h('button', { class: 'ghost small', disabled: !!S.recap?.loading, onclick: () => { S.tab = 'story'; S.scrollEnd = true; recapNow({ manual: true }); } }, S.recap?.loading ? '📜 Writing…' : '📜 Previously on… (recap)'),
+    h('button', { class: 'ghost small', disabled: offBusy, onclick: () => runOffscreen({ force: true }) }, offBusy ? '🌙 The world moves…' : '🌙 What are the others up to?'),
+    inbox().length ? h('button', { class: 'ghost small', onclick: openInbox }, unread() ? `📱 ${unread()} new` : '📱 Messages & news') : null,
     chapterPlanCard(),
     h('p', { class: 'muted small' }, settings.chapters
       ? `A chapter closes when its climax plays out (or after ${CHAPTER_MAX} passages): its summary is never forgotten, its key moments go on each character's timeline, and the next chapter is planned from how it ended. ${left} passage${left === 1 ? '' : 's'} in this chapter.`
@@ -3607,6 +3615,119 @@ async function applySceneState(update) {
   await setSceneState(next);
 }
 
+// ---------- the world moves while you're elsewhere ----------
+// Every few passages, characters who aren't with you take a step toward their own goals (stored with each of them).
+// Sometimes one reaches out: the message lands in the 📱 inbox, and the narrator knows about it.
+const OFFSCREEN_EVERY = 4, CONTACT_GAP = 6;
+const narratorCount = () => S.messages.filter((m) => m.role === 'narrator' && !m.pending).length;
+const settingsOffscreen = () => { try { return localStorage.getItem('ff_offscreen') !== 'off'; } catch { return true; } };
+let offBusy = false;
+function offscreenPicks() {
+  const plan = chronicle()?.plan, planText = plan ? JSON.stringify(plan).toLowerCase() : '';
+  const score = (e) => { const st = npcStats(e) || {}; return Math.max(Number(st.attraction) || 0, Number(st.affection) || 0, Number(st.hostility) || 0) + (e.moments?.length ? 3 : 0) + (planText.includes(e.name.split(/\s+/)[0].toLowerCase()) ? 4 : 0) + (e.agenda ? 1 : 0); };
+  return npcs().filter((e) => !e.present).sort((a, b) => score(b) - score(a)).slice(0, 4);
+}
+async function runOffscreen({ force = false } = {}) {
+  if (offBusy || !S.char || (!force && !settingsOffscreen())) return;
+  const ch = chronicle() || {}, n = narratorCount();
+  if (!force && n - (ch.offAt || 0) < OFFSCREEN_EVERY) return;
+  const picks = offscreenPicks(); if (!picks.length) { if (force) { S.notice = 'Everyone is here with you — nobody is off living their own life right now.'; draw(); } return; }
+  offBusy = true; const charId = S.char.id;
+  try {
+    const noContact = !force && n - (ch.contactAt || -99) < CONTACT_GAP;
+    const st = sceneState() || {};
+    const res = await aiFetch('/api/chapter', { method: 'POST', headers: authHeaders(), body: JSON.stringify({ action: 'offscreen', protagonist: S.char.name, genre: S.char.genre,
+      chapterGoal: ch.plan?.goal || '', where: [st.place, st.time].filter(Boolean).join(', '), noContact,
+      chapters: (ch.chapters || []).slice(-3).map((c) => `${c.title}: ${c.summary}`).join('\n'),
+      recent: S.messages.filter((m) => m.role === 'narrator' && m.text).slice(-2).map((m) => fillNames(m.text, S.char.name)).join('\n\n'),
+      characters: picks.map((e) => ({ name: e.name, about: firstSentences(fillNames(e.text, S.char.name, e.name), 3), agenda: e.agenda || '',
+        feelings: Object.entries(npcStats(e) || {}).filter(([, v]) => v >= 7 || v <= 2).map(([k, v]) => `${v >= 7 ? 'high' : 'little'} ${k.replace(/_/g, ' ')}`).join(', '),
+        lately: (e.offlog || []).map((x) => x.did) })) }) });
+    const j = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(j.error || `Error ${res.status}`);
+    if (S.char?.id !== charId) return;
+    for (const p of j.people || []) {
+      const e = npcs().find((x) => x.name === p.name); if (!e || e.present) continue;
+      const { id, ...rest } = e;
+      await persistLore({ id, ...rest, agenda: p.agenda || e.agenda, offlog: [...(e.offlog || []), { did: p.did, at: n }].slice(-5) }).catch(() => {});
+    }
+    const base = chronicle() || { name: 'Chronicle', kind: 'other', keys: [], enabled: true, alwaysOn: true, chronicle: true, chapters: [], text: chronicleText([]) };
+    const patch = { offAt: n };
+    if (j.contact) {
+      const msg = { id: `${Date.now()}`, from: j.contact.from, kind: j.contact.kind, text: j.contact.text, at: n, read: false };
+      patch.inbox = [...(base.inbox || []), msg].slice(-20); patch.contactAt = n;
+      S.notice = `${INBOX_ICON[msg.kind]} ${msg.kind === 'rumor' ? 'You hear something about' : msg.kind === 'arrive' ? 'On the way:' : 'From'} ${msg.from}: “${msg.text.slice(0, 90)}${msg.text.length > 90 ? '…' : ''}”`;
+    }
+    await persistLore({ ...base, ...patch });
+  } catch (err) { if (force) S.error = `Couldn’t move the world forward: ${err.message}`; }
+  finally { offBusy = false; draw(); }
+}
+const INBOX_ICON = { text: '📱', call: '📞', rumor: '🗣', arrive: '🚶' };
+const inbox = () => chronicle()?.inbox || [];
+const unread = () => inbox().filter((m) => !m.read).length;
+// what the narrator is told: recent off-screen steps of people who aren't here, and what reached you lately
+function worldNotes() {
+  const n = narratorCount();
+  const meanwhile = npcs().filter((e) => !e.present).flatMap((e) => (e.offlog || []).filter((x) => n - (x.at || 0) <= 12).map((x) => ({ at: x.at || 0, t: `${e.name}: ${fillNames(x.did, S.char.name, e.name)}` })))
+    .sort((a, b) => a.at - b.at).slice(-6).map((x) => x.t);
+  const got = inbox().filter((m) => n - (m.at || 0) <= 8).slice(-4).map((m) => `${m.kind === 'text' ? `a text from ${m.from}` : m.kind === 'call' ? `a call from ${m.from}` : m.kind === 'rumor' ? `word about ${m.from}` : `${m.from} is on the way here`}: "${fillNames(m.text, S.char.name, m.from)}"`);
+  return { ...(meanwhile.length ? { meanwhile } : {}), ...(got.length ? { inbox: got } : {}) };
+}
+function inboxSheet() {
+  const list = [...inbox()].reverse();
+  return sheet('📱 Messages & news',
+    h('p', { class: 'muted small' }, 'While you’re elsewhere, the others keep living. Sometimes they reach out — the narrator knows what reached you.'),
+    list.length ? null : h('p', { class: 'muted' }, 'Nothing yet.'),
+    ...list.map((m) => h('div', { class: `inmsg${m.read ? '' : ' new'}` },
+      h('div', { class: 'row' }, h('strong', { class: 'grow' }, `${INBOX_ICON[m.kind] || '📱'} ${m.kind === 'rumor' ? `About ${m.from}` : m.kind === 'arrive' ? `${m.from} — on the way` : m.from}`), h('span', { class: 'muted small' }, m.kind)),
+      h('p', {}, m.kind === 'text' || m.kind === 'call' ? `“${m.text}”` : m.text),
+      m.kind === 'text' || m.kind === 'call' ? h('button', { class: 'ghost small', onclick: () => { S.sheet = null; S.inputMode = 'do'; S.draft = `${m.kind === 'text' ? 'text' : 'tell'} ${m.from.split(/\s+/)[0]} back: "`; expandComposer(); draw(); setTimeout(() => { const t = document.getElementById('action'); if (t) { t.value = S.draft; t.focus(); } }, 50); } }, m.kind === 'text' ? '↩ Text back' : '↩ Answer') : null)),
+    h('label', { class: 'muted small block' }, h('input', { type: 'checkbox', checked: settingsOffscreen(), onchange: (e) => { try { localStorage.setItem('ff_offscreen', e.target.checked ? 'on' : 'off'); } catch {} draw(); } }),
+      ' Let characters live their own lives while you’re elsewhere (every few passages)'),
+    h('button', { class: 'ghost', disabled: offBusy, onclick: () => runOffscreen({ force: true }) }, offBusy ? '🌙 The world moves…' : '🌙 See what the others are up to now'),
+    h('button', { class: 'big', onclick: () => { S.sheet = null; draw(); } }, 'Done'));
+}
+async function openInbox() {
+  S.sheet = { type: 'inbox' }; draw();
+  if (unread()) { const ch = chronicle(); await persistLore({ ...ch, inbox: ch.inbox.map((m) => ({ ...m, read: true })) }).catch(() => {}); }
+}
+
+// ---------- "Previously on…" ----------
+// Coming back after a break (6+ hours since the last passage): a short recap of the story so far, where you are now and
+// what's hanging, with the latest scene picture. Also on demand from the Chronicle.
+async function recapNow({ manual = false } = {}) {
+  if (!S.char || S.recap?.loading) return;
+  const narr = S.messages.filter((m) => m.role === 'narrator' && m.text);
+  if (narr.length < 2) { if (manual) { S.notice = 'Play a little first — there’s nothing to recap yet.'; draw(); } return; }
+  const charId = S.char.id;
+  S.recap = { loading: true }; draw();
+  try {
+    const ch = chronicle() || {}, st = sceneState() || {};
+    const res = await aiFetch('/api/chapter', { method: 'POST', headers: authHeaders(), body: JSON.stringify({ action: 'recap', protagonist: S.char.name,
+      chapters: (ch.chapters || []).map((c) => `${c.n}. ${c.title}: ${c.summary}`).join('\n'), goal: ch.plan?.goal || '',
+      scene: [st.place && `at ${st.place}`, st.time, npcs().filter((e) => e.present).length ? `with ${npcs().filter((e) => e.present).map((e) => e.name).join(', ')}` : 'alone', ...(st.threads || [])].filter(Boolean).join('; '),
+      recent: narr.slice(-4).map((m) => fillNames(m.text, S.char.name)).join('\n\n') }) });
+    const j = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(j.error || `Error ${res.status}`);
+    if (S.char?.id !== charId) return;
+    const pic = [...S.images].reverse().find((i) => i.kind === 'scene');
+    if (pic) await ensureImage(pic).catch(() => {});
+    S.recap = { ...j, pic: pic?.id || null };
+  } catch (e) { S.recap = null; if (manual) S.error = `Couldn’t write the recap: ${e.message}`; }
+  draw();
+}
+function recapCard() {
+  const r = S.recap; if (!r) return null;
+  if (r.loading) return h('div', { class: 'card recap' }, h('h3', {}, '📜 Previously on…'), h('p', { class: 'muted small' }, 'Catching you up…'));
+  const pic = r.pic ? S.images.find((i) => i.id === r.pic) : null;
+  return h('div', { class: 'card recap' },
+    h('div', { class: 'row' }, h('h3', { class: 'grow' }, '📜 Previously on…'), h('button', { class: 'ghost small', 'aria-label': 'Close the recap', onclick: () => { S.recap = null; draw(); } }, '✕')),
+    pic?.url ? h('img', { class: 'recapimg', src: pic.url, alt: 'The last scene' }) : null,
+    r.previously ? h('p', {}, r.previously) : null,
+    r.now ? h('p', {}, h('strong', {}, 'Right now: '), r.now) : null,
+    (r.hanging || []).length ? h('ul', { class: 'small' }, ...r.hanging.map((x) => h('li', {}, x))) : null);
+}
+
 // ---------- the author's note follows the characters in the scene ----------
 // Built fresh every turn from who is in the scene: what they're like (their profile), their notable traits, and how they
 // talk (their sample lines). It sits next to your own author's note, so as traits shift the direction shifts with them.
@@ -3781,6 +3902,9 @@ function npcCard(name) {
     h('h3', {}, 'Feelings toward you'),
     stats ? statBars(stats, adjust, trend)
       : h('p', { class: 'muted small' }, 'No stats yet. They get trust, affection and hostility the first time you interact with them.'),
+    e.agenda || (e.offlog || []).length ? h('h3', {}, '🌙 Their own life') : null,
+    e.agenda ? h('p', { class: 'small' }, h('strong', {}, 'Wants: '), fillNames(e.agenda, S.char.name, e.name)) : null,
+    (e.offlog || []).length ? h('ul', { class: 'small muted' }, ...[...e.offlog].reverse().map((x) => h('li', {}, fillNames(x.did, S.char.name, e.name)))) : null,
     h('h3', {}, 'Author’s note for them'),
     characterNoteBox(e),
     h('h3', {}, 'Voice'),
@@ -4240,6 +4364,7 @@ function overlays() {
   if (S.sheet?.type === 'who') return whoSheet();
   if (S.sheet?.type === 'dream') return dreamSheet();
   if (S.sheet?.type === 'wardrobe') return wardrobeSheet();
+  if (S.sheet?.type === 'inbox') return inboxSheet();
   if (S.sheet?.type === 'passwords') return passwordsSheet();
   if (S.sheet?.type === 'shot') return shotSheet();
   return null;

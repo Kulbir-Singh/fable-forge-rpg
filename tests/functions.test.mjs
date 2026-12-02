@@ -53,6 +53,10 @@ const mockFetch = async (url, opts = {}) => {
         opts.signal?.addEventListener?.('abort', () => { clearTimeout(t); rej(Object.assign(new Error('aborted'), { name: 'AbortError' })); }); });
       return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify(globalThis.presenceReply || { characters: [] }) } }] }));
     }
+    if (sys.includes('off-screen lives') || sys.includes('"Previously on')) {
+      globalThis.worldAsked = body.messages;
+      return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify(globalThis.worldReply || {}) } }] }));
+    }
     if (sys.includes('You plan the next chapter')) {
       globalThis.planAsked = body.messages;
       return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify(globalThis.chapterPlanReply || {}) } }] }));
@@ -1514,4 +1518,32 @@ test('character traits only change for people who were in the scene, never for s
 
     assert.ok(!done.npcTraitChanges?.['Bianca Ruiz'], JSON.stringify({ t: done.npcTraitChanges, cast: done.cast }));
   } finally { globalThis.ledgerReply = null; }
+});
+
+test('the world moves: absent characters take a step toward their goals, one may reach out; the narrator knows; recap on return', async () => {
+  const { default: chapter, cleanOffscreen } = await import('../netlify/functions/chapter.mjs');
+  globalThis.worldReply = { characters: [{ name: 'Bianca', did: 'Followed the guard home and learned his name.', goal: 'Make him regret touching Mindy' }, { name: 'Nobody', did: 'x' }],
+    contact: { from: 'Bianca Ruiz', kind: 'text', message: 'got his name. you in?' } };
+  let r = await chapter(req('/api/chapter', 'good', { action: 'offscreen', protagonist: 'Janice', chapterGoal: 'Get into the archive', where: 'library, night',
+    characters: [{ name: 'Bianca Ruiz', about: 'Blunt and protective.', agenda: 'Protect Mindy', feelings: 'high hostility', lately: ['Argued with her coach.'] }] }));
+  let j = await r.json();
+  assert.deepEqual(j, { people: [{ name: 'Bianca Ruiz', did: 'Followed the guard home and learned his name.', agenda: 'Make him regret touching Mindy' }], contact: { from: 'Bianca Ruiz', kind: 'text', text: 'got his name. you in?' } });
+  const asked = globalThis.worldAsked.map((m) => m.content).join('\n');
+  assert.match(asked, /Bianca Ruiz: Blunt and protective\. \| wants: Protect Mindy \| toward Janice: high hostility \| lately: Argued with her coach\./);
+  assert.match(asked, /not waiting around for the protagonist/);
+  r = await chapter(req('/api/chapter', 'good', { action: 'offscreen', noContact: true, characters: [{ name: 'Bianca Ruiz' }] }));
+  assert.equal((await r.json()).contact, undefined, 'no contact when it\'s too soon');
+  assert.equal(cleanOffscreen({ contact: { from: 'Bianca', kind: 'email', message: 'x' } }, ['Bianca Ruiz']).contact, undefined);
+  // the narrator is told what happened elsewhere (secret) and what reached you (known)
+  const { sceneGuide } = await import('../netlify/lib/game.mjs');
+  const g = sceneGuide({ place: 'library', meanwhile: ['Bianca Ruiz: Followed the guard home.'], inbox: ['a text from Bianca Ruiz: "got his name. you in?"'] }, { protagonist: 'Janice' });
+  assert.match(g, /Meanwhile, elsewhere \(the protagonist does NOT know this/); assert.match(g, /- Bianca Ruiz: Followed the guard home\./);
+  assert.match(g, /What reached the protagonist recently \(they know this\):\n- a text from Bianca Ruiz/);
+  // recap
+  globalThis.worldReply = { previously: 'You promised Mindy you would find the key.', now: 'You are in the library at night, alone.', hanging: ['Bianca has a name', '', 'The archive closes at dawn', 'x4'] };
+  r = await chapter(req('/api/chapter', 'good', { action: 'recap', protagonist: 'Janice', chapters: '1. The Key: you met Mindy.', recent: 'You open the door.' }));
+  j = await r.json();
+  assert.equal(j.previously, 'You promised Mindy you would find the key.'); assert.deepEqual(j.hanging, ['Bianca has a name', 'The archive closes at dawn', 'x4']);
+  assert.match(globalThis.worldAsked.map((m) => m.content).join('\n'), /Never invent events/);
+  globalThis.worldReply = null;
 });
