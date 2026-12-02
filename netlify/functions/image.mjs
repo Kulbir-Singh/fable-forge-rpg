@@ -6,14 +6,16 @@
 // actually interact. A precise reference (your portrait) is only used when you're the only person drawn.
 import { env, json, verifyUser, naiHeaders, firstFileFromZip, naiChat, replyText } from '../lib/common.mjs';
 import { stripThink } from '../lib/game.mjs';
-import { characterCaption, countTags, planToPrompt, cleanPlan, SEX_TAGS, cleanPromptText, undress, cleanTags } from '../lib/art.mjs';
+import { characterCaption, countTags, planToPrompt, cleanPlan, SEX_TAGS, cleanPromptText, undress, cleanTags, isClose } from '../lib/art.mjs';
 
-const NEGATIVE = 'lowres, bad anatomy, bad hands, missing fingers, extra digits, text, signature, watermark, username, ' +
-  'error, worst quality, low quality, normal quality, jpeg artifacts, blurry, cropped, poorly drawn face, merged bodies, extra arms';
+// NovelAI's V4.5 Full "Human Focus" preset (the API doesn't add presets itself), plus hands/anatomy/text
+const NEGATIVE = 'lowres, artistic error, film grain, scan artifacts, worst quality, bad quality, jpeg artifacts, very displeasing, chromatic aberration, dithering, halftone, screentone, ' +
+  'multiple views, logo, too many watermarks, negative space, blank page, @_@, mismatched pupils, glowing eyes, bad anatomy, bad hands, missing fingers, extra digits, fewer digits, ' +
+  'text, signature, watermark, username, blurry, poorly drawn face, merged bodies, extra arms';
 const SFW_NEG = 'nsfw, nude, nudity, nipples, explicit, sex, ';
 const ADULT_NEG = 'loli, shota, child, kid, toddler, teenage, young child, petite child body, aged down, school uniform, ';
 const NSFW_NEG = 'censored, mosaic censoring, bar censor, convenient censoring, mutation, bad hands, extra digit, fewer digits, bad proportions, deformed, disfigured, extra limbs, fused fingers, ';
-const QUALITY = 'masterpiece, best quality, highly detailed, absurdres, very aesthetic, no text';
+const QUALITY = 'very aesthetic, masterpiece, no text'; // V4.5 Full's own quality tags ("location" is added when there's a setting)
 // Art styles (Settings → Art style). Anime by default.
 export const ART_STYLES = {
   anime: { tags: 'anime coloring, cel shading, official art, clean lineart, vibrant colors, detailed eyes, beautiful detailed face', neg: 'realistic, photorealistic, photo, 3d, western cartoon, ' },
@@ -112,11 +114,37 @@ export function keepPlace(plan, scene = {}) {
   return plan;
 }
 
-async function render({ input, chars, kind, ref, model, positions, nsfw = false, style = 'anime', seed: fixed = null }) {
+// One person, or two in a close shot: a tall picture. Groups and wide shots: a wide one.
+export const tallShot = (plan) => !!plan && ((plan.people || []).length <= 1 || ((plan.people || []).length === 2 && isClose(plan.camera)));
+// V4.5 reads ~512 T5 tokens over the base and all characters together; past that it silently drops the end.
+// Keep well inside: first the scene sentence goes, then the extra style words, then the least important look tags.
+const estTok = (t) => Math.ceil(String(t || '').length / 3.2);
+export function fitBudget(input, chars, budget = 480) {
+  const total = () => estTok(input) + chars.reduce((n, c) => n + estTok(c.caption), 0);
+  if (total() <= budget) return input;
+  input = input.replace(/\.\s[^,]*?(?=, )/, ''); // the natural-language sentence
+  for (let guard = 0; total() > budget && guard < 200; guard++) {
+    const c = [...chars].sort((a, b) => b.caption.length - a.caption.length)[0];
+    if (!c) break;
+    const groups = [];
+    const parts = c.caption.replace(/-?\d+(?:\.\d+)?::[\s\S]*?::/g, (m) => `\u0000${groups.push(m) - 1}\u0000`).split(',')
+      .map((x) => x.trim().replace(/\u0000(\d+)\u0000/g, (_, k) => groups[k]));
+    // drop the last plain (unweighted, non-interaction) tag after the first six, i.e. accessories before hair/eyes
+    const i = parts.map((x, k) => (k >= 6 && !/::|#/.test(x) ? k : -1)).filter((k) => k >= 0).pop();
+    if (i == null) break;
+    parts.splice(i, 1); c.caption = parts.join(', ');
+  }
+  return input;
+}
+
+async function render({ input, chars, kind, ref, model, positions, nsfw = false, style = 'anime', seed: fixed = null, tall = false }) {
   // lifeless faces and mannequin poses are what make pictures feel dead (kept off unless a picture asks for a blank face)
   const lifeless = chars.some((c) => /expressionless|blank stare|empty eyes/i.test(c.caption || '')) ? '' : 'expressionless, blank stare, empty eyes, stiff pose, mannequin, ';
-  const NEG = (nsfw ? ADULT_NEG + NSFW_NEG : SFW_NEG + ADULT_NEG) + lifeless + styleOf(style).neg + NEGATIVE;
-  const [width, height] = kind === 'portrait' ? [832, 1216] : [1216, 832];
+  // manga deliberately uses screentones/halftone: don't forbid them there
+  const base = style === 'manga' ? NEGATIVE.replace(/, halftone, screentone/, '') : NEGATIVE;
+  const NEG = (nsfw ? ADULT_NEG + NSFW_NEG : SFW_NEG + ADULT_NEG) + lifeless + styleOf(style).neg + base;
+  // tall for one person or a close two-shot (faces fill a phone screen), wide for groups and wide shots — both free on Opus
+  const [width, height] = kind === 'portrait' || tall ? [832, 1216] : [1216, 832];
   const seed = fixed ?? Math.floor(Math.random() * 4294967295);
   const useCoords = !!positions && chars.length > 1;
   const body = (withRef, modelId) => JSON.stringify({
@@ -126,10 +154,10 @@ async function render({ input, chars, kind, ref, model, positions, nsfw = false,
       n_samples: 1, ucPreset: 0, qualityToggle: true, noise_schedule: 'karras',
       cfg_rescale: 0, dynamic_thresholding: false, sm: false, sm_dyn: false, use_coords: useCoords,
       negative_prompt: NEG,
-      characterPrompts: chars.map((c) => ({ prompt: c.caption, uc: '', center: { x: c.x ?? 0.5, y: c.y ?? 0.5 }, enabled: true })),
+      characterPrompts: chars.map((c) => ({ prompt: c.caption, uc: c.uc || '', center: { x: c.x ?? 0.5, y: c.y ?? 0.5 }, enabled: true })),
       v4_prompt: { caption: { base_caption: input, char_captions: chars.map((c) => ({ char_caption: c.caption, centers: [{ x: c.x ?? 0.5, y: c.y ?? 0.5 }] })) },
         use_coords: useCoords, use_order: true },
-      v4_negative_prompt: { caption: { base_caption: NEG, char_captions: chars.map((c) => ({ char_caption: '', centers: [{ x: c.x ?? 0.5, y: c.y ?? 0.5 }] })) },
+      v4_negative_prompt: { caption: { base_caption: NEG, char_captions: chars.map((c) => ({ char_caption: c.uc || '', centers: [{ x: c.x ?? 0.5, y: c.y ?? 0.5 }] })) },
         legacy_uc: false },
       ...(withRef ? {
         director_reference_images: [ref],
@@ -227,10 +255,11 @@ export default async (req) => {
         if (p.dress !== 'dressed' && !(b.spicy && Number(ages[p.name]) >= 18)) p.dress = 'dressed';
       }
       if (plan.extra) plan.extra = cleanPromptText(plan.extra, { explicit: explicitOk, max: 400 });
-      const built = planToPrompt(plan, looks, { nsfw: explicitOk });
+      const built = planToPrompt(plan, looks, { nsfw: explicitOk, protagonist: character.name });
       chars = built.chars;
       // rating first, then who/what, then quality (the order NovelAI responds to best)
-      input = explicitOk ? `nsfw, ${built.base}, ${styleOf(b.artStyle).tags}, ${QUALITY}` : `${built.base}, ${styleOf(b.artStyle).tags}, very aesthetic, masterpiece, no text`;
+      const quality = `${plan.setting ? 'location, ' : ''}${QUALITY}`;
+      input = fitBudget(explicitOk ? `nsfw, ${built.base}, ${styleOf(b.artStyle).tags}, ${quality}` : `${built.base}, ${styleOf(b.artStyle).tags}, ${quality}`, chars);
       if (!(chars.length === 1 && chars[0].name === character.name)) ref = null; // references blend into everyone
       // the player edited the full prompt: use their text (still adults-only, still no banned tags)
       if (b.edited && typeof b.edited === 'object') {
@@ -241,11 +270,11 @@ export default async (req) => {
           if (e && typeof e.caption === 'string') c.caption = cleanPromptText(e.caption, { explicit: explicitOk, max: 900 }) || c.caption;
         }
       }
-      if (action === 'build') return json({ prompt: input, nsfw: explicitOk, plan, characters: chars.map((c) => ({ name: c.name, caption: c.caption, x: c.x })) });
+      if (action === 'build') return json({ prompt: input, nsfw: explicitOk, plan, tall: tallShot(plan), characters: chars.map((c) => ({ name: c.name, caption: c.caption, x: c.x })) });
     }
     const shown = kind === 'portrait' ? [character.name] : chars.map((c) => c.name);
     const nsfw = !!b.nsfw && kind !== 'portrait' && shown.length > 0 && shown.every((n) => Number(ages[n]) >= 18);
-    const out = await render({ input, chars, kind, ref, model, positions: true, nsfw, style: b.artStyle, seed: kind === 'portrait' ? null : scene.seed });
+    const out = await render({ input, chars, kind, ref, model, positions: true, nsfw, style: b.artStyle, seed: kind === 'portrait' ? null : scene.seed, tall: kind !== 'portrait' && tallShot(plan) });
     const notAdult = b.nsfw && kind !== 'portrait' ? shown.filter((n) => !(Number(ages[n]) >= 18)) : [];
     return json({ ...out, nsfw, ...(notAdult.length ? { notAdult } : {}), prompt: input, plan, characters: chars.map((c) => ({ name: c.name, caption: c.caption, x: c.x })),
       who: kind === 'portrait' ? [character.name] : chars.map((c) => c.name),

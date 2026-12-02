@@ -121,16 +121,60 @@ export const faceless = (look) => String(look || '').split(',').map((x) => x.tri
 // V4.5 weighting: "1.25::tags::" makes the model honour them more strongly
 const weigh = (t, w) => (t ? `${w}::${t}::` : '');
 
-export function planToPrompt(plan, looks = {}, { nsfw = false } = {}) {
+// ---------- prompt hygiene ----------
+// Close framings don't show feet: shoe/sock tags there make the model pull the camera back (smaller faces).
+const CLOSE = /\b(portrait|close-up|closeup|upper body|cowboy shot|face focus|bust|headshot|head shot|from chest up|waist up)\b/i;
+const FOOTWEAR = /\b(sneakers|boots|shoes|heels|high heels|sandals|socks|stockings|thighhighs|thigh highs|kneehighs|knee highs|loafers|slippers|footwear|barefoot|toes|feet)\b/i;
+export const isClose = (camera) => CLOSE.test(String(camera || ''));
+// Drop repeated tags (case-insensitive); weighted groups like 1.3::a, b:: stay whole.
+export function dedupeTags(text) {
+  const groups = [];
+  const masked = String(text || '').replace(/-?\d+(?:\.\d+)?::[\s\S]*?::/g, (m) => `\u0000${groups.push(m) - 1}\u0000`);
+  const seen = new Set(), out = [];
+  for (const part of masked.split(',')) {
+    const t = part.trim().replace(/\u0000(\d+)\u0000/g, (_, i) => groups[i]); if (!t) continue;
+    const k = t.toLowerCase();
+    if (seen.has(k)) continue; seen.add(k); out.push(t);
+  }
+  return out.join(', ');
+}
+// The model doesn't know who "Mindy" or "you" is: in the scene sentence, names become short looks ("the blonde-haired woman").
+function describe(look, sex) {
+  const hair = String(look || '').match(/\b((?:very |extremely )?(?:long|short|medium|shoulder-length)?\s*(?:wavy|curly|straight|messy)?\s*([a-z]+(?:-[a-z]+)?)\s+hair)\b/i);
+  const colour = hair ? hair[2].toLowerCase() : '';
+  const who = sex === 'boy' ? 'man' : sex === 'girl' ? 'woman' : 'person';
+  return colour && !/^(long|short|medium|wavy|curly|straight|messy)$/.test(colour) ? `the ${colour}-haired ${who}` : `the ${who}`;
+}
+export function naturalMoment(text, people = [], protagonist = '') {
+  let s = String(text || '');
+  for (const p of people) {
+    const d = describe(p.look, p.sex), first = String(p.name).split(/\s+/)[0];
+    for (const n of [p.name, first].filter((x) => x && x.length > 1)) s = s.replace(new RegExp(`\\b${n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:'s)?\\b`, 'g'), (m) => (m.endsWith("'s") ? `${d}'s` : d));
+  }
+  const me = people.find((p) => p.name === protagonist);
+  const you = me ? describe(me.look, me.sex) : 'the protagonist';
+  const STOP = /^(and|at|in|on|to|with|from|for|as|while|into|onto|by|of|the|a|an|too|both|all|again|back|close|there|here|now)$/i;
+  s = s.replace(/\byourself\b/gi, 'themselves').replace(/\byour\b/gi, `${you}'s`)
+    .replace(/\byou\s+(are|were|have|do)\b/gi, (m, v) => `${you} ${({ are: 'is', were: 'was', have: 'has', do: 'does' })[v.toLowerCase()]}`)
+    .replace(/\byou\s+([a-z]+)\b/gi, (m, v) => (STOP.test(v) || /(?:s|ed|ing|ly)$/i.test(v) ? `${you} ${v}` : `${you} ${v}${/(?:sh|ch|x|z|o)$/i.test(v) ? 'es' : 's'}`))
+    .replace(/\byou\b/gi, you);
+  return s.replace(/\bthe the\b/gi, 'the').replace(/^the /, 'The ');
+}
+
+export function planToPrompt(plan, looks = {}, { nsfw = false, protagonist = '' } = {}) {
   const people = placePeople((plan.people || []).filter((p) => p && p.name).slice(0, 6));
   const chars = people.map((p) => {
-    const look = characterCaption(faceless(undress(looks[p.name] || p.look || '', p.dress)));
+    const close = isClose(plan.camera);
+    const rawLook = faceless(undress(looks[p.name] || p.look || '', p.dress));
+    const look = characterCaption(close ? rawLook.split(',').map((x) => x.trim()).filter((x) => x && !FOOTWEAR.test(x)).join(', ') : rawLook);
     const act = p.action && p.action.tag ? `${ROLES.includes(p.action.role) ? p.action.role : 'mutual'}#${clip(p.action.tag, 40).trim()}` : null;
     // order: who (adult) → look → face (weighted, so it isn't drowned out) → gaze → state of dress → body language → interaction
     const face = weigh(tags(p.expression).join(', '), 1.3);
     const caption = [look.caption.replace(/^(girl|boy|other)(,\s*|$)/, (m0, sx, sep) => (nsfw ? `${sx}, adult${sep}` : m0)), face, ...tags(p.gaze),
-      ...tags(dressTags(p.dress, { explicit: nsfw, sex: look.sex })), ...tags(p.clothing), weigh(tags(p.pose).join(', '), 1.15), act].filter(Boolean).join(', ').slice(0, 1000);
-    return { name: p.name, sex: look.sex, caption, x: p.x, y: 0.5 };
+      ...tags(dressTags(p.dress, { explicit: nsfw, sex: look.sex })), ...tags(p.clothing), weigh(tags(p.pose).join(', '), 1.15), act].filter(Boolean).join(', ');
+    // dressed people in an explicit picture keep their clothes on (each character has its own negative prompt)
+    const uc = nsfw && (!p.dress || p.dress === 'dressed') ? 'nude, naked, topless, bottomless, nipples, exposed breasts, pussy, penis, undressing' : '';
+    return { name: p.name, sex: look.sex, caption: dedupeTags(caption).slice(0, 1000), uc, x: p.x, y: 0.5, look: rawLook };
   });
   const actionTags = [...new Set(people.map((p) => p.action?.tag && clip(p.action.tag, 40).trim()).filter(Boolean))];
   const penetrative = nsfw && plan.sex && /\b(sex|vaginal|anal|penetration|penis in vagina|cowgirl sex|missionary sex|doggystyle sex|pronebone sex)\b/.test(String(plan.sex.act));
@@ -142,8 +186,10 @@ export function planToPrompt(plan, looks = {}, { nsfw = false } = {}) {
     ...sexTags, ...extraTags,
     ...tags(plan.setting), ...tags(plan.camera), ...tags(plan.lighting), ...tags(plan.mood), ...tags(plan.motion), ...actionTags,
   ].filter(Boolean).join(', ');
-  const natural = clip(plan.natural || plan.moment || '', 300).replace(/\s+/g, ' ').trim();
-  return { base: natural ? `${base}. ${natural}` : base, chars };
+  const natural = naturalMoment(clip(plan.natural || plan.moment || '', 300).replace(/\s+/g, ' ').trim(), chars.map((c) => ({ name: c.name, sex: c.sex, look: c.look })), protagonist);
+  for (const c of chars) delete c.look;
+  const clean = dedupeTags(base);
+  return { base: natural ? `${clean}. ${natural}` : clean, chars };
 }
 
 // Never in any picture: anything child-like or non-consensual (stripped from every plan, whatever the planner wrote).

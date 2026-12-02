@@ -169,7 +169,7 @@ test('image render from a plan: per-person captions with role#action, positions 
   assert.deepEqual(j.who, ['Bianca Ruiz', 'Ash']); assert.equal(j.usedReference, false);
   const p = JSON.parse(calls.find((c) => c.url.includes('generate-image')).opts.body);
   assert.equal(p.model, 'nai-diffusion-4-5-full');
-  assert.match(p.input, /^2girls, campus quad, rain, cowboy shot, grabbing another's wrist\. Bianca grips Ash by the wrist\./);
+  assert.match(p.input, /^2girls, campus quad, rain, cowboy shot, grabbing another's wrist\. The black-haired woman grips the silver-haired woman by the wrist\./);
   assert.deepEqual(p.parameters.v4_prompt.caption.char_captions.map((c) => [c.char_caption, c.centers[0].x]), [
     ["girl, adult woman, long black hair, leather jacket, 1.3::angry::, 1.15::leaning forward::, source#grabbing another's wrist", 0.3],
     ["girl, silver hair, scar over left eye, grey cloak, 1.3::surprised::, target#grabbing another's wrist", 0.7]]);
@@ -722,7 +722,7 @@ test('pictures: explicit only when asked for and everyone shown is an adult', as
     cast: [{ name: 'Mindy Knowles', imagePrompt: '1girl, blonde' }], ...body })); const j = await r.json(); return { j, n: neg(calls.find((c) => c.url.includes('generate-image'))) }; };
   let { j, n } = await go({ nsfw: true, ages: { 'Mindy Knowles': 19 } });
   assert.equal(j.nsfw, true); assert.ok(!n.startsWith('nsfw') && n.includes('loli') && n.includes('bad proportions'));
-  assert.ok(j.prompt.startsWith('nsfw, 1girl') && j.prompt.endsWith('masterpiece, best quality, highly detailed, absurdres, very aesthetic, no text'), j.prompt);
+  assert.ok(j.prompt.startsWith('nsfw, 1girl') && j.prompt.endsWith('very aesthetic, masterpiece, no text'), j.prompt);
   assert.match(j.characters[0].caption, /^girl, adult, blonde/);
   ({ j, n } = await go({ nsfw: true, ages: {} })); // age not set → safe
   assert.equal(j.nsfw, false); assert.ok(n.startsWith('nsfw, nude'));
@@ -1434,4 +1434,39 @@ test('author\'s note: the story note is tone only; each character gets their own
   assert.match(asked, /author's note for ONE character/); assert.match(asked, /Character: Bianca Ruiz/);
   assert.doesNotMatch(asked, /Honesty 16|Their traits/); assert.match(asked, /never mention traits, scores, numbers or stats/); assert.match(asked, /How they talk \(sample lines\): Touch her and you die\./);
   assert.doesNotMatch(asked, /Mindy/);
+});
+
+test('pictures, tuned for V4.5: official quality and negative presets, names become looks, no shoes in close shots, no repeats, tall for close shots, dressed people stay dressed', async () => {
+  const looks = { Janice: '1girl, long wavy red hair, green eyes, black leather jacket, ankle boots', 'Mindy Knowles': '1girl, blonde hair, pink hoodie, white sneakers' };
+  globalThis.planJson = { moment: 'Mindy hugs you in the rain', setting: 'street, rain, night', camera: 'cowboy shot', motion: 'rain', people: [{ name: 'Mindy', position: 'left', expression: 'happy, smile' }, { name: 'Janice', position: 'right' }] };
+  calls = [];
+  try {
+    const r = await image(req('/api/image', 'good', { action: 'render', kind: 'scene', text: 'x', character: { name: 'Janice' }, looks, cast: [{ name: 'Mindy Knowles', imagePrompt: looks['Mindy Knowles'] }] }));
+    assert.equal(r.status, 200);
+    const p = JSON.parse(calls.find((c) => c.url.includes('generate-image')).opts.body);
+    assert.match(p.input, /\. The blonde-haired woman hugs the red-haired woman in the rain, /);
+    assert.equal((p.input.match(/\brain\b/g) || []).length, 2, 'setting "rain" once + the sentence');
+    assert.match(p.input, /location, very aesthetic, masterpiece, no text$/);
+    assert.match(p.parameters.negative_prompt, /very displeasing, .*multiple views, .*mismatched pupils, glowing eyes, bad anatomy/);
+    assert.doesNotMatch(p.parameters.negative_prompt, /normal quality/);
+    assert.deepEqual([p.parameters.width, p.parameters.height], [832, 1216], 'close two-shot is tall');
+    const caps = p.parameters.v4_prompt.caption.char_captions.map((c) => c.char_caption).join(' | ');
+    assert.doesNotMatch(caps, /sneakers|boots/);
+  } finally { globalThis.planJson = null; }
+  // explicit: the dressed one gets their own negative prompt
+  globalThis.planJson = { moment: 'x', setting: 'bedroom', camera: 'full body', people: [{ name: 'Mindy', dress: 'nude' }, { name: 'Janice', dress: 'dressed' }, { name: 'Janice', dress: 'dressed' }] };
+  calls = [];
+  try {
+    await image(req('/api/image', 'good', { action: 'render', kind: 'scene', text: 'x', nsfw: true, ages: { 'Mindy Knowles': 25 }, protagonist: 'Janice', protagonistAge: 30, character: { name: 'Janice' }, looks, cast: [{ name: 'Mindy Knowles', imagePrompt: looks['Mindy Knowles'] }] }));
+    const p = JSON.parse(calls.find((c) => c.url.includes('generate-image')).opts.body);
+    const ucs = p.parameters.characterPrompts.map((c) => c.uc);
+    assert.equal(ucs[0], ''); assert.match(ucs[1], /^nude, naked, topless/);
+    assert.equal(p.parameters.v4_negative_prompt.caption.char_captions[1].char_caption, ucs[1]);
+    assert.deepEqual([p.parameters.width, p.parameters.height], [1216, 832], 'wide shot is wide');
+  } finally { globalThis.planJson = null; }
+  // manga keeps its screentones; very long prompts are trimmed to fit
+  const { fitBudget } = await import('../netlify/functions/image.mjs');
+  const chars = [{ caption: 'girl, ' + Array.from({ length: 300 }, (_, i) => `tag${i}`).join(', ') + ', 1.3::smile::' }];
+  fitBudget('1girl, room. A long sentence here, style', chars);
+  assert.ok(chars[0].caption.length / 3.2 < 480 && chars[0].caption.endsWith('1.3::smile::'));
 });
