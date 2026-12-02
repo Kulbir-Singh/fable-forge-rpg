@@ -1496,3 +1496,9 @@ test('scene record: the bookkeeper updates it from the current one, the narrator
     assert.match(JSON.stringify(calls.at(-1).opts.body), /The scene record .*place: dorm hallway\. doing — you: holding a candle/);
   } finally { globalThis.planJson = null; }
 });
+
+test('flirty mood: the scene guide lets attracted adults get provocative; other moods don\'t', async () => {
+  const { sceneGuide } = await import('../netlify/lib/game.mjs');
+  assert.match(sceneGuide({ place: 'bar', mood: 'flirty, warm' }, { protagonist: 'Janice' }), /The mood is flirty: adult characters who are drawn to the protagonist/);
+  assert.doesNotMatch(sceneGuide({ place: 'bar', mood: 'tense' }, { protagonist: 'Janice' }), /flirty/);
+});

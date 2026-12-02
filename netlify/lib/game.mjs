@@ -725,7 +725,10 @@ export function sceneGuide(state, { cast = [], protagonist = '', heroOutfit = ''
   const head = [state.place && `Place: ${clip(state.place, 90)}`, state.time && `Time: ${clip(state.time, 40)}`, state.mood && `Mood: ${clip(state.mood, 40)}`].filter(Boolean).join(' · ');
   const threads = (state.threads || []).slice(0, 5).map((t) => `- ${clip(t, 140)}`);
   return `[Where things stand right now — continue from exactly this (it overrides older details in the history):\n${head ? `${head}\n` : ''}In the scene:\n${me}\n${who.join('\n') || '- nobody else'}\n` +
-    `${threads.length ? `Still unresolved:\n${threads.join('\n')}\n` : ''}Nobody changes clothes, place or what they hold without the story showing it.]`;
+    `${threads.length ? `Still unresolved:\n${threads.join('\n')}\n` : ''}` +
+    (/\b(flirt\w*|romantic|teas\w*|heated|sultry|intimate|steamy|sexy|seductive|charged|sensual|suggestive)\b/i.test(String(state.mood || ''))
+      ? 'The mood is flirty: adult characters who are drawn to the protagonist let it show in what they say — teasing, innuendo, bold or provocative lines in their own voice.\n' : '') +
+    'Nobody changes clothes, place or what they hold without the story showing it.]';
 }
 
 export function ledgerMessages({ protagonist, heroOutfit = '', cast = [], passage, action, judge, beats = null, surprise = '', state = null }) {

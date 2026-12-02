@@ -3616,6 +3616,17 @@ function notableTraits(vals) {
   const list = Object.entries(vals).filter(([, v]) => v >= 13 || v <= 7).sort((a, b) => Math.abs(b[1] - 10) - Math.abs(a[1] - 10)).slice(0, 5);
   return list.map(([n, v]) => `${word(v)} ${n} (${v}${desc(n) ? ` — ${desc(n).toLowerCase()}` : ''})`).join('; ');
 }
+const FLIRTY = /\b(flirt\w*|romantic|teas\w*|heated|sultry|intimate|steamy|sexy|seductive|charged|tender|playful|horny|lustful|aroused|suggestive|sensual)\b/i;
+const flirtyNow = () => FLIRTY.test(sceneState()?.mood || '') || !!S.moment;
+function forwardness(e) {
+  if (!spicy() || !isAdult(e) || !youAdult()) return '';
+  const st = npcStats(e) || {}, pull = Math.max(Number(st.attraction) || 0, Number(st.affection) || 0);
+  if (!flirtyNow() || pull < 5) return '';
+  const tr = e.traits ? npcTraits(e) : {}, bold = ['Courage', 'Charisma', 'Confidence', 'Boldness'].some((k) => (tr[k] ?? 10) >= 13);
+  const shy = ['Composure', 'Confidence', 'Courage'].some((k) => (tr[k] ?? 10) <= 7) || /\bshy|timid|reserved|awkward\b/i.test(e.text || '');
+  const how = shy ? 'it slips out — a bold line, then a blush or a nervous laugh' : bold || pull >= 8 ? 'says it straight, with a look that means it' : 'teases and tests the waters';
+  return ` In this flirty mood they're drawn to you (${pull >= 8 ? 'strongly' : 'clearly'}) and susceptible to saying provocative things — innuendo, bold compliments, dares, a suggestive remark — in their own voice: ${how}.`;
+}
 function castNote(extra = []) {
   if (!castNoteOn() || !S.char) return '';
   const names = new Set([...npcs().filter((e) => e.present).map((e) => e.name), ...extra.filter(Boolean)]);
@@ -3624,12 +3635,13 @@ function castNote(extra = []) {
     const about = firstSentences(fillNames(e.text, S.char.name, e.name));
     const traits = S.traits.length && e.traits ? notableTraits(npcTraits(e)) : '';
     const voice = String(e.speech || '').split(/\n+/).map((x) => x.trim()).filter(Boolean).slice(0, 2).map((x) => fillNames(x, S.char.name, e.name)).join(' / ');
-    if (e.note) return `- ${e.name}: ${fillNames(e.note, S.char.name, e.name).replace(/\s*\n\s*/g, ' ')}${traits ? `\n  Their traits right now (these change over time): ${traits}.` : ''}`;
-    return `- ${e.name}: ${about}${traits ? ` Traits that should show in what they say and do: ${traits}.` : ''}${voice ? ` How they talk: ${voice}` : ''}`;
+    const fw = forwardness(e);
+    if (e.note) return `- ${e.name}: ${fillNames(e.note, S.char.name, e.name).replace(/\s*\n\s*/g, ' ')}${traits ? `\n  Their traits right now (these change over time): ${traits}.` : ''}${fw ? `\n ${fw}` : ''}`;
+    return `- ${e.name}: ${about}${traits ? ` Traits that should show in what they say and do: ${traits}.` : ''}${voice ? ` How they talk: ${voice}` : ''}${fw}`;
   });
   const mine = S.traits.length ? notableTraits(Object.fromEntries(S.traits.map((t) => [t.name, t.value]))) : '';
   if (!lines.length && !mine) return '';
-  return [lines.length ? `Play the characters in this scene true to who they are — their dialogue, word choice, rhythm and behaviour come from this:\n${lines.join('\n')}\nEach keeps a distinct voice; high and low traits shape how they act and speak (a cunning one deflects and hints, a shy one hesitates, a bold one interrupts).` : '',
+  return [lines.length ? `Play the characters in this scene true to who they are — their dialogue, word choice, rhythm and behaviour come from this:\n${lines.join('\n')}\nEach keeps a distinct voice; high and low traits shape how they act and speak (a cunning one deflects and hints, a shy one hesitates, a bold one interrupts).\nMake them feel like real people: they talk the way people actually talk (contractions, half-finished sentences, interrupting, changing the subject, slang that fits them), say less than they feel and let subtext carry it, react to exactly what was just said or done, have their own wants and moods that don't revolve around the protagonist, and are allowed to be petty, wrong, funny, rude or contradictory. No speeches, no explaining their feelings outright, no everyone-agrees-politely.${flirtyNow() ? ' The mood right now is flirty: let the attraction show in what they say — the adults who are into the protagonist get bolder and more suggestive than they would otherwise.' : ''}` : '',
     mine ? `The protagonist (${S.char.name}): ${mine}. Let these colour how their actions come across and how others read them — never decide for them.` : ''].filter(Boolean).join('\n');
 }
 
