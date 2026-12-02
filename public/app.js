@@ -85,6 +85,8 @@ const settings = {
   set paintNew(v) { try { localStorage.setItem('ff_paintnew', v ? '1' : '0'); } catch {} },
   get wardrobe() { try { return localStorage.getItem('ff_wardrobe') !== 'off'; } catch { return true; } },
   set wardrobe(v) { try { localStorage.setItem('ff_wardrobe', v ? 'on' : 'off'); } catch {} },
+  get vn() { try { return localStorage.getItem('ff_vn') === '1'; } catch { return false; } },
+  set vn(v) { try { localStorage.setItem('ff_vn', v ? '1' : '0'); } catch {} },
   get bubbles() { try { return localStorage.getItem('ff_bubbles') !== 'off'; } catch { return true; } },
   set bubbles(v) { try { localStorage.setItem('ff_bubbles', v ? 'on' : 'off'); } catch {} },
   get chapters() { try { return localStorage.getItem('ff_chplan') !== 'off'; } catch { return true; } },
@@ -1180,7 +1182,7 @@ function drawStory() {
   } else if (pr) {
     composer = rollCard(pr);
   } else {
-    composer = composerBox();
+    composer = settings.vn && S.messages.length ? null : composerBox();
   }
   const fresh = (S.pendingIntro || []).filter((n) => S.lore.some((l) => l.name === n && !l.present));
   return h('section', { class: 'storyview' },
@@ -1193,7 +1195,148 @@ function drawStory() {
         h('button', { class: 'ghost small', onclick: () => { S.pendingIntro = []; draw(); } }, 'Later'))) : null,
     h('div', { id: 'scroller', class: 'scroller', onpointerdown: maybeRead,
       onscroll: (e) => { e.currentTarget.dataset.atEnd = nearBottom() ? '1' : '0'; onUserScroll(); if (!S.live) maybeRead(e); } }, doc),
-    h('div', { class: 'dock' }, composer));
+    h('div', { class: 'dock' }, composer),
+    settings.vn && S.messages.length ? vnView() : null);
+}
+
+// ---------- 🎬 visual-novel mode ----------
+// The picture fills the screen; the passage plays out one line at a time in a box at the bottom, with a name plate
+// and face for whoever is talking. Tap the right side for the next line, the left side to go back.
+// At the end of the latest passage the box turns into the action bar.
+// Split a passage into narration and quoted lines, and work out who says each line: a name tag after it
+// ("…," Mindy says), "you say", a pronoun tag (→ the last person named), or a name in the sentence before it.
+const VN_SAY = '(?:says?|said|asks?|asked|whispers?|whispered|murmurs?|murmured|mutters?|muttered|snaps?|snapped|laughs?|laughed|calls?|called|replies|replied|adds?|added|teases?|teased|purrs?|purred|breathes?|breathed|shouts?|shouted|yells?|yelled|grins?|grinned|smirks?|smirked|sighs?|sighed|hums?|hummed|admits?|admitted|insists?|insisted|answers?|answered|continues?|continued|offers?|offered|tells?|told|cries|cried|groans?|groaned|giggles?|giggled|scoffs?|scoffed|snorts?|snorted|hisses?|hissed|repeats?|repeated|blurts?|blurted|manages?|managed|counters?|countered|whines?|whined|demands?|demanded|pleads?|pleaded|chimes?|chimed|states?|stated|mouths?|mouthed)';
+function vnSplit(text) {
+  const people = npcs().map((l) => ({ name: l.name, words: [...new Set([l.name, ...String(l.name).split(/\s+/).filter((w) => w.length > 2), ...(l.keys || [])])].filter(Boolean) }));
+  const esc = (w) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const named = (str) => { // [{at, name}] in order
+    const hits = [];
+    for (const p of people) for (const w of p.words) { const re = new RegExp(`(^|[^\\p{L}])${esc(w)}(?=$|[^\\p{L}])`, 'giu'); let k; while ((k = re.exec(str))) hits.push({ at: k.index, name: p.name }); }
+    return hits.sort((a, b) => a.at - b.at);
+  };
+  const out = []; let lastNamed = null;
+  for (const para of String(text || '').split(/\n+/)) {
+    const re = /[“"]([^”"]+)[”"]/g; let last = 0, k, speaker = null;
+    while ((k = re.exec(para))) {
+      const before = para.slice(last, k.index);
+      if (before.trim()) { out.push([before]); const n = named(before).at(-1); if (n) lastNamed = n.name; }
+      const after = para.slice(k.index + k[0].length, k.index + k[0].length + 90);
+      const prevSentence = (para.slice(0, k.index).split(/(?<=[.!?…]["”’)]?)\s+/).filter((x) => x.trim()).at(-1)) || '';
+      let who = null;
+      for (const p of people) for (const w of p.words) if (!who && new RegExp(`^\\s*[,.!?—–-]*\\s*${esc(w)}\\s+(?:\\w+ly\\s+)?${VN_SAY}\\b`, 'iu').test(after)) who = p.name;
+      if (!who && new RegExp(`^\\s*[,.!?—–-]*\\s*you\\s+(?:\\w+ly\\s+)?${VN_SAY}\\b`, 'i').test(after)) who = S.char?.name;
+      if (!who && new RegExp(`^\\s*[,.!?—–-]*\\s*(?:she|he|they)\\s+(?:\\w+ly\\s+)?${VN_SAY}\\b`, 'i').test(after)) who = speaker || lastNamed;
+      if (!who && prevSentence) { const n = named(prevSentence).at(-1); if (n) who = n.name; else if (/^\s*you\b/i.test(prevSentence) && !/^\s*you\s+(?:hear|see|notice|watch|catch|overhear)\b/i.test(prevSentence)) who = S.char?.name; }
+      if (!who) who = speaker; // the same person keeps talking in this paragraph
+      if (who && who !== S.char?.name) lastNamed = who;
+      speaker = who;
+      out.push([k[1].trim(), who || null]);
+      last = k.index + k[0].length;
+    }
+    if (para.slice(last).trim()) { out.push([para.slice(last)]); const n = named(para.slice(last)).at(-1); if (n) lastNamed = n.name; }
+  }
+  return out;
+}
+function vnBeats(m) {
+  if (!m) return [];
+  if (m.role === 'player') {
+    const t = String(m.text || '').replace(/^>\s*/, '');
+    return [{ who: m.meta?.kind === 'story' ? null : S.char?.name, text: t, you: true }];
+  }
+  const out = [];
+  const sentences = (t) => t.match(/[^.!?…]+(?:[.!?…]+["”’)]*|$)\s*/g) || [t];
+  const narr = (t) => {
+    const text = t.replace(/\s+/g, ' ').trim(); if (!text || !/[\p{L}\p{N}]/u.test(text)) return;
+    const prev = out.at(-1);
+    if (prev?.line && !prev.tag && text.length <= 60 && /^[a-z,—–-]/.test(text)) { prev.tag = text; return; } // "she whispers."
+    let buf = '';
+    for (const sn of sentences(text)) { if (buf && (buf + sn).length > 230) { out.push({ who: null, text: buf.trim() }); buf = ''; } buf += sn; }
+    if (buf.trim()) out.push({ who: null, text: buf.trim() });
+  };
+  for (const [para, who] of vnSplit(m.text)) who === undefined ? narr(para) : out.push({ who, text: `“${para}”`, line: true });
+  // consecutive lines from the same speaker with no narration between them share a box
+  const merged = [];
+  for (const b of out) {
+    const p = merged.at(-1);
+    if (p?.line && b.line && p.who === b.who && !p.tag && (p.text + b.text).length < 230) p.text = `${p.text.slice(0, -1)} ${b.text.slice(1)}`;
+    else merged.push({ ...b });
+  }
+  return merged.length ? merged : [{ who: null, text: m.text || '…' }];
+}
+const vnList = () => S.messages.filter((m) => m.role === 'narrator' || (m.role === 'player' && m.text));
+function vnState() {
+  const list = vnList(), lastN = [...list].reverse().find((m) => m.role === 'narrator');
+  const v = (S.vn ||= {});
+  if (v.char !== S.char?.id) Object.assign(v, { char: S.char?.id, msgId: lastN?.id, beat: 0, seen: lastN?.id });
+  // a new passage arrived → start it from its first line
+  if (lastN && v.seen !== lastN.id && !S.live) Object.assign(v, { msgId: lastN.id, beat: 0, seen: lastN.id });
+  let i = list.findIndex((m) => m.id === v.msgId);
+  if (i < 0) { i = list.length - 1; v.msgId = list[i]?.id; v.beat = 0; }
+  const beats = vnBeats(list[i]);
+  v.beat = Math.max(0, Math.min(v.beat, beats.length - 1));
+  return { v, list, i, m: list[i], beats };
+}
+function vnStep(dir) {
+  const { v, list, i, beats } = vnState();
+  if (dir > 0) {
+    if (v.beat < beats.length - 1) v.beat++;
+    else if (i < list.length - 1) { v.msgId = list[i + 1].id; v.beat = 0; }
+    else return; // already at the end
+  } else {
+    if (v.beat > 0) v.beat--;
+    else if (i > 0) { v.msgId = list[i - 1].id; v.beat = vnBeats(list[i - 1]).length - 1; }
+  }
+  draw();
+}
+// the picture for a passage: its own, or the most recent one before it
+function vnPicture(i, list) {
+  for (let k = i; k >= 0; k--) {
+    const p = S.images.filter((x) => x.kind === 'scene' && x.message_id === list[k].id && !list[k].meta?.selfies?.[x.id]).at(-1);
+    if (p) return { p, own: k === i };
+  }
+  return { p: null, own: false };
+}
+function vnView() {
+  const { v, list, i, m, beats } = vnState();
+  const b = beats[v.beat] || { text: '' };
+  const atEnd = i === list.length - 1 && v.beat >= beats.length - 1;
+  const { p, own } = vnPicture(i, list);
+  if (p && !p.url) ensureImage(p).then(() => draw()).catch(() => {});
+  const who = b.who && !b.you ? b.who : b.you && b.who ? b.who : null;
+  const pr = pendingRoll();
+  const tapZone = (ev) => {
+    if (ev.target.closest('button, textarea, input, select, .vnbar')) return;
+    const r = ev.currentTarget.getBoundingClientRect();
+    vnStep(ev.clientX - r.left < r.width * 0.3 ? -1 : 1);
+  };
+  return h('div', { class: 'vn', onclick: tapZone },
+    p?.url ? h('div', { class: 'vnbg', style: `background-image:url("${p.url}")` }) : null,
+    p?.url ? h('img', { class: 'vnpic', src: p.url, alt: 'Scene' }) : h('div', { class: 'vnpic vnempty' }, S.painting ? '🎨 Painting the scene…' : ''),
+    h('div', { class: 'vntop' },
+      h('button', { class: 'vnbtn', 'aria-label': 'Leave visual-novel mode', onclick: () => { settings.vn = false; draw(); } }, '✕'),
+      h('span', { class: 'vnpos' }, `${i + 1}/${list.length}`),
+      S.painting ? h('span', { class: 'vnpos' }, '🎨 painting…') : null,
+      !own && m?.role === 'narrator' && !S.painting && !S.busy ? h('button', { class: 'vnbtn', 'aria-label': 'Picture this moment', onclick: () => pictureScene(m, { quiet: true }) }, '📸') : null,
+      h('button', { class: 'vnbtn', 'aria-label': 'Read this line aloud', onclick: () => readAloud(b.text.replace(/^“|”$/g, '')) }, '🔊'),
+      !S.busy && S.messages.length ? h('button', { class: 'vnbtn', 'aria-label': 'Undo', onclick: undoLast }, '↶') : null,
+      redoTop() && !S.busy ? h('button', { class: 'vnbtn', 'aria-label': 'Redo', onclick: redoLast }, '↷') : null),
+    h('div', { class: `vnbox${b.line ? ' talk' : ''}${b.you ? ' you' : ''}` },
+      who ? h('div', { class: 'vnname' }, face(who), h('span', {}, who === S.char?.name ? `${who} (you)` : who.split(/\s+/)[0])) : null,
+      h('div', { class: 'vnscroll' },
+      h('div', { class: 'vntext', key: `${v.msgId}:${v.beat}` }, b.text, b.tag ? h('span', { class: 'vntag' }, ` ${b.tag}`) : null),
+      S.live ? h('div', { class: 'vnbar' }, h('span', { class: 'muted' }, '✦ The narrator is writing…'), h('button', { class: 'ghost small', onclick: cancelGeneration }, '■ Stop'))
+      : S.busy ? h('div', { class: 'vnbar' }, h('span', { class: 'muted' }, 'Working…'))
+      : atEnd && pr ? h('div', { class: 'vnbar' }, h('button', { onclick: () => { settings.vn = false; draw(); } }, '🎲 A crucial moment — choose your move'))
+      : atEnd ? h('div', { class: 'vnbar' },
+          h('div', { class: 'vnmodes' }, ...[['do', 'Do'], ['say', 'Talk']].map(([k, l]) => h('button', { class: `chip pick${S.inputMode === k ? ' on' : ''}`, onclick: () => { S.draft = val('action'); S.inputMode = k; draw(); } }, l)),
+            S.talkTo ? h('span', { class: 'muted small' }, `with ${S.talkTo.split(/\s+/)[0]}`) : null),
+          h('div', { class: 'row' },
+            h('textarea', { id: 'action', rows: 1, value: S.draft || '', placeholder: S.inputMode === 'say' ? 'What do you say?' : 'What do you do?',
+              oninput: (e) => { S.draft = e.target.value; },
+              onkeydown: (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } } }),
+            h('button', { onclick: send }, '➜'),
+            h('button', { class: 'ghost', title: 'Continue the story', onclick: () => runTurn('continue') }, '⏵')))
+      : h('div', { class: 'vnhint' }, v.beat < beats.length - 1 || i < list.length - 1 ? '▼' : ''))));
 }
 
 // ---- reading mode: fold the header, tabs and message box away while reading ----
@@ -4776,6 +4919,7 @@ function storyBar() {
           : h('span', { class: 'muted small' }, S.char.genre)),
       h('button', { class: 'tool addchar scenepic', 'aria-label': 'Picture this scene', title: 'Picture this scene', disabled: !!S.painting || S.busy, onclick: () => pictureScene() }, S.painting === 'scene' ? '⏳' : '📸'),
       h('button', { class: 'tool addchar', 'aria-label': 'Add a character', title: 'Add a character', onclick: () => openAddCharacter() }, '＋'),
+      S.messages.length ? h('button', { class: 'tool addchar', 'aria-label': 'Visual-novel mode', title: 'Visual-novel mode: full-screen picture, one line at a time', onclick: () => { settings.vn = true; S.vn = null; draw(); } }, '🎬') : null,
       h('button', { class: 'tool', 'aria-expanded': String(!!S.barOpen), onclick: () => { S.barOpen = !S.barOpen; draw(); } }, S.barOpen ? 'Close ▴' : 'Traits ▾'),
       h('button', { class: 'tool sbmenu', 'aria-label': 'Show menu and tabs', onclick: () => setReading(false) }, '☰')),
     S.barOpen ? h('div', { class: 'sbpanel' },
