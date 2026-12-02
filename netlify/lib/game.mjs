@@ -513,7 +513,7 @@ export function sanitizeJudgement(j, traits = [], lore = [], names = []) {
   // story characters' own traits (they have the protagonist's trait names): only clear shifts from what they did
   const npcTraitChanges = {};
   for (const [n, st] of Object.entries(j?.npcTraits || {})) {
-    const l = lore.find((x) => x.npc && normKey(x.npc) === normKey(n) && (!names.length || names.some((m) => normKey(m) === normKey(x.npc))));
+    const l = lore.find((x) => x.npc && normKey(x.npc) === normKey(n));
     if (!l || !st || typeof st !== 'object') continue;
     for (const [k, v] of Object.entries(st)) { const t = findTrait(traits, k); const d = clampDelta(v); if (t && d) (npcTraitChanges[l.npc] ||= {})[t.name] = d; }
   }

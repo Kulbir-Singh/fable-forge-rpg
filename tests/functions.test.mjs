@@ -1502,3 +1502,16 @@ test('flirty mood: the scene guide lets attracted adults get provocative; other 
   assert.match(sceneGuide({ place: 'bar', mood: 'flirty, warm' }, { protagonist: 'Janice' }), /The mood is flirty: adult characters who are drawn to the protagonist/);
   assert.doesNotMatch(sceneGuide({ place: 'bar', mood: 'tense' }, { protagonist: 'Janice' }), /flirty/);
 });
+
+test('character traits only change for people who were in the scene, never for someone merely mentioned', async () => {
+  scripted = 'Mindy lies to the guard. You think of how Bianca would have punched him.';
+  globalThis.ledgerReply = { here: ['Mindy Knowles'], npcTraits: { 'Mindy Knowles': { Greed: 1 }, 'Bianca Ruiz': { Courage: 2 } } };
+  try {
+    const lore = [{ name: 'Mindy Knowles', npc: 'Mindy Knowles', stats: { trust: 5 } }, { name: 'Bianca Ruiz', npc: 'Bianca Ruiz', stats: { trust: 5 } }];
+    const ev = await readEvents(await turn(req('/api/turn', 'good', { mode: 'act', input: '> I watch Mindy.', traits, lore,
+      cast: [{ name: 'Mindy Knowles', present: true }, { name: 'Bianca Ruiz', present: false }] })));
+    const done = ev.at(-1);
+
+    assert.ok(!done.npcTraitChanges?.['Bianca Ruiz'], JSON.stringify({ t: done.npcTraitChanges, cast: done.cast }));
+  } finally { globalThis.ledgerReply = null; }
+});

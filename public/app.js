@@ -1534,7 +1534,9 @@ async function runTurn(mode, opts = {}) {
     if (mode === 'act' || mode === 'roll' || contChanges) {
       const npcFlat = {};
       for (const [npc, st] of Object.entries(done.npcChanges || {})) for (const [k, v] of Object.entries(st)) npcFlat[`${npc} · ${k}`] = v;
-      for (const [npc, st] of Object.entries(done.npcTraitChanges || {})) for (const [k, v] of Object.entries(st)) npcFlat[`${npc}${NPC_TRAIT_KEY}${k}`] = v;
+      // only people who were actually in the scene (here now, or here earlier in this passage before leaving)
+      const wasHere = new Set([...npcs().filter((e) => e.present).map((e) => e.name), ...(done.cast?.left || []), ...(opts.talkTo ? [opts.talkTo] : [])]);
+      for (const [npc, st] of Object.entries(done.npcTraitChanges || {})) if (wasHere.has(npc)) for (const [k, v] of Object.entries(st)) npcFlat[`${npc}${NPC_TRAIT_KEY}${k}`] = v;
       const applied = await applyTraitChanges({ ...(done.traitChanges || {}), ...npcFlat }, +1);
       const r = meta.roll;
       const summary = mode === 'roll' ? (r?.reason || 'Crucial roll') : contChanges ? '(the story continued)' : input;

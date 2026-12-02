@@ -348,6 +348,10 @@ export default async (req) => {
         if (reward?.trait) { const t = findTrait(traits, reward.trait); if (t) traitChanges = { ...traitChanges, [t.name]: Math.max(1, Number(traitChanges[t.name]) || 0) }; }
         if (reward?.npc) { const st = lore.find((l) => l.npc === reward.npc)?.stats || {}; const k = Object.keys(st).find((x) => /affection|trust|friend/i.test(x)) || 'affection';
           npcChanges[reward.npc] = { ...(npcChanges[reward.npc] || {}), [k]: Math.max(1, Number(npcChanges[reward.npc]?.[k]) || 0) }; }
+        // a character's own traits only shift from what they did HERE: in the scene during this passage (there at the start or
+        // arrived during it), or the one you spoke to directly — never someone merely mentioned or remembered
+        const inScene = new Set([...cast.filter((c) => c.present).map((c) => c.name), ...(seg.scene?.present || []), ...(castUpdate.entered || []), ...(talkTo ? [talkTo] : [])]);
+        for (const n of Object.keys(npcTraitChanges)) if (!inScene.has(n)) delete npcTraitChanges[n];
         send({ type: 'done', narrative: seg.narrative, ...(cut ? { cut: true } : {}), ...(reward ? { reward } : {}), ...(roll?.luck ? { usedLuck: true } : {}), rollRequest: seg.rollRequest, traitChanges, npcChanges, ...(Object.keys(npcTraitChanges).length ? { npcTraitChanges } : {}), involved: affected, source,
           cast: castUpdate, scene, outfits: seg.outfits, ...(spice && spice.heat !== 'fade' && seg.moment ? { moment: seg.moment } : {}), ...(spice && spice.heat !== 'fade' && seg.actions?.length ? { actions: seg.actions } : {}) });
       } catch (e) {
