@@ -72,6 +72,8 @@ const settings = {
   get castVoices() { try { return localStorage.getItem('ff_castvoices') !== '0'; } catch { return true; } },
   set castVoices(v) { try { localStorage.setItem('ff_castvoices', v ? '1' : '0'); } catch {} },
   get deviceNarrator() { try { return localStorage.getItem('ff_devnarr') || ''; } catch { return ''; } },
+  get paragraphs() { try { return localStorage.getItem('ff_paras') || 'short'; } catch { return 'short'; } },
+  set paragraphs(v) { try { localStorage.setItem('ff_paras', v); } catch {} },
   get passageLength() { try { return localStorage.getItem('ff_plen') || 'medium'; } catch { return 'medium'; } },
   set passageLength(v) { try { localStorage.setItem('ff_plen', v); } catch {} },
   get readSpeed() { try { return Number(localStorage.getItem('ff_rspeed')) || 1; } catch { return 1; } },
@@ -1113,7 +1115,7 @@ function drawStory() {
     }
     if (m.meta?.kind === 'story') { // text the player wrote into the story
       doc.append(selectable(m, h('div', { class: 'seg narrator mine' },
-        editing ? editorFor(m) : h('div', { class: 'prose' }, m.text),
+        editing ? editorFor(m) : h('div', { class: 'prose' }, displayText(m.text)),
         !editing ? passageTools(m, isLast, [h('span', { class: 'muted small' }, '✍ your text')]) : null)));
       return;
     }
@@ -1125,7 +1127,7 @@ function drawStory() {
       m.meta?.roll ? h('div', { class: `roll ${outcomeClass(m.meta.roll.outcome)}` }, rollLine(m.meta.roll),
         m.meta.roll.reason ? h('div', { class: 'muted small' }, m.meta.roll.reason) : null) : null,
       m.meta?.event ? h('div', { class: `event${/^\p{Extended_Pictographic}/u.test(m.meta.event) ? ' bonus' : ''}` }, evLabel(m.meta.event)) : null,
-      editing ? editorFor(m) : h('div', { class: 'prose' }, m.text),
+      editing ? editorFor(m) : h('div', { class: 'prose' }, displayText(m.text)),
       // pictures go under the passage they show
       S.paintingFor === m.id ? h('div', { class: 'painting muted small' }, h('span', { class: 'spin' }, '🎨'), ' Painting this scene…') : null,
       ...pics.map((p) => !p.url ? lazyPic(p) : h('figure', { class: `artwrap${spice().art && !(S.revealed || new Set()).has(p.id) ? ' veiled' : ''}`,
@@ -1609,7 +1611,7 @@ async function runTurn(mode, opts = {}) {
           ...(S.char ? { spice: { heat: spice().heat } } : {}),
           ...(spicy() ? { initiativeChance: spice().initiative, initiative: npcs().filter((l) => isAdult(l) && sparkOf(l) >= 7)
             .map((l) => ({ name: l.name, present: !!l.present, age: Number(l.age) })) } : {}),
-          ...(opts.pace ? { pace: opts.pace } : {}), length: settings.passageLength, style: storyStyle(), ...(hasCharm() && (mode === 'act' || mode === 'roll') ? { luck: true } : {}), ...(opts.resume ? { resume: String(opts.resume).slice(-1500) } : {}), ...(mode === 'dream' ? { dreamOf: opts.dreamOf || '' } : {}),
+          ...(opts.pace ? { pace: opts.pace } : {}), length: settings.passageLength, paragraphs: settings.paragraphs, style: storyStyle(), ...(hasCharm() && (mode === 'act' || mode === 'roll') ? { luck: true } : {}), ...(opts.resume ? { resume: String(opts.resume).slice(-1500) } : {}), ...(mode === 'dream' ? { dreamOf: opts.dreamOf || '' } : {}),
           ...(S.moment && spicy() && mode !== 'dream' ? { moment: { with: S.moment.with, focus: S.moment.focus, mood: S.moment.mood, thoughts: !!S.moment.thoughts,
             stage: S.moment.stage, dice: S.moment.dice !== false, surprise: S.moment.surprise ?? 25,
             ...(opts.step ? { step: opts.step } : {}), ...(opts.into ? { into: opts.into } : {}) } } : {}),
@@ -2554,6 +2556,41 @@ async function pictureScene(msg = lastNarrator(), { plan: givenPlan = null, repl
   } catch (e) { S.painting = null; S.paintingFor = null; if (quiet) { draw(); return; } S.notice = null; fail(e); return; }
   draw();
 }
+// Safety net for phone reading: a paragraph that still came back as a wall of text (5+ sentences) is shown
+// split at natural sentence breaks — never inside a quote. The stored passage is untouched.
+function splitSentences(p) {
+  const out = []; let buf = '', q = 0;
+  const re = /[^.!?…]*(?:[.!?…]+["”’)\]]*(?:\s+|$)|$)/g; let m;
+  while (re.lastIndex < p.length && (m = re.exec(p)) && m[0]) {
+    buf += m[0]; q += (m[0].match(/["“”]/g) || []).length;
+    if (q % 2 === 0 && /[.!?…]["”’)\]]*(?:\s+|$)/.test(m[0])) { out.push(buf); buf = ''; }
+  }
+  if (buf.trim()) out.push(buf);
+  return out;
+}
+function displayText(text) {
+  if (settings.paragraphs !== 'short') return text;
+  return String(text || '').split(/\n/).map((para) => {
+    const ss = splitSentences(para);
+    if (ss.length < 5) return para;
+    const chunks = []; let cur = [];
+    for (const x of ss) {
+      // a new speaker's line starts its own paragraph
+      const quote = /^\s*["“]/.test(x);
+      const prevTalk = cur.length && /["“”]/.test(cur.at(-1));
+      // break before a new line of dialogue (not between two lines of the same speech), or after 3 sentences
+      if (cur.length && ((cur.length >= 3 && !(quote && prevTalk)) || (quote && !prevTalk && cur.length >= 2) || cur.length >= 5)) {
+        // "Bianca snorts." right before her line belongs with it
+        const beat = quote && cur.length >= 2 && !/["“”]/.test(cur.at(-1)) && cur.at(-1).trim().length < 80 ? cur.pop() : null;
+        chunks.push(cur.join('').trim()); cur = beat ? [beat] : [];
+      }
+      cur.push(x);
+    }
+    if (cur.length) { if (cur.length === 1 && chunks.length && cur[0].length < 60 && !/^\s*["“]/.test(cur[0])) chunks.push(cur.join('').trim()); else chunks.push(cur.join('').trim()); }
+    return chunks.join('\n\n');
+  }).join('\n');
+}
+
 // ---------- 🖼 Describe a picture / ✏️ Quick edit ----------
 // One box, no steps: type what you want to see (or what to change) and it paints. Everything you don't mention —
 // the place, who's around, what they're wearing — comes from the story as it stands.
@@ -4938,6 +4975,9 @@ function settingsSheet() {
   if (S.char && (!S.anlas || Date.now() - S.anlas.at > 60000) && !S.anlasLoading) fetchAnlas();
   return sheet('Settings',
     fold('s_read', 'sect setgroup', '📖 Reading', true,
+    h('div', { class: 'muted small' }, 'Paragraphs'),
+    segmented(settings.paragraphs, [['short', 'Short (phone)'], ['normal', 'Normal']], (v) => { settings.paragraphs = v; draw(); }),
+    h('p', { class: 'muted small' }, 'Short: 2–3 sentences each and a new paragraph for every speaker. Passages stay the same length.'),
     h('div', { class: 'muted small' }, 'Text size'), segmented(settings.textSize, [['s', 'S'], ['m', 'M'], ['l', 'L'], ['xl', 'XL']], set('textSize')),
     h('div', { class: 'muted small' }, 'Line spacing'), segmented(settings.spacing, [['normal', 'Normal'], ['relaxed', 'Relaxed']], set('spacing')),
     h('div', { class: 'muted small' }, 'Theme'), segmented(settings.theme, [['dark', 'Dark'], ['sepia', 'Sepia'], ['light', 'Light']], set('theme')),

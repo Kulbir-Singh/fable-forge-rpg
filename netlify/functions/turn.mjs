@@ -122,6 +122,8 @@ export default async (req) => {
   const involved = mode === 'act' ? involvedCharacters(input, talkTo, lore)
     : mode === 'roll' ? involvedCharacters(`${roll?.reason || ''}`, null, lore) : [];
   // passage length (Settings): words to aim for, and enough room for them plus the end-of-passage tags
+  // phone-friendly paragraphs: same amount of story, more breaks
+  const SHORT_PARAS = 'Paragraphs: short, like a light novel read on a phone — usually 2-3 sentences each, never more than 4. Start a new paragraph every time a different person speaks, and whenever the focus shifts. Now and then give a single striking line its own paragraph for impact, but don\'t make every paragraph one sentence.';
   const LENGTHS = { short: ['1-2 paragraphs (about 150 words)', 800, 150], medium: ['3-4 paragraphs (about 300 words)', 1400, 300], long: ['5-7 paragraphs (about 550 words)', 2200, 550] };
   const length = LENGTHS[b.length] ? b.length : 'medium';
   const maxTokens = Number(env('NOVELAI_MAX_TOKENS', '0')) || LENGTHS[length][1];
@@ -129,7 +131,9 @@ export default async (req) => {
   const instruction = mode === 'dream' ? dreamInstruction(b.dreamOf ? String(b.dreamOf).slice(0, 80) : '')
     : instructionFor({ mode, input, roll, event: eventDetail || event, talkTo, introduce, involved }) + (pace ? `\n\n${PACE[pace]}` : '')
       + (momentOn ? `\n\n${momentInstruction({ ...b.moment, roll: roll && (partners.length ? roll.outcome : null) }, lore)}`.trimEnd() : '')
-      + (mode === 'dream' ? '' : `\n\nLength: ${LENGTHS[length][0]}.`)
+      + (mode === 'dream' ? '' : b.paragraphs === 'short'
+        ? `\n\nLength: about ${LENGTHS[length][2]} words. ${SHORT_PARAS}`
+        : `\n\nLength: ${LENGTHS[length][0]}.`)
       + (STYLES[b.style] && !(b.style === 'steamy' && !spice) ? `\n\n${STYLES[b.style]}` : '')
       + (resumeOf ? `\n\nThe previous passage ran out of room and stopped here: "…${resumeOf.slice(-300)}". Carry on seamlessly from exactly that point — same scene, same moment, no recap and no repeated lines. Wrap it up in at most 1-2 short paragraphs and stop as soon as it's the protagonist's turn to act. Don't start anything new.` : '');
   const { messages, trimmed } = buildMessages({

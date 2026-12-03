@@ -1041,6 +1041,15 @@ test('long passages: a length setting, and a passage that runs out of room ends 
   assert.match(JSON.parse(calls.find((c) => c.url.includes('chat')).opts.body).messages.at(-1).content, /ran out of room and stopped here: "….*Stay," she whispers\."/);
 });
 
+test('short paragraphs: same length in words, light-novel paragraph breaks asked for', async () => {
+  scripted = 'She smiles.'; calls = [];
+  await readEvents(await turn(req('/api/turn', 'good', { mode: 'continue', character: { name: 'Janice' }, lore: [], surpriseChance: 0, event: null, length: 'medium', paragraphs: 'short' })));
+  const last = JSON.parse(calls.find((c) => c.url.includes('chat')).opts.body).messages.at(-1).content;
+  assert.match(last, /Length: about 300 words\. Paragraphs: short/);
+  assert.match(last, /new paragraph every time a different person speaks/);
+  assert.doesNotMatch(last, /3-4 paragraphs/);
+});
+
 test('bonuses & easter eggs: lucky charms (+2 on the next roll), trait and friendship boosts, hidden phrases, special days', async () => {
   const { bonusEvent, easterEgg, resolveRoll } = await import('../netlify/lib/game.mjs');
   const traits = [{ name: 'Charm', value: 10 }], cast = [{ name: 'Mindy Knowles', present: true }];
