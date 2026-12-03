@@ -684,3 +684,6 @@ h3 { margin-top: 18px; }
 .achpop { transform: translateY(30px) !important; } .achpop.show { transform: none !important; }
 
 .figrow { margin: 8px 0; } .figrow .chips { margin-top: 4px; }
+
+details.qptags { margin: 4px 0; } details.qptags > summary { font-size: .9rem; color: var(--muted); cursor: pointer; min-height: 32px; display: flex; align-items: center; }
+.qpall .chips { margin: 4px 0 8px; }

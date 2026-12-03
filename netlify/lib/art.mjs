@@ -159,7 +159,7 @@ export const SEX_PRESETS = {
   'Riding on the couch': { act: 'sex', position: 'straddling, girl on top, sitting on person, on couch', details: 'clothed sex, blush, heavy breathing' },
   Oral: { act: 'fellatio, oral', position: 'kneeling, pov', details: 'saliva, blush, looking up' },
   'Oral (her)': { act: 'cunnilingus', position: 'head between thighs, spread legs, on back', details: 'trembling, arched back, sheet grab' },
-  '69': { act: '69, oral', position: 'lying on person', details: 'on bed, sweating' },
+  'Sixty-nine': { act: '69, oral', position: 'lying on person', details: 'on bed, sweating' },
   'Thigh sex': { act: 'thigh sex, grinding', position: 'lying, on side', details: 'thighs, blush, heavy breathing' },
   'Teasing': { act: 'imminent penetration, grinding', position: 'straddling, girl on top', details: 'blush, seductive smile, looking at another' },
   'Pinned to the bed': { act: 'french kiss, groping', position: 'pinned, on back, holding another\'s wrist, boy on top', details: 'blush, heavy breathing, messy hair' },

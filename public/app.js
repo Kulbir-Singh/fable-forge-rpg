@@ -2239,7 +2239,7 @@ async function planIt() {
 // 🔞 tags the player can pick (the server only accepts these, and only for adults with explicit pictures on)
 const SEX_TAGS = {"acts":["sex","vaginal","anal","penetration","implied sex","after sex","kissing","french kiss","deep kiss","tongue","groping","breast grab","ass grab","fingering","handjob","fellatio","deepthroat","cunnilingus","paizuri","69","facesitting","tribadism","scissoring","masturbation","mutual masturbation","grinding","licking","nipple licking","neck kiss","hickey","cum","cum in pussy","cum on body","cum on breasts","creampie","orgasm","squirting","ejaculation","penis in vagina","cowgirl sex","missionary sex","doggystyle sex","pronebone sex","imminent penetration","imminent vaginal","thigh sex","footjob","buttjob","breast sucking","nipple tweak","breast press","ear licking","kissing neck","hug","grabbing another's breast","hand on another's ass","oral","licking penis","testicle sucking","cooperative fellatio","double handjob"],"positions":["missionary","cowgirl position","reverse cowgirl position","doggystyle","sex from behind","prone bone","spooning","standing sex","against wall","suspended congress","lotus position","mating press","girl on top","boy on top","straddling","lying on person","on back","on stomach","all fours","kneeling","legs up","spread legs","leg lock","sitting on lap","bent over","face-to-face","pov","sit astride","upside-down","bend down","lying","wide spread legs","wide spread knees","leg grab","reverse suspended congress","full nelson","amazon position","upright straddle","reverse upright straddle","piledriver (sex)","folded","top-down bottom-up","standing split","leg up","legs over head","on side","sitting on person","reverse spooning","squatting cowgirl position","reverse standing position","standing missionary","symmetrical docking","head between thighs","carrying","against glass","on desk","on table","on couch","in shower","bathtub","leg wrap","arms around neck","hands on another's hips","holding another's wrist","pinned","face down ass up"],"details":["sweat","heavy breathing","blush","ahegao","rolling eyes","tongue out","open mouth","moaning","trembling","saliva","saliva trail","motion lines","steam","torn clothes","clothes pull","skirt lift","shirt lift","panties aside","clothed sex","bedroom","on bed","messy sheets","pillow grab","sheet grab","hand on another's hip","holding hands","interlocked fingers","nipples","pussy","penis","erection","uncensored","motion lines","motion blur","bouncing breasts","jiggle","trembling legs","arched back","toes curling","cum drip","sweating","excited","sexual","heart-shaped pupils","light smile","beautiful body","midriff","bed","pillow","head on pillow","see-through","messy hair","disheveled hair","hyperrealistic lighting","ass","thighs","looking back","looking up","looking down","looking at another","squatting","smug","seductive smile","wet","water drop","tears","drooling","half-closed eyes","parted lips","biting lip","covering mouth","hand on own chest","clenched teeth","fucked silly","after vaginal","pussy juice","condom","lingerie","stockings","garter straps","nude","completely nude","topless","bottomless","undressing","couch","desk","shower","window","night","dim lighting","candlelight"],"camera":["dynamic angle","full body","upper body","cowboy shot","close-up","from above","from below","from side","from behind","pov","dutch angle","extreme light and shadow","game cg"]};
 // one-tap combinations, built from the example prompts in the guides
-const SEX_PRESETS = {"69":{"act":"69, oral","position":"lying on person","details":"on bed, sweating"},"Cowgirl":{"act":"sex, penis in vagina","position":"cowgirl position, girl on top, straddling","details":"sweating, excited"},"Missionary":{"act":"sex, penis in vagina","position":"missionary, on back, spread legs","details":"bed, pillow, head on pillow, sweating"},"From behind":{"act":"sex, penis in vagina","position":"doggystyle, sex from behind, bent over","details":"sweating, heavy breathing"},"Prone bone":{"act":"sex","position":"prone bone, lying, on stomach","details":"bed, head on pillow, sheet grab"},"Spooning":{"act":"sex","position":"spooning, lying","details":"on bed, messy sheets, blush"},"Against the wall":{"act":"sex","position":"standing sex, against wall, leg grab","details":"sweating, open mouth"},"Making out":{"act":"french kiss, groping","position":"face-to-face","details":"blush, heavy breathing, saliva trail"},"Afterglow":{"act":"after sex","position":"lying, on back","details":"on bed, messy sheets, sweat, light smile"},"Reverse cowgirl":{"act":"sex, penis in vagina","position":"reverse cowgirl position, girl on top, straddling","details":"ass, arched back, sweating, looking back"},"Squatting cowgirl":{"act":"sex, penis in vagina","position":"squatting cowgirl position, girl on top, spread legs","details":"bouncing breasts, motion lines, sweating"},"Lotus":{"act":"sex","position":"lotus position, sitting on person, face-to-face, leg wrap, arms around neck","details":"hug, blush, heavy breathing"},"Mating press":{"act":"sex, penis in vagina","position":"mating press, on back, legs up, boy on top","details":"sweat, toes curling, sheet grab"},"Legs on shoulders":{"act":"sex","position":"missionary, leg up, legs over head, on back","details":"bed, sweating, open mouth"},"Full nelson":{"act":"sex","position":"full nelson, standing sex, spread legs","details":"trembling, sweating, open mouth"},"Carried":{"act":"sex","position":"suspended congress, carrying, leg wrap, arms around neck","details":"against wall, sweating, heavy breathing"},"Standing from behind":{"act":"sex, penis in vagina","position":"standing sex, sex from behind, bent over, hands on another's hips","details":"against wall, arched back, sweating"},"Bent over desk":{"act":"sex","position":"sex from behind, bent over, on desk","details":"clothed sex, skirt lift, sweating"},"Face down":{"act":"sex","position":"top-down bottom-up, face down ass up, sex from behind","details":"pillow grab, arched back, sweating"},"On the side":{"act":"sex","position":"on side, spooning, leg up","details":"on bed, messy sheets, heavy breathing"},"Standing split":{"act":"sex","position":"standing split, standing sex, leg up, leg grab","details":"sweating, open mouth"},"Amazon":{"act":"sex","position":"amazon position, girl on top, squatting","details":"sweating, smug, looking down"},"Upright straddle":{"act":"sex","position":"upright straddle, sitting on lap, face-to-face, straddling","details":"hug, kissing, blush"},"In the shower":{"act":"sex","position":"standing sex, in shower, sex from behind, against glass","details":"wet, steam, water drop, sweating"},"Riding on the couch":{"act":"sex","position":"straddling, girl on top, sitting on person, on couch","details":"clothed sex, blush, heavy breathing"},"Oral":{"act":"fellatio, oral","position":"kneeling, pov","details":"saliva, blush, looking up"},"Oral (her)":{"act":"cunnilingus","position":"head between thighs, spread legs, on back","details":"trembling, arched back, sheet grab"},"Thigh sex":{"act":"thigh sex, grinding","position":"lying, on side","details":"thighs, blush, heavy breathing"},"Teasing":{"act":"imminent penetration, grinding","position":"straddling, girl on top","details":"blush, seductive smile, looking at another"},"Pinned to the bed":{"act":"french kiss, groping","position":"pinned, on back, holding another's wrist, boy on top","details":"blush, heavy breathing, messy hair"}};
+const SEX_PRESETS = {"Cowgirl":{"act":"sex, penis in vagina","position":"cowgirl position, girl on top, straddling","details":"sweating, excited"},"Missionary":{"act":"sex, penis in vagina","position":"missionary, on back, spread legs","details":"bed, pillow, head on pillow, sweating"},"From behind":{"act":"sex, penis in vagina","position":"doggystyle, sex from behind, bent over","details":"sweating, heavy breathing"},"Prone bone":{"act":"sex","position":"prone bone, lying, on stomach","details":"bed, head on pillow, sheet grab"},"Spooning":{"act":"sex","position":"spooning, lying","details":"on bed, messy sheets, blush"},"Against the wall":{"act":"sex","position":"standing sex, against wall, leg grab","details":"sweating, open mouth"},"Making out":{"act":"french kiss, groping","position":"face-to-face","details":"blush, heavy breathing, saliva trail"},"Afterglow":{"act":"after sex","position":"lying, on back","details":"on bed, messy sheets, sweat, light smile"},"Reverse cowgirl":{"act":"sex, penis in vagina","position":"reverse cowgirl position, girl on top, straddling","details":"ass, arched back, sweating, looking back"},"Squatting cowgirl":{"act":"sex, penis in vagina","position":"squatting cowgirl position, girl on top, spread legs","details":"bouncing breasts, motion lines, sweating"},"Lotus":{"act":"sex","position":"lotus position, sitting on person, face-to-face, leg wrap, arms around neck","details":"hug, blush, heavy breathing"},"Mating press":{"act":"sex, penis in vagina","position":"mating press, on back, legs up, boy on top","details":"sweat, toes curling, sheet grab"},"Legs on shoulders":{"act":"sex","position":"missionary, leg up, legs over head, on back","details":"bed, sweating, open mouth"},"Full nelson":{"act":"sex","position":"full nelson, standing sex, spread legs","details":"trembling, sweating, open mouth"},"Carried":{"act":"sex","position":"suspended congress, carrying, leg wrap, arms around neck","details":"against wall, sweating, heavy breathing"},"Standing from behind":{"act":"sex, penis in vagina","position":"standing sex, sex from behind, bent over, hands on another's hips","details":"against wall, arched back, sweating"},"Bent over desk":{"act":"sex","position":"sex from behind, bent over, on desk","details":"clothed sex, skirt lift, sweating"},"Face down":{"act":"sex","position":"top-down bottom-up, face down ass up, sex from behind","details":"pillow grab, arched back, sweating"},"On the side":{"act":"sex","position":"on side, spooning, leg up","details":"on bed, messy sheets, heavy breathing"},"Standing split":{"act":"sex","position":"standing split, standing sex, leg up, leg grab","details":"sweating, open mouth"},"Amazon":{"act":"sex","position":"amazon position, girl on top, squatting","details":"sweating, smug, looking down"},"Upright straddle":{"act":"sex","position":"upright straddle, sitting on lap, face-to-face, straddling","details":"hug, kissing, blush"},"In the shower":{"act":"sex","position":"standing sex, in shower, sex from behind, against glass","details":"wet, steam, water drop, sweating"},"Riding on the couch":{"act":"sex","position":"straddling, girl on top, sitting on person, on couch","details":"clothed sex, blush, heavy breathing"},"Oral":{"act":"fellatio, oral","position":"kneeling, pov","details":"saliva, blush, looking up"},"Oral (her)":{"act":"cunnilingus","position":"head between thighs, spread legs, on back","details":"trembling, arched back, sheet grab"},"Sixty-nine":{"act":"69, oral","position":"lying on person","details":"on bed, sweating"},"Thigh sex":{"act":"thigh sex, grinding","position":"lying, on side","details":"thighs, blush, heavy breathing"},"Teasing":{"act":"imminent penetration, grinding","position":"straddling, girl on top","details":"blush, seductive smile, looking at another"},"Pinned to the bed":{"act":"french kiss, groping","position":"pinned, on back, holding another's wrist, boy on top","details":"blush, heavy breathing, messy hair"}};
 const DRESS = [['dressed', 'Dressed'], ['partly', 'Partly undressed'], ['underwear', 'Underwear'], ['topless', 'Topless'], ['nude', 'Nude'], ['covered', 'Under the covers']];
 const isAdultName = (n) => n === S.char?.name ? youAdult() : isAdult(S.lore.find((l) => l.name === n));
 const explicitPics = () => { const sp = spice(); return !!(sp.art && sp.heat === 'explicit' && youAdult()); };
@@ -2561,22 +2561,40 @@ const QUICK_EDITS = ['make it night', 'closer shot', 'from a different angle', '
 const QUICK_IDEAS = ['the two of us on the rooftop at sunset', 'a selfie of everyone together', 'her laughing at my joke, close-up', 'us walking home in the rain under one umbrella'];
 function openQuickPic(mode, msg, pic) {
   S.lightbox = null;
-  S.sheet = { type: 'quickpic', mode, msgId: msg?.id ?? null, imgId: pic?.id ?? null, text: '', same: true };
+  S.sheet = { type: 'quickpic', mode, msgId: msg?.id ?? null, imgId: pic?.id ?? null, text: '', same: true, tags: { act: [], position: [], details: [], camera: [] }, preset: null };
   draw(); setTimeout(() => document.getElementById('qp_text')?.focus(), 50);
 }
 function quickPicSheet() {
   const sh = S.sheet, edit = sh.mode === 'edit';
   const pic = edit ? S.images.find((i) => i.id === sh.imgId) : null;
-  const go = () => { const t = val('qp_text').trim(); if (!t) return fail(edit ? 'Say what to change.' : 'Describe the picture first.'); const { msgId, imgId, same } = sh; S.sheet = null; draw();
+  const picked = () => Object.values(sh.tags).some((l) => l.length);
+  const go = () => { const t = val('qp_text').trim(); if (!t && !picked()) return fail(edit ? 'Say what to change.' : 'Describe the picture first.'); const { msgId, imgId, same } = sh; const tags = picked() ? sh.tags : null; S.sheet = null; draw();
     const m = S.messages.find((x) => x.id === msgId) || null;
-    edit ? quickEdit(m, S.images.find((i) => i.id === imgId), t, same) : quickPicture(m, t); };
+    const say = t || (edit ? 'use the chosen pose and tags' : 'the chosen pose');
+    edit ? quickEdit(m, S.images.find((i) => i.id === imgId), say, same, tags) : quickPicture(m, say, tags); };
+  // tap-to-add tags: camera for everyone; poses and intimate tags only with 🔞 pictures on (adults only)
+  const keepText = () => { sh.text = val('qp_text'); };
+  const tagChip = (k, t) => h('button', { class: `chip pick${sh.tags[k].includes(t) ? ' on' : ''}`, onclick: () => { keepText(); const l = sh.tags[k]; sh.tags[k] = l.includes(t) ? l.filter((x) => x !== t) : [...l, t]; sh.preset = null; draw(); } }, t);
+  const CAMS = ['close-up', 'upper body', 'cowboy shot', 'full body', 'from above', 'from below', 'from side', 'from behind', 'pov', 'dutch angle', 'dynamic angle'];
+  const spicyTags = explicitPics() ? [
+    h('div', { class: 'muted small' }, '🔞 Poses (one tap fills in the tags)'),
+    h('div', { class: 'chips' }, ...Object.keys(SEX_PRESETS).map((n) => h('button', { class: `chip pick preset${sh.preset === n ? ' on' : ''}`, onclick: () => {
+      keepText(); const pr = SEX_PRESETS[n]; const sp = (x) => tagList(x);
+      sh.tags = { act: sp(pr.act), position: sp(pr.position), details: sp(pr.details), camera: sh.tags.camera }; sh.preset = n; draw(); } }, n))),
+    ...[['act', 'acts', 'Acts'], ['position', 'positions', 'Positions'], ['details', 'details', 'Details']].map(([k, g, label]) =>
+      fold(`qp_${k}`, 'qptags', `${label}${sh.tags[k].length ? ` (${sh.tags[k].length})` : ''}`, false, h('div', { class: 'chips' }, ...SEX_TAGS[g].filter((t, i, a) => a.indexOf(t) === i).map((t) => tagChip(k, t)))))] : [];
   const chip = (t) => h('button', { class: 'chip pick', onclick: () => { const el = document.getElementById('qp_text'); el.value = el.value.trim() ? `${el.value.trim()}, ${t}` : t; el.focus(); } }, t);
   return sheet(edit ? '✏️ Edit this picture' : '🖼 Describe a picture',
     pic?.url ? h('img', { class: 'qpthumb', src: pic.url, alt: 'The picture being edited' }) : null,
     h('p', { class: 'muted small' }, edit ? 'Say what to change. Everything else stays as it is.' : 'Say what you want to see. The place, who’s around and what they’re wearing come from the story unless you say otherwise.'),
-    h('textarea', { id: 'qp_text', rows: 3, placeholder: edit ? 'e.g. make her smile, it’s raining now' : 'e.g. Mindy and me sharing an umbrella at the bus stop',
+    h('textarea', { id: 'qp_text', rows: 3, value: sh.text || '', placeholder: edit ? 'e.g. make her smile, it’s raining now' : 'e.g. Mindy and me sharing an umbrella at the bus stop',
       onkeydown: (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); go(); } } }),
     h('div', { class: 'chips' }, ...(edit ? QUICK_EDITS : QUICK_IDEAS).map(chip)),
+    fold('qp_tags', 'more qpall', `🏷 Tags${picked() ? ` — ${Object.values(sh.tags).flat().length} chosen` : ''}`, picked(),
+      h('div', { class: 'muted small' }, '🎥 Camera'), h('div', { class: 'chips' }, ...CAMS.map((t) => tagChip('camera', t))),
+      ...spicyTags,
+      !explicitPics() && spicy() ? nsfwPicsNote() : null,
+      picked() ? h('button', { class: 'ghost small', onclick: () => { keepText(); sh.tags = { act: [], position: [], details: [], camera: [] }; sh.preset = null; draw(); } }, 'Clear tags') : null),
     edit ? h('label', { class: 'muted small block' }, h('input', { type: 'checkbox', checked: sh.same, onchange: (e) => { sh.same = e.target.checked; } }),
       ' Keep the same layout (only the change is different)') : null,
     h('button', { class: 'big', onclick: go }, edit ? '🎨 Repaint with the change' : '🎨 Paint it'));
@@ -2585,6 +2603,18 @@ function quickPicSheet() {
 function namedIn(text) {
   const low = ` ${String(text).toLowerCase()} `;
   return npcs().filter((l) => [l.name, l.name.split(/\s+/)[0], ...(l.keys || [])].some((w) => w && w.length > 1 && new RegExp(`[^\\p{L}]${w.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[^\\p{L}]`, 'u').test(low)));
+}
+// chosen tags go straight into the shot plan (the server still only allows intimate tags for confirmed adults)
+function withTags(plan, tags) {
+  if (!tags) return plan;
+  const p = { ...plan, people: plan.people.map((x) => ({ ...x })) };
+  if (tags.camera?.length) p.camera = tags.camera.join(', ');
+  if (tags.act?.length || tags.position?.length || tags.details?.length) {
+    p.sex = { act: tags.act.join(', '), position: tags.position.join(', '), details: tags.details.join(', '), ...(tags.camera?.length ? { camera: tags.camera.join(', ') } : {}) };
+    const kissOnly = !tags.position.length && tags.act.every((t) => /kiss|grop|hug|grab|neck|ear/.test(t));
+    for (const x of p.people) if ((!x.dress || x.dress === 'dressed') && isAdultName(x.name)) x.dress = kissOnly ? 'partly' : 'nude';
+  }
+  return p;
 }
 async function renderPlan(msg, plan, { replaceId = null, seed } = {}) {
   const names = plan.people.map((p) => p.name);
@@ -2602,7 +2632,7 @@ async function renderPlan(msg, plan, { replaceId = null, seed } = {}) {
   if (j.notAdult?.length) S.notice = `🔞 Kept clothed: ${j.notAdult.join(', ')} — no confirmed adult age on their card.`;
   return { saved, j };
 }
-async function quickPicture(msg, desc) {
+async function quickPicture(msg, desc, tags = null) {
   if (S.painting) return fail('A picture is already being painted — one moment.');
   S.painting = 'scene'; S.paintingFor = msg?.id ?? null; S.notice = '🖼 Painting your picture… (about 20–40 seconds)'; draw();
   try {
@@ -2614,13 +2644,13 @@ async function quickPicture(msg, desc) {
       moment: `The player asked for this picture — draw exactly this (it may differ from the passage; use the passage only for what isn't said: the place, clothes, who's around): ${desc}`,
       present: [S.char.name, ...here.map((l) => l.name)], looks: heroLook ? { [S.char.name]: heroLook } : {} });
     if (!plan.people.length) plan.people = [{ name: S.char.name, position: 'center', pose: '', expression: '', action: null }];
-    const { saved } = await renderPlan(msg, plan);
+    const { saved } = await renderPlan(msg, withTags(plan, tags));
     S.painting = null; S.paintingFor = null; S.notice = null;
-    S.lightbox = { url: saved.url, caption: desc, actions: [['✏️ Quick edit', () => openQuickPic('edit', msg, saved)], ['↻ Another take', () => quickPicture(msg, desc)]] };
+    S.lightbox = { url: saved.url, caption: desc, actions: [['✏️ Quick edit', () => openQuickPic('edit', msg, saved)], ['↻ Another take', () => quickPicture(msg, desc, tags)]] };
   } catch (e) { S.painting = null; S.paintingFor = null; S.notice = null; fail(e); return; }
   draw();
 }
-async function quickEdit(msg, pic, instruction, same = true) {
+async function quickEdit(msg, pic, instruction, same = true, tags = null) {
   if (!pic) return fail('That picture isn’t here any more.');
   if (S.painting) return fail('A picture is already being painted — one moment.');
   S.painting = 'scene'; S.paintingFor = msg?.id ?? null; S.notice = '✏️ Repainting with your change…'; draw();
@@ -2634,9 +2664,10 @@ async function quickEdit(msg, pic, instruction, same = true) {
       ({ plan } = await imageApi({ action: 'plan', text: msg?.text ? (msg.text.length > 1700 ? '…' + msg.text.slice(-1700) : msg.text) : '', character: heroInfo(), cast: castPayload(cast.map((l) => l.name)),
         moment: 'the moment the passage ends on', present: [S.char.name, ...npcs().filter((l) => l.present).map((l) => l.name)], looks }));
     }
-    const { plan: changed } = await imageApi({ action: 'revise', plan, instruction, character: heroInfo(), cast: castPayload(cast.map((l) => l.name)), looks });
+    const tagsOnly = !!tags && instruction === 'use the chosen pose and tags';
+    const { plan: changed } = tagsOnly ? { plan } : await imageApi({ action: 'revise', plan, instruction, character: heroInfo(), cast: castPayload(cast.map((l) => l.name)), looks });
     const old = { url: pic.url, memo };
-    const { saved } = await renderPlan(msg, changed, { replaceId: pic.id, seed: same && Number.isInteger(memo.seed) ? memo.seed : undefined });
+    const { saved } = await renderPlan(msg, withTags(changed, tags), { replaceId: pic.id, seed: same && Number.isInteger(memo.seed) ? memo.seed : undefined });
     S.painting = null; S.paintingFor = null; S.notice = null;
     S.lightbox = { url: saved.url, caption: `✏️ ${instruction}`, actions: [
       ['✏️ Edit more', () => openQuickPic('edit', msg, saved)],
