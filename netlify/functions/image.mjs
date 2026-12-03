@@ -272,6 +272,7 @@ export default async (req) => {
       const quality = `${plan.setting ? 'location, ' : ''}${QUALITY}`;
       input = fitBudget(explicitOk ? `nsfw, ${built.base}, ${styleOf(b.artStyle).tags}, ${quality}` : `${built.base}, ${styleOf(b.artStyle).tags}, ${quality}`, chars);
       if (!(chars.length === 1 && chars[0].name === character.name)) ref = null; // references blend into everyone
+      if (plan.people.some((p) => p.dress && p.dress !== 'dressed')) ref = null; // the portrait reference would paint their usual clothes back on
       // the player edited the full prompt: use their text (still adults-only, still no banned tags)
       if (b.edited && typeof b.edited === 'object') {
         const base = cleanPromptText(b.edited.base, { explicit: explicitOk });

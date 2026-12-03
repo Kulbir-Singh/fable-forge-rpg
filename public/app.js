@@ -1584,10 +1584,10 @@ async function runTurn(mode, opts = {}) {
           surpriseChance: settings.surprise, noSurprise: !!opts.noSurprise,
           ...(settings.chapters && chronicle()?.plan && mode !== 'dream' ? { chapterPlan: chronicle().plan } : {}),
           trackCast: settings.trackCast, cast: npcs().map((l) => ({ name: l.name, present: !!l.present || (opts.introduce || []).includes(l.name) || opts.talkTo === l.name,
-            sex: guessSex(l.imagePrompt, l.text), keys: (l.keys || []).filter((k) => k && k.toLowerCase() !== l.name.toLowerCase()).slice(0, 5), ...(settings.wardrobe && l.outfit ? { outfit: l.outfit } : {}) })),
+            sex: guessSex(l.imagePrompt, l.text), keys: (l.keys || []).filter((k) => k && k.toLowerCase() !== l.name.toLowerCase()).slice(0, 5), ...(sendOutfit(l.outfit) ? { outfit: l.outfit } : {}) })),
           ...('event' in opts ? { event: opts.event, ...(opts.eventDetail ? { eventDetail: opts.eventDetail } : {}) } : {}),
           character: { name: S.char.name, genre: S.char.genre, backstory: fillNames(S.char.backstory, S.char.name),
-            memory: fillNames(S.char.memory, S.char.name), appearance: S.char.appearance, ...(youAge() ? { age: youAge() } : {}), ...(settings.wardrobe && youOutfit() ? { outfit: youOutfit() } : {}) },
+            memory: fillNames(S.char.memory, S.char.name), appearance: S.char.appearance, ...(youAge() ? { age: youAge() } : {}), ...(sendOutfit(youOutfit()) ? { outfit: youOutfit() } : {}) },
           authorsNote: fillNames(S.char.authorsNote, S.char.name),
           ...(mode !== 'dream' ? { castNote: castNote([opts.talkTo, ...(opts.introduce || [])]), sceneState: { ...(sceneState() || {}), ...worldNotes() } } : {}),
           traits: S.traits.map(({ name, value, description, keywords }) => ({ name, value, description, keywords })),
@@ -1696,7 +1696,7 @@ async function runTurn(mode, opts = {}) {
     if (mode !== 'dream' && npcs().some(unrated)) setTimeout(() => whileWriting().then(() => rateNpcTraits()).catch(() => {}), 4000); // newcomers get your traits
     if (mode !== 'dream' && !done.cut) setTimeout(() => maybeChapter().catch(() => {}), 2500);
     if (mode !== 'dream' && !cancelled) autoPicture(narr, done);
-    if (mode !== 'dream' && settings.wardrobe) { applyWearing(done.cast?.wearing || {}); if (!done.cast) trackUndress(done.narrative, { ...(done.outfits || {}) }); }
+    if (mode !== 'dream') { applyWearing(done.cast?.wearing || {}); if (!done.cast) trackUndress(done.narrative, { ...(done.outfits || {}) }); }
     if (mode !== 'dream' && done.cast?.state) await applySceneState(done.cast.state).catch(() => {});
     for (const [n, outfit] of Object.entries(done.outfits || {})) { // the narrator changed someone's clothes
       if (n.toLowerCase() === S.char.name.toLowerCase() || /^(you|yourself|the protagonist)$/i.test(n)) { setYouOutfit(outfit); continue; }
@@ -2102,9 +2102,11 @@ async function imageApi(body) {
   if (body.action === 'render') explainSfw(j);
   return j;
 }
-const heroInfo = () => ({ name: S.char.name, genre: S.char.genre, appearance: S.char.appearance, backstory: S.char.backstory, ...(settings.wardrobe && youOutfit() ? { outfit: youOutfit() } : {}) });
+// Even with the wardrobe off, being out of their clothes always reaches the picture (the wardrobe setting is about outfits, not nudity).
+const sendOutfit = (o) => (o && (settings.wardrobe || UNDRESSED.test(o)) ? o : undefined);
+const heroInfo = () => ({ name: S.char.name, genre: S.char.genre, appearance: S.char.appearance, backstory: S.char.backstory, ...(sendOutfit(youOutfit()) ? { outfit: youOutfit() } : {}) });
 const castPayload = (names) => npcs().filter((n) => !names || names.includes(n.name))
-  .map((n) => ({ name: n.name, outfit: settings.wardrobe && n.outfit ? n.outfit : undefined, imagePrompt: n.imagePrompt || '',
+  .map((n) => ({ name: n.name, outfit: sendOutfit(n.outfit), imagePrompt: n.imagePrompt || '',
     text: n.imagePrompt ? '' : fillNames(n.text, S.char.name, n.name).slice(0, 400) }));
 // ---------- selfies: a character sends you a picture of themselves, in the current scene, in their current mood ----------
 const NO_PHONES = /fantasy|medieval|middle ages|historical|victorian|regency|ancient|roman|viking|western|pirate|samurai|feudal|1[0-8]\d\ds/i;

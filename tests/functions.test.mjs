@@ -1475,7 +1475,7 @@ test('pictures, tuned for V4.5: official quality and negative presets, names bec
     await image(req('/api/image', 'good', { action: 'render', kind: 'scene', text: 'x', nsfw: true, ages: { 'Mindy Knowles': 25 }, protagonist: 'Janice', protagonistAge: 30, character: { name: 'Janice' }, looks, cast: [{ name: 'Mindy Knowles', imagePrompt: looks['Mindy Knowles'] }] }));
     const p = JSON.parse(calls.find((c) => c.url.includes('generate-image')).opts.body);
     const ucs = p.parameters.characterPrompts.map((c) => c.uc);
-    assert.equal(ucs[0], ''); assert.match(ucs[1], /^nude, naked, topless/);
+    assert.match(ucs[0], /^clothes, clothing, shirt/); assert.match(ucs[1], /^nude, naked, topless/); // undressed: clothes kept off; dressed: stays dressed
     assert.equal(p.parameters.v4_negative_prompt.caption.char_captions[1].char_caption, ucs[1]);
     assert.deepEqual([p.parameters.width, p.parameters.height], [1216, 832], 'wide shot is wide');
   } finally { globalThis.planJson = null; }

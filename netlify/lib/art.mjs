@@ -129,9 +129,9 @@ export function cleanSex(x) {
 
 // ---- state of dress: what someone is (not) wearing in THIS moment ----
 export const DRESS = ['dressed', 'partly', 'underwear', 'topless', 'nude', 'covered'];
-const UPPER = 'shirt|t-shirt|tee|blouse|top|crop top|tank top|camisole|sweater|jumper|hoodie|cardigan|jacket|coat|blazer|vest|waistcoat|tunic|bodice|corset|robe|cloak|cape|kimono|uniform|serafuku|sailor collar|necktie|tie|bow tie|collared shirt|dress shirt|turtleneck|sweatshirt|armor|armour|breastplate|bra|sports bra|bikini top|dress|gown|sundress|jumpsuit|overalls|leotard|bodysuit|apron|scarf|shawl|sleeves|collar|neckline';
-const LOWER = 'skirt|miniskirt|pleated skirt|pants|trousers|jeans|shorts|leggings|tights|pantyhose|stockings|thighhighs|thigh highs|socks|kneehighs|panties|underwear|briefs|boxers|bikini bottom|garter belt|belt|dress|gown|sundress|jumpsuit|overalls|leotard|bodysuit|uniform';
-const FEET = 'shoes|boots|sneakers|heels|high heels|sandals|loafers|slippers';
+const UPPER = 'suit|polo|polo shirt|parka|poncho|hood|chemise|negligee|babydoll|nightgown|nightie|pajamas|pyjamas|yukata|hakama|qipao|cheongsam|swimsuit|one-piece swimsuit|school swimsuit|lab coat|shirt|t-shirt|tee|blouse|top|crop top|tank top|camisole|sweater|jumper|hoodie|cardigan|jacket|coat|blazer|vest|waistcoat|tunic|bodice|corset|robe|cloak|cape|kimono|uniform|serafuku|sailor collar|necktie|tie|bow tie|collared shirt|dress shirt|turtleneck|sweatshirt|armor|armour|breastplate|bra|sports bra|bikini top|dress|gown|sundress|jumpsuit|overalls|leotard|bodysuit|apron|scarf|shawl|sleeves|collar|neckline';
+const LOWER = 'sweatpants|track pants|tracksuit|sarong|garter|garter straps|hakama|skirt|miniskirt|pleated skirt|pants|trousers|jeans|shorts|leggings|tights|pantyhose|stockings|thighhighs|thigh highs|socks|kneehighs|panties|underwear|briefs|boxers|bikini bottom|garter belt|belt|dress|gown|sundress|jumpsuit|overalls|leotard|bodysuit|uniform';
+const FEET = 'hat|cap|beanie|gloves|mittens|shoes|boots|sneakers|heels|high heels|sandals|loafers|slippers';
 const WORN = new RegExp(`\\b(?:${[UPPER, LOWER, FEET].join('|')})s?\\b|^wearing\\b|\\bclothes\\b|\\bclothing\\b|\\boutfit\\b|\\battire\\b`, 'i');
 const UPPER_RE = new RegExp(`\\b(?:${UPPER})s?\\b`, 'i');
 const UNDER = /\b(?:bra|panties|underwear|lingerie|briefs|boxers|thong|bikini)\b/i;
@@ -145,6 +145,17 @@ export function undress(look, dress) {
     if (dress === 'underwear') return !WORN.test(t) || UNDER.test(t);
     return !WORN.test(t); // nude / covered
   }).join(', ');
+}
+// Someone out of their clothes: their clothing tags lose everything they took off, and NovelAI is told
+// (per person, in their own negative prompt) not to paint clothes back on.
+export function undressClothing(clothing, dress) {
+  if (!['underwear', 'topless', 'nude', 'covered'].includes(dress)) return String(clothing || '');
+  return undress(clothing, dress);
+}
+export function clothesUc(dress) {
+  return { nude: 'clothes, clothing, shirt, jacket, coat, sweater, hoodie, dress, skirt, pants, jeans, shorts, uniform, bra, panties, underwear, socks, shoes, stockings',
+    topless: 'shirt, jacket, coat, sweater, hoodie, top, bra, dress', underwear: 'shirt, jacket, coat, sweater, hoodie, dress, skirt, pants, jeans, shorts, uniform',
+    covered: 'shirt, jacket, coat, sweater, hoodie, dress, skirt, pants, jeans, uniform' }[dress] || '';
 }
 // Tags that say how they're dressed. Explicit only when allowed; otherwise a modest version that still reads true.
 export function dressTags(dress, { explicit = false, sex = '' } = {}) {
@@ -217,9 +228,9 @@ export function planToPrompt(plan, looks = {}, { nsfw = false, protagonist = '' 
     p = { ...p, pose: own(p.pose), expression: own(p.expression), gaze: own(p.gaze) };
     const face = weigh(tags(p.expression).join(', '), 1.3);
     const caption = [look.caption.replace(/^(girl|boy|other)(,\s*|$)/, (m0, sx, sep) => (nsfw ? `${sx}, adult${sep}` : m0)), face, ...tags(p.gaze),
-      ...tags(dressTags(p.dress, { explicit: nsfw, sex: look.sex })), ...tags(p.clothing), weigh(tags(p.pose).join(', '), 1.15), act].filter(Boolean).join(', ');
+      weigh(dressTags(p.dress, { explicit: nsfw, sex: look.sex }), 1.3), ...tags(undressClothing(p.clothing, p.dress)), weigh(tags(p.pose).join(', '), 1.15), act].filter(Boolean).join(', ');
     // dressed people in an explicit picture keep their clothes on (each character has its own negative prompt)
-    const uc = nsfw && (!p.dress || p.dress === 'dressed') ? 'nude, naked, topless, bottomless, nipples, exposed breasts, pussy, penis, undressing' : '';
+    const uc = nsfw && (!p.dress || p.dress === 'dressed') ? 'nude, naked, topless, bottomless, nipples, exposed breasts, pussy, penis, undressing' : clothesUc(p.dress);
     return { name: p.name, sex: look.sex, caption: dedupeTags(caption).slice(0, 1000), uc, x: p.x, y: 0.5, look: rawLook };
   });
   const actionTags = [...new Set(people.map((p) => p.action?.tag && clip(p.action.tag, 40).trim()).filter(Boolean))];
@@ -233,7 +244,8 @@ export function planToPrompt(plan, looks = {}, { nsfw = false, protagonist = '' 
     // what they're doing together is what the picture is about: weighted so it isn't lost among the scenery
     ...actionTags.map((t) => weigh(t, 1.15)), ...tags(plan.setting), ...tags(plan.camera), ...tags(plan.lighting), ...tags(plan.mood), ...tags(plan.motion),
   ].filter(Boolean).join(', ');
-  const natural = naturalMoment(clip(plan.natural || plan.moment || '', 300).replace(/\s+/g, ' ').trim(), chars.map((c) => ({ name: c.name, sex: c.sex, look: c.look })), protagonist);
+  const bare = people.some((p) => ['underwear', 'topless', 'nude', 'covered'].includes(p.dress));
+  const natural = bare && WORN.test(plan.natural || plan.moment || '') ? '' : naturalMoment(clip(plan.natural || plan.moment || '', 300).replace(/\s+/g, ' ').trim(), chars.map((c) => ({ name: c.name, sex: c.sex, look: c.look })), protagonist);
   for (const c of chars) delete c.look;
   const clean = dedupeTags(base);
   return { base: natural ? `${clean}. ${natural}` : clean, chars };

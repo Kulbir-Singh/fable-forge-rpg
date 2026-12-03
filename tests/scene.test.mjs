@@ -218,3 +218,13 @@ test('picture prompt: the shared action is weighted and pronouns follow each per
   assert.match(out.chars[1].caption, /hand on another's waist/);
   assert.match(out.chars[0].caption, /mutual#hug/);
 });
+
+import { cleanPlan as _cp2, planToPrompt as _pp2 } from '../netlify/lib/art.mjs';
+test('naked means no clothes: look, clothing and the scene sentence all lose them, and clothes are forbidden for that person', () => {
+  const plan = _cp2({ setting: 'bedroom', natural: 'Mindy, in her red sweater, lies on the bed.', people: [{ name: 'Mindy', dress: 'nude', clothing: 'red sweater, jeans, white socks', pose: 'lying on bed' }] }, ['Mindy']);
+  const { base, chars } = _pp2(plan, { Mindy: 'girl, pink hair, red sweater, blue jeans, sneakers, cap' }, { nsfw: true });
+  assert.doesNotMatch(chars[0].caption, /sweater|jeans|socks|sneakers|cap\b/);
+  assert.match(chars[0].caption, /1\.3::completely nude/);
+  assert.match(chars[0].uc, /clothes, clothing/);
+  assert.doesNotMatch(base, /sweater/);
+});
