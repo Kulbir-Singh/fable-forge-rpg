@@ -69,6 +69,8 @@ const mockFetch = async (url, opts = {}) => {
       if (globalThis.judgeFail) return new Response('busy', { status: 503 });
       return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify(globalThis.judgeReply || {}) } }] }));
     }
+    if (sys.includes('You edit the shot plan') && globalThis.reviseJson) { globalThis.reviseSeen = body.messages.map((m) => m.content).join('\n');
+      return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify(globalThis.reviseJson) } }] })); }
     if (sys.includes('storyboard artist') && globalThis.planJson)
       return new Response(JSON.stringify({ choices: [{ message: { content: 'Sure: ' + JSON.stringify(globalThis.planJson) } }] }));
     if (sys.includes('Convert a character description')) return new Response(JSON.stringify({ choices: [{ message: { content: 'girl, silver hair, scar over left eye, grey cloak' } }] }));
@@ -1571,4 +1573,19 @@ test('only the emails on ALLOWED_EMAILS can use the storyteller (it spends your 
     const r3 = await turn(req('/api/turn', 'good', { mode: 'act', input: '> I wave.', traits }));
     assert.equal(r3.status, 200); await readEvents(r3);
   } finally { globalThis.extraEnv = null; }
+});
+
+test('quick edit: the plan is changed as asked and cleaned; an empty request is refused', async () => {
+  globalThis.reviseJson = { moment: 'Night now.', setting: 'campus quad, night, rain', lighting: 'moonlight', people: [{ name: 'Ash', position: 'center', pose: 'Smiling softly', expression: 'blushing', dress: 'dressed' }] };
+  const plan = { moment: 'Day.', setting: 'campus quad, rain', people: [{ name: 'Ash', position: 'center', pose: '', expression: 'smile' }] };
+  const res = await image(req('/api/image', 'good', { action: 'revise', plan, instruction: 'make it night', character: { name: 'Ash' }, cast: [] }));
+  const j = await res.json();
+  assert.ok(j.plan, JSON.stringify(j));
+  assert.equal(j.plan.setting, 'campus quad, night, rain');
+  assert.equal(j.plan.people[0].expression, 'blush');
+  assert.match(globalThis.reviseSeen, /Change: make it night/);
+  assert.match(globalThis.reviseSeen, /campus quad, rain/);
+  const bad = await image(req('/api/image', 'good', { action: 'revise', plan, instruction: '  ', character: { name: 'Ash' }, cast: [] }));
+  assert.equal(bad.status, 400);
+  globalThis.reviseJson = null;
 });

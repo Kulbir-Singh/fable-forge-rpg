@@ -1132,6 +1132,8 @@ function drawStory() {
             onclick: (ev) => { ev.stopPropagation(); pictureScene(m, { replaceId: p.id, quiet: true }); } }, S.paintingFor === m.id ? '🎨 Painting…' : '↻ Regenerate'),
           h('button', { class: 'tool', disabled: !!S.painting, title: 'Change the shot or the prompt, then repaint',
             onclick: (ev) => { ev.stopPropagation(); illustrate(m, p.id); } }, '✎ Adjust'),
+          h('button', { class: 'tool', disabled: !!S.painting, title: 'Say what to change — “make it night”, “she’s laughing”, “closer”',
+            onclick: (ev) => { ev.stopPropagation(); openQuickPic('edit', m, p); } }, '✏️ Edit'),
           hasSpeech(m) ? h('button', { class: `tool${bubblesOff(p.id) ? '' : ' on'}`, title: 'Show or hide speech bubbles on this picture',
             onclick: (ev) => { ev.stopPropagation(); toggleBubbles(p.id); } }, bubblesOff(p.id) ? '💬 Bubbles' : '💬 Hide bubbles') : null,
           h('button', { class: 'tool', onclick: (ev) => { ev.stopPropagation(); if (ev.currentTarget.closest('.veiled')) return; S.lightbox = { url: p.url, caption: 'Scene' }; draw(); } }, '⤢')) : null,
@@ -1317,6 +1319,8 @@ function vnView() {
       h('span', { class: 'vnpos' }, `${i + 1}/${list.length}`),
       S.painting ? h('span', { class: 'vnpos' }, '🎨 painting…') : null,
       !own && m?.role === 'narrator' && !S.painting && !S.busy ? h('button', { class: 'vnbtn', 'aria-label': 'Picture this moment', onclick: () => pictureScene(m, { quiet: true }) }, '📸') : null,
+      !S.painting && !S.busy ? h('button', { class: 'vnbtn', 'aria-label': 'Describe a picture', onclick: () => openQuickPic('describe', m?.role === 'narrator' ? m : lastNarrator()) }, '🖼') : null,
+      own && p?.url && !S.painting && !S.busy ? h('button', { class: 'vnbtn', 'aria-label': 'Edit this picture', onclick: () => openQuickPic('edit', list[i], p) }, '✏️') : null,
       h('button', { class: 'vnbtn', 'aria-label': 'Read this line aloud', onclick: () => readAloud(b.text.replace(/^“|”$/g, '')) }, '🔊'),
       !S.busy && S.messages.length ? h('button', { class: 'vnbtn', 'aria-label': 'Undo', onclick: undoLast }, '↶') : null,
       redoTop() && !S.busy ? h('button', { class: 'vnbtn', 'aria-label': 'Redo', onclick: redoLast }, '↷') : null),
@@ -2145,7 +2149,7 @@ async function askSelfie(name, msg = null) {
     };
     const j = await imageApi({ action: 'render', kind: 'scene', plan, character: heroInfo(), cast: castPayload([name]) });
     const saved = await saveImage('scene', at.id, j.image);
-    picSpots(saved?.id, j.characters, j.plan?.lines);
+    picSpots(saved?.id, j.characters, j.plan?.lines, { plan: j.plan, seed: j.seed });
     at.meta = { ...(at.meta || {}), selfies: { ...(at.meta?.selfies || {}), [saved.id]: name } };
     await S.sb.from('messages').update({ roll: at.meta }).eq('id', at.id);
     S.painting = null; S.notice = null;
@@ -2286,7 +2290,7 @@ async function renderShot(variation) {
     const j = await imageApi({ action: 'render', kind: 'scene', plan, character: heroInfo(), cast: castPayload(names.filter((n) => n !== S.char.name)),
       looks: heroIn ? { [S.char.name]: look } : {}, reference: useRef ? await referenceFrom(portrait.url) : undefined, ...(edited ? { edited } : {}) });
     const saved = await saveImage('scene', msg?.id, j.image, sh.result?.imageId || sh.replaceId);
-    picSpots(saved?.id, j.characters, j.plan?.lines);
+    picSpots(saved?.id, j.characters, j.plan?.lines, { plan: j.plan, seed: j.seed });
     achieve('picture');
     S.sheet.result = { imageId: saved.id, url: saved.url, who: j.who, model: j.model, prompt: j.prompt, characters: j.characters };
     S.sheet.replaceId = null;
@@ -2529,30 +2533,130 @@ async function pictureScene(msg = lastNarrator(), { plan: givenPlan = null, repl
     const j = await imageApi({ action: 'render', kind: 'scene', plan, character: heroInfo(), cast: castPayload(names.filter((n) => n !== S.char.name)),
       looks: heroIn ? { [S.char.name]: look } : {}, reference: useRef ? await referenceFrom(portrait.url) : undefined });
     const saved = await saveImage('scene', msg.id, j.image, replaceId);
-    picSpots(saved?.id, j.characters, j.plan?.lines);
+    picSpots(saved?.id, j.characters, j.plan?.lines, { plan: j.plan, seed: j.seed });
     achieve('picture');
     S.painting = null; S.paintingFor = null;
     if (quiet) { draw(); return; } // automatic picture: it just appears under its passage
     S.notice = j.modelNote || null;
     S.lightbox = { url: saved.url, caption: plan.moment || (j.who || []).join(', ') || 'This scene',
-      actions: [['↻ Another take', () => pictureScene(msg, { plan, replaceId: saved.id })],
+      actions: [['✏️ Quick edit', () => { S.lightbox = null; openQuickPic('edit', msg, { id: saved.id, url: saved.url }); }], ['↻ Another take', () => pictureScene(msg, { plan, replaceId: saved.id })],
         ['✎ Adjust', () => { S.lightbox = null; openShot(msg, { replaceId: saved.id }); S.sheet.plan = plan; S.sheet.step = 'plan'; draw(); }]] };
     if (j.usedReference) fetchAnlas();
   } catch (e) { S.painting = null; S.paintingFor = null; if (quiet) { draw(); return; } S.notice = null; fail(e); return; }
   draw();
 }
+// ---------- 🖼 Describe a picture / ✏️ Quick edit ----------
+// One box, no steps: type what you want to see (or what to change) and it paints. Everything you don't mention —
+// the place, who's around, what they're wearing — comes from the story as it stands.
+const QUICK_EDITS = ['make it night', 'closer shot', 'from a different angle', 'everyone smiling', 'more blush', 'add rain', 'from behind', 'wider shot, show the room'];
+const QUICK_IDEAS = ['the two of us on the rooftop at sunset', 'a selfie of everyone together', 'her laughing at my joke, close-up', 'us walking home in the rain under one umbrella'];
+function openQuickPic(mode, msg, pic) {
+  S.lightbox = null;
+  S.sheet = { type: 'quickpic', mode, msgId: msg?.id ?? null, imgId: pic?.id ?? null, text: '', same: true };
+  draw(); setTimeout(() => document.getElementById('qp_text')?.focus(), 50);
+}
+function quickPicSheet() {
+  const sh = S.sheet, edit = sh.mode === 'edit';
+  const pic = edit ? S.images.find((i) => i.id === sh.imgId) : null;
+  const go = () => { const t = val('qp_text').trim(); if (!t) return fail(edit ? 'Say what to change.' : 'Describe the picture first.'); const { msgId, imgId, same } = sh; S.sheet = null; draw();
+    const m = S.messages.find((x) => x.id === msgId) || null;
+    edit ? quickEdit(m, S.images.find((i) => i.id === imgId), t, same) : quickPicture(m, t); };
+  const chip = (t) => h('button', { class: 'chip pick', onclick: () => { const el = document.getElementById('qp_text'); el.value = el.value.trim() ? `${el.value.trim()}, ${t}` : t; el.focus(); } }, t);
+  return sheet(edit ? '✏️ Edit this picture' : '🖼 Describe a picture',
+    pic?.url ? h('img', { class: 'qpthumb', src: pic.url, alt: 'The picture being edited' }) : null,
+    h('p', { class: 'muted small' }, edit ? 'Say what to change. Everything else stays as it is.' : 'Say what you want to see. The place, who’s around and what they’re wearing come from the story unless you say otherwise.'),
+    h('textarea', { id: 'qp_text', rows: 3, placeholder: edit ? 'e.g. make her smile, it’s raining now' : 'e.g. Mindy and me sharing an umbrella at the bus stop',
+      onkeydown: (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); go(); } } }),
+    h('div', { class: 'chips' }, ...(edit ? QUICK_EDITS : QUICK_IDEAS).map(chip)),
+    edit ? h('label', { class: 'muted small block' }, h('input', { type: 'checkbox', checked: sh.same, onchange: (e) => { sh.same = e.target.checked; } }),
+      ' Keep the same layout (only the change is different)') : null,
+    h('button', { class: 'big', onclick: go }, edit ? '🎨 Repaint with the change' : '🎨 Paint it'));
+}
+// people the request names, matched by name, first name or nickname
+function namedIn(text) {
+  const low = ` ${String(text).toLowerCase()} `;
+  return npcs().filter((l) => [l.name, l.name.split(/\s+/)[0], ...(l.keys || [])].some((w) => w && w.length > 1 && new RegExp(`[^\\p{L}]${w.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[^\\p{L}]`, 'u').test(low)));
+}
+async function renderPlan(msg, plan, { replaceId = null, seed } = {}) {
+  const names = plan.people.map((p) => p.name);
+  const heroIn = names.includes(S.char.name);
+  const look = heroIn ? await ensureLook() : '';
+  await Promise.all(npcs().filter((l) => names.includes(l.name)).map((e) => ensureNpcLook(e).catch(() => '')));
+  const portrait = currentPortrait();
+  const useRef = heroIn && names.length === 1 && portrait && settings.useReference;
+  const j = await imageApi({ action: 'render', kind: 'scene', plan, character: heroInfo(), cast: castPayload(names.filter((n) => n !== S.char.name)),
+    looks: heroIn ? { [S.char.name]: look } : {}, reference: useRef ? await referenceFrom(portrait.url) : undefined, ...(Number.isInteger(seed) ? { seed } : {}) });
+  const saved = await saveImage('scene', msg?.id ?? null, j.image, replaceId);
+  picSpots(saved?.id, j.characters, j.plan?.lines, { plan: j.plan, seed: j.seed });
+  achieve('picture');
+  if (j.usedReference) fetchAnlas();
+  if (j.notAdult?.length) S.notice = `🔞 Kept clothed: ${j.notAdult.join(', ')} — no confirmed adult age on their card.`;
+  return { saved, j };
+}
+async function quickPicture(msg, desc) {
+  if (S.painting) return fail('A picture is already being painted — one moment.');
+  S.painting = 'scene'; S.paintingFor = msg?.id ?? null; S.notice = '🖼 Painting your picture… (about 20–40 seconds)'; draw();
+  try {
+    const here = [...new Set([...npcs().filter((l) => l.present), ...namedIn(desc)])];
+    await Promise.all([ensureLook(), ...here.map((e) => ensureNpcLook(e).catch(() => ''))]);
+    const heroLook = await ensureLook().catch(() => '');
+    const text = msg ? `Where the story is now:\n${msg.text.length > 1500 ? '…' + msg.text.slice(-1500) : msg.text}` : '';
+    const { plan } = await imageApi({ action: 'plan', text, character: heroInfo(), cast: castPayload(here.map((l) => l.name)),
+      moment: `The player asked for this picture — draw exactly this (it may differ from the passage; use the passage only for what isn't said: the place, clothes, who's around): ${desc}`,
+      present: [S.char.name, ...here.map((l) => l.name)], looks: heroLook ? { [S.char.name]: heroLook } : {} });
+    if (!plan.people.length) plan.people = [{ name: S.char.name, position: 'center', pose: '', expression: '', action: null }];
+    const { saved } = await renderPlan(msg, plan);
+    S.painting = null; S.paintingFor = null; S.notice = null;
+    S.lightbox = { url: saved.url, caption: desc, actions: [['✏️ Quick edit', () => openQuickPic('edit', msg, saved)], ['↻ Another take', () => quickPicture(msg, desc)]] };
+  } catch (e) { S.painting = null; S.paintingFor = null; S.notice = null; fail(e); return; }
+  draw();
+}
+async function quickEdit(msg, pic, instruction, same = true) {
+  if (!pic) return fail('That picture isn’t here any more.');
+  if (S.painting) return fail('A picture is already being painted — one moment.');
+  S.painting = 'scene'; S.paintingFor = msg?.id ?? null; S.notice = '✏️ Repainting with your change…'; draw();
+  const memo = bubbleStore()[pic.id] || {};
+  try {
+    let plan = memo.plan;
+    const cast = [...new Set([...npcs().filter((l) => l.present), ...npcs().filter((l) => plan?.people?.some((p) => p.name === l.name)), ...namedIn(instruction)])];
+    const heroLook = await ensureLook().catch(() => '');
+    const looks = heroLook ? { [S.char.name]: heroLook } : {};
+    if (!plan) { // an older picture: plan the moment again first, then change it
+      ({ plan } = await imageApi({ action: 'plan', text: msg?.text ? (msg.text.length > 1700 ? '…' + msg.text.slice(-1700) : msg.text) : '', character: heroInfo(), cast: castPayload(cast.map((l) => l.name)),
+        moment: 'the moment the passage ends on', present: [S.char.name, ...npcs().filter((l) => l.present).map((l) => l.name)], looks }));
+    }
+    const { plan: changed } = await imageApi({ action: 'revise', plan, instruction, character: heroInfo(), cast: castPayload(cast.map((l) => l.name)), looks });
+    const old = { url: pic.url, memo };
+    const { saved } = await renderPlan(msg, changed, { replaceId: pic.id, seed: same && Number.isInteger(memo.seed) ? memo.seed : undefined });
+    S.painting = null; S.paintingFor = null; S.notice = null;
+    S.lightbox = { url: saved.url, caption: `✏️ ${instruction}`, actions: [
+      ['✏️ Edit more', () => openQuickPic('edit', msg, saved)],
+      ['↶ Undo edit', async () => {
+        S.lightbox = null; draw();
+        try {
+          const back = await saveImage('scene', msg?.id ?? null, old.url, saved.id);
+          const all = bubbleStore(); all[back.id] = { ...old.memo, lay: undefined }; bubbleSave(all);
+          S.notice = 'Back to the previous picture.'; draw();
+        } catch (e) { fail(e); }
+      }]] };
+  } catch (e) { S.painting = null; S.paintingFor = null; S.notice = null; fail(e); return; }
+  draw();
+}
+
 // 💬 Speech bubbles: the last lines spoken in the passage, drawn over the picture next to whoever said them.
 // They're page text laid over the image (the picture itself stays clean), so they're always readable and easy to hide.
 function bubbleStore() { try { return JSON.parse(localStorage.getItem('ff_bub') || '{}'); } catch { return {}; } }
 function bubbleSave(all) { try { const k = Object.keys(all); for (const x of k.slice(0, Math.max(0, k.length - 400))) delete all[x]; localStorage.setItem('ff_bub', JSON.stringify(all)); } catch {} }
 // Who is in the picture (and where they were asked to stand), plus the lines the picture planner says were spoken —
 // it read the passage and named each speaker from the people in the picture, which beats guessing from "she says".
-function picSpots(id, chars, lines) {
+function picSpots(id, chars, lines, more = {}) {
   if (!id) return;
   const all = bubbleStore(), spots = {};
   for (const c of chars || []) if (c?.name) spots[c.name] = Number.isFinite(c.x) ? c.x : 0.5;
   const prev = all[id] || {};
-  all[id] = { ...prev, spots, lines: Array.isArray(lines) ? lines.slice(-2) : undefined, lay: undefined };
+  // the shot plan and seed are kept on this device so ✏️ Quick edit can change just one thing and keep the rest
+  all[id] = { ...prev, spots, lines: Array.isArray(lines) ? lines.slice(-2) : undefined, lay: undefined,
+    ...(more.plan ? { plan: more.plan } : {}), ...(Number.isInteger(more.seed) ? { seed: more.seed } : {}) };
   bubbleSave(all);
 }
 function bubblesOff(id) { return !settings.bubbles || !!bubbleStore()[id]?.off; }
@@ -4605,6 +4709,7 @@ function overlays() {
   if (S.sheet?.type === 'inbox') return inboxSheet();
   if (S.sheet?.type === 'passwords') return passwordsSheet();
   if (S.sheet?.type === 'shot') return shotSheet();
+  if (S.sheet?.type === 'quickpic') return quickPicSheet();
   return null;
 }
 
@@ -4923,6 +5028,7 @@ function storyBar() {
           : h('span', { class: 'muted small' }, S.char.genre)),
       h('button', { class: 'tool addchar scenepic', 'aria-label': 'Picture this scene', title: 'Picture this scene', disabled: !!S.painting || S.busy, onclick: () => pictureScene() }, S.painting === 'scene' ? '⏳' : '📸'),
       h('button', { class: 'tool addchar', 'aria-label': 'Add a character', title: 'Add a character', onclick: () => openAddCharacter() }, '＋'),
+      h('button', { class: 'tool addchar', 'aria-label': 'Describe a picture', title: 'Describe a picture you want painted', onclick: () => openQuickPic('describe', lastNarrator()) }, '🖼'),
       S.messages.length ? h('button', { class: 'tool addchar', 'aria-label': 'Visual-novel mode', title: 'Visual-novel mode: full-screen picture, one line at a time', onclick: () => { settings.vn = true; S.vn = null; draw(); } }, '🎬') : null,
       h('button', { class: 'tool', 'aria-expanded': String(!!S.barOpen), onclick: () => { S.barOpen = !S.barOpen; draw(); } }, S.barOpen ? 'Close ▴' : 'Traits ▾'),
       h('button', { class: 'tool sbmenu', 'aria-label': 'Show menu and tabs', onclick: () => setReading(false) }, '☰')),

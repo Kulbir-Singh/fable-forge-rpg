@@ -67,6 +67,23 @@ async function appearanceTags(character) {
   return out.replace(/^["'\s]+|["'\s]+$/g, '');
 }
 
+// ✏️ Quick edit: "make it night", "she's laughing now", "closer, from behind" — change just that in the shot plan.
+async function revisePlan({ plan, instruction, character, cast, adults = null, sexes = {} }) {
+  const names = [character.name, ...cast.map((c) => c.name)].filter(Boolean);
+  const WHO = { girl: 'woman', boy: 'man' };
+  const roster = names.map((n) => `${n}${sexes[n] && WHO[sexes[n]] ? ` (${WHO[sexes[n]]})` : ''}${n === character.name ? ' — the protagonist, "me"/"I"/"you" in the request' : ''}`).join('; ');
+  const out = await glm(
+    'You edit the shot plan of ONE anime-style illustration for NovelAI Diffusion. Apply the requested change and keep everything else exactly as it is — same people, place, positions, clothes, ' +
+    'camera and mood — unless the change says otherwise or needs it (e.g. "make it night" changes lighting and setting time; "she sits on his lap" changes both poses and positions). ' +
+    'Update "summary", "moment" and "natural" so they describe the new picture. You may add someone only from the allowed list (max 4 people) and remove someone if asked. ' +
+    (Array.isArray(adults) && adults.length ? `Only these adults may be undressed or intimate: ${adults.join(', ')}; everyone else stays fully clothed and non-sexual. ` : 'Everyone stays fully clothed and non-sexual. ') +
+    'Tags are danbooru-style and concrete (no sentences); faces get 4-6 expression tags; hands do at most one or two things. Reply with the COMPLETE plan as JSON in exactly the same format, nothing else.',
+    `Allowed people: ${roster}\nCurrent plan:\n${clip(JSON.stringify(plan), 6000)}\n\nChange: ${clip(instruction, 400)}`, 1100, 0.35);
+  const parsed = parseJson(out);
+  if (!parsed || !Array.isArray(parsed.people) || !parsed.people.length) throw new Error('Couldn’t work out that change — try saying it another way.');
+  return cleanPlan({ ...parsed, lines: parsed.lines ?? plan.lines }, names);
+}
+
 async function planShot({ character, moment, passage, cast, only, present = null, adults = null, explicit = false, place = '', record = '', sexes = {} }) {
   const outfits = [character.outfit ? `${character.name}: ${clip(character.outfit, 120)}` : '', ...cast.filter((c) => c.outfit).map((c) => `${c.name}: ${clip(c.outfit, 120)}`)].filter(Boolean).join('; ');
   const names = [character.name, ...cast.map((c) => c.name)].filter(Boolean);
@@ -191,7 +208,7 @@ async function render({ input, chars, kind, ref, model, positions, nsfw = false,
   }
   if (!res.ok) throw Object.assign(new Error(`NovelAI image error ${res.status}`), { detail: (await res.text()).slice(0, 300) });
   const png = firstFileFromZip(await res.arrayBuffer());
-  return { image: `data:image/png;base64,${png.toString('base64')}`, model: modelId, usedReference: usedRef, notes };
+  return { image: `data:image/png;base64,${png.toString('base64')}`, model: modelId, usedReference: usedRef, notes, seed };
 }
 
 export default async (req) => {
@@ -218,6 +235,15 @@ export default async (req) => {
     const sexes = {};
     for (const [n, t] of Object.entries(b.looks || {})) if (typeof t === 'string' && t) sexes[n] = characterCaption(t).sex;
     for (const c of cast) if (!sexes[c.name] && c.prompt && !/^wearing /i.test(c.prompt)) sexes[c.name] = characterCaption(c.prompt).sex;
+    if (action === 'revise') {
+      const instruction = clip(b.instruction, 400).trim();
+      if (!instruction || !b.plan || typeof b.plan !== 'object') return json({ error: 'Say what to change.' }, 400);
+      const sexes = {};
+      for (const [n, t] of Object.entries(b.looks || {})) if (typeof t === 'string' && t) sexes[n] = characterCaption(t).sex;
+      for (const c of cast) if (!sexes[c.name] && c.prompt && !/^wearing /i.test(c.prompt)) sexes[c.name] = characterCaption(c.prompt).sex;
+      const names = [character.name, ...cast.map((c) => c.name)];
+      return json({ plan: await revisePlan({ plan: cleanPlan(b.plan, names), instruction, character, cast, adults, sexes }) });
+    }
     if (action === 'plan') return json({ plan: keepPlace(await planShot({ character, moment: b.moment || description, passage: text, cast, only, present, adults, explicit: !!b.nsfw, place: scene.setting, record, sexes }), scene) });
 
     let input, chars = [], plan = null;
@@ -286,7 +312,7 @@ export default async (req) => {
     }
     const shown = kind === 'portrait' ? [character.name] : chars.map((c) => c.name);
     const nsfw = !!b.nsfw && kind !== 'portrait' && shown.length > 0 && shown.every((n) => Number(ages[n]) >= 18);
-    const out = await render({ input, chars, kind, ref, model, positions: true, nsfw, style: b.artStyle, seed: kind === 'portrait' ? null : scene.seed, tall: kind !== 'portrait' && tallShot(plan) });
+    const out = await render({ input, chars, kind, ref, model, positions: true, nsfw, style: b.artStyle, seed: kind === 'portrait' ? null : Number.isInteger(b.seed) && b.seed >= 0 && b.seed < 4294967295 ? b.seed : scene.seed, tall: kind !== 'portrait' && tallShot(plan) });
     const notAdult = b.nsfw && kind !== 'portrait' ? shown.filter((n) => !(Number(ages[n]) >= 18)) : [];
     return json({ ...out, nsfw, ...(notAdult.length ? { notAdult } : {}), prompt: input, plan, characters: chars.map((c) => ({ name: c.name, caption: c.caption, x: c.x })),
       who: kind === 'portrait' ? [character.name] : chars.map((c) => c.name),
