@@ -117,6 +117,9 @@ function h(tag, attrs = {}, ...kids) {
   for (const kid of kids.flat(Infinity)) if (kid != null && kid !== false) el.append(kid instanceof Node ? kid : String(kid));
   return el;
 }
+// a section that opens on tap and stays the way you left it across redraws
+const fold = (key, cls, summary, defOpen, ...kids) => h('details', { class: cls, open: (S.folds?.[key] ?? defOpen) || undefined, ontoggle: (e) => { (S.folds ||= {})[key] = e.target.open; } },
+  h('summary', {}, summary), ...kids);
 const render = (...nodes) => {
   const kept = [...document.querySelectorAll('[data-keep]')].map((el) => [el.id, el.dataset.keep, el.type === 'checkbox' ? el.checked : el.value]);
   const old = document.getElementById('scroller');
@@ -403,41 +406,39 @@ function drawCharacters() {
 
   render(h('div', { class: 'wrap' },
     h('header', { class: 'top' }, h('h1', {}, 'Fable Forge'),
-      refreshBtn(),
-      h('button', { class: 'ghost small', 'aria-label': 'Settings', onclick: () => { S.sheet = 'settings'; draw(); } }, '⚙'),
-      h('button', { class: 'ghost small', onclick: () => { S.key = null; forgetKey(); draw(); } }, 'Lock'),
-      h('button', { class: 'ghost small', onclick: () => { forgetKey(); S.sb.auth.signOut(); } }, 'Sign out')),
+      h('button', { class: 'ghost small hbtn', 'aria-label': 'Settings', onclick: () => { S.sheet = 'settings'; draw(); } }, '⚙'),
+      h('button', { class: 'ghost small hbtn', title: 'Lock — your passphrase is needed to open your stories again', onclick: () => { S.key = null; forgetKey(); draw(); } }, '🔒 Lock')),
     errorBox(),
     S.characters.length ? h('section', { class: 'card' }, h('h2', {}, 'Your stories'), ...S.characters.map(storyCard)) : null,
-    importCard('new'),
     h('section', { class: 'card' }, h('h2', {}, 'New story'),
       ideaBox(),
       h('div', { class: 'row' },
         h('input', { id: 'cname', keep: true, class: 'grow', placeholder: 'Your character’s name' }),
         h('input', { id: 'cage', keep: true, type: 'number', min: 1, max: 999, class: 'num', placeholder: 'Age' })),
-      h('input', { id: 'cgenre', keep: true, placeholder: 'Genre / setting (e.g. Dark fantasy, Cyberpunk noir, Space opera)' }),
-      h('textarea', { id: 'cappear', keep: true, rows: 2, placeholder: 'Appearance (used for portraits and scene art)' }),
+      h('input', { id: 'cgenre', keep: true, placeholder: 'Genre or setting, e.g. college romance' }),
+      h('textarea', { id: 'cappear', keep: true, rows: 2, placeholder: 'Your look (for pictures)' }),
       h('textarea', { id: 'cback', keep: true, rows: 3, placeholder: 'Backstory' }),
-      h('textarea', { id: 'cnote', keep: true, rows: 2, placeholder: "Author's note — tone & style (e.g. grim, slow-burn, vivid sensory detail)" }),
       h('h3', {}, 'Other characters'),
       h('p', { class: 'muted small' }, 'Who else is in your story? They start in the opening scene unless marked “joins later”. You can add more later too.'),
       castBuilder('new'),
       h('h3', {}, 'Starting traits'),
-      S.characters.length ? h('label', { class: 'muted small block' }, h('input', { type: 'radio', name: 'tsrc', checked: traitSource() === 'last', onchange: () => { setTraitSync(false); setTraitSource('last'); draw(); } }),
-        ' Same traits as ', h('select', { onchange: (ev) => { S.traitFrom = ev.target.value; } }, ...S.characters.map((c) => h('option', { value: c.id, selected: c.id === traitSourceStory()?.id }, c.name))),
-        ' (they start at 10)') : null,
-      S.characters.length ? h('label', { class: 'muted small block' }, h('input', { type: 'radio', name: 'tsrc', checked: traitSource() === 'all', onchange: () => { setTraitSource('all'); draw(); } }),
-        ' Every trait from all my characters (they start at 10)') : null,
-      h('label', { class: 'muted small block' }, h('input', { type: 'radio', name: 'tsrc', checked: traitSource() === 'fit', onchange: () => { setTraitSync(false); setTraitSource('fit'); draw(); } }),
-        ' ✦ Choose traits that fit this genre and backstory'),
-      h('label', { class: 'muted small block' }, h('input', { type: 'radio', name: 'tsrc', checked: traitSource() === 'pick', onchange: () => { setTraitSync(false); setTraitSource('pick'); draw(); } }),
-        ' Use the ones I tick below'),
+      h('div', { class: 'optlist', role: 'radiogroup' },
+        ...[S.characters.length ? ['last', 'Same traits as one of my stories'] : null, S.characters.length ? ['all', 'Every trait from all my characters'] : null,
+          ['fit', '✦ Traits that fit this genre and backstory'], ['pick', 'Pick from the standard traits']].filter(Boolean).map(([k, label]) =>
+          h('button', { class: `opt${traitSource() === k ? ' on' : ''}`, role: 'radio', 'aria-checked': String(traitSource() === k),
+            onclick: () => { if (k !== 'all') setTraitSync(false); setTraitSource(k); draw(); } }, h('span', { class: 'dot' }), label))),
+      traitSource() === 'last' && S.characters.length ? h('label', { class: 'muted small block' }, 'Copy from ',
+        h('select', { onchange: (ev) => { S.traitFrom = ev.target.value; } }, ...S.characters.map((c) => h('option', { value: c.id, selected: c.id === traitSourceStory()?.id }, c.name))), ' — they start at 10') : null,
       traitSource() === 'pick' ? h('div', { class: 'chips' }, ...DEFAULT_TRAITS.map((t) => h('label', { class: 'chip' },
         h('input', { type: 'checkbox', checked: true, onchange: (e) => e.target.checked ? picked.add(t.name) : picked.delete(t.name) }), t.name))) : null,
-      h('h3', {}, 'Custom traits'), customList,
-      traitForm((t) => { custom.push(t); refreshCustom(); }),
+      fold('newmore', 'more', 'More options — author’s note, your own traits', false,
+        h('textarea', { id: 'cnote', keep: true, rows: 2, placeholder: "Author's note — tone & style (e.g. grim, slow-burn, vivid sensory detail)" }),
+        h('h3', {}, 'Your own traits'), customList,
+        traitForm((t) => { custom.push(t); refreshCustom(); })),
       h('p', { class: 'muted small' }, 'Everything above except the name, genre and trait names/values is encrypted.'),
-      h('button', { id: 'createbtn', onclick: create, disabled: S.busy }, S.busy ? 'Creating…' : 'Create & begin'))));
+      h('button', { id: 'createbtn', class: 'big', onclick: create, disabled: S.busy }, S.busy ? 'Creating…' : 'Create & begin')),
+    // importing is occasional: tucked under the form (open when there are no stories yet)
+    fold('newimport', 'card importmore', '📥 Import a story file (Fable Forge, NovelAI, SillyTavern)', !S.characters.length, importCard('new'))));
 }
 
 // ---------- one set of traits for all your characters ----------
@@ -675,10 +676,10 @@ function ideaBox() {
   return h('div', { class: 'ideabox' },
     h('h3', {}, '✦ Start from an idea'),
     h('textarea', { id: 'bidea', keep: true, rows: 3, placeholder: 'A few sentences about the story you want — e.g. “I’m a new TA at a college where three students are hiding a secret. One of them is my ex.”' }),
-    h('div', { class: 'row' },
-      h('label', { class: 'muted small' }, 'Characters ', h('select', { id: 'bcount', keep: true }, ...[3, 4, 5, 6, 8, 10].map((n) => h('option', { value: n, selected: n === 6 }, String(n))))),
-      h('button', { class: 'grow', disabled: !!B?.busy, onclick: () => brainstorm() }, B?.busy ? '✦ Thinking…' : r ? '↻ New ideas' : '✦ Suggest a storyline & characters'),
-      h('button', { class: 'ghost', disabled: !!B?.busy, title: 'No idea needed — get an original pitch', onclick: () => brainstorm({ surprise: true }) }, '🎲 Surprise me')),
+    h('label', { class: 'muted small block' }, 'How many characters ', h('select', { id: 'bcount', keep: true }, ...[3, 4, 5, 6, 8, 10].map((n) => h('option', { value: n, selected: n === 6 }, String(n))))),
+    h('div', { class: 'row pair' },
+      h('button', { class: 'half', disabled: !!B?.busy, onclick: () => brainstorm() }, B?.busy ? '✦ Thinking…' : r ? '↻ New ideas' : '✦ Use my idea'),
+      h('button', { class: 'half ghost', disabled: !!B?.busy, title: 'No idea needed — get an original pitch', onclick: () => brainstorm({ surprise: true }) }, '🎲 Surprise me')),
     B?.busy ? h('p', { class: 'muted small', id: 'brainprog' }, brainProgress()) : null,
     r && !B.busy ? h('div', { class: 'brainresult' },
       h('h3', {}, r.title || 'Your story'), r.genre ? h('div', { class: 'muted small' }, r.genre) : null,
@@ -1129,14 +1130,13 @@ function drawStory() {
         // always-visible quick actions under a scene picture
         !m.meta?.selfies?.[p.id] ? h('div', { class: 'pictools' },
           h('button', { class: 'tool', disabled: !!S.painting, title: 'Paint a new version of this picture',
-            onclick: (ev) => { ev.stopPropagation(); pictureScene(m, { replaceId: p.id, quiet: true }); } }, S.paintingFor === m.id ? '🎨 Painting…' : '↻ Regenerate'),
-          h('button', { class: 'tool', disabled: !!S.painting, title: 'Change the shot or the prompt, then repaint',
-            onclick: (ev) => { ev.stopPropagation(); illustrate(m, p.id); } }, '✎ Adjust'),
+            onclick: (ev) => { ev.stopPropagation(); pictureScene(m, { replaceId: p.id, quiet: true }); } }, S.paintingFor === m.id ? '🎨 Painting…' : '↻ Redo'),
           h('button', { class: 'tool', disabled: !!S.painting, title: 'Say what to change — “make it night”, “she’s laughing”, “closer”',
             onclick: (ev) => { ev.stopPropagation(); openQuickPic('edit', m, p); } }, '✏️ Edit'),
           hasSpeech(m) ? h('button', { class: `tool${bubblesOff(p.id) ? '' : ' on'}`, title: 'Show or hide speech bubbles on this picture',
             onclick: (ev) => { ev.stopPropagation(); toggleBubbles(p.id); } }, bubblesOff(p.id) ? '💬 Bubbles' : '💬 Hide bubbles') : null,
-          h('button', { class: 'tool', onclick: (ev) => { ev.stopPropagation(); if (ev.currentTarget.closest('.veiled')) return; S.lightbox = { url: p.url, caption: 'Scene' }; draw(); } }, '⤢')) : null,
+          h('button', { class: 'tool', 'aria-label': 'Full size', onclick: (ev) => { ev.stopPropagation(); if (ev.currentTarget.closest('.veiled')) return; S.lightbox = { url: p.url, caption: 'Scene',
+            actions: [['✏️ Quick edit', () => openQuickPic('edit', m, p)], ['✎ Adjust the shot', () => { S.lightbox = null; illustrate(m, p.id); }]] }; draw(); } }, '⤢')) : null,
         S.selected === m.id && !S.busy && !S.painting ? h('div', { class: 'tools' },
           h('button', { class: 'tool', onclick: () => { S.lightbox = { url: p.url, caption: 'Scene' }; draw(); } }, '⤢ View'),
           h('button', { class: 'tool', onclick: () => illustrate(m, p.id) }, '↻ Regenerate picture'),
@@ -3694,14 +3694,16 @@ function achieve(id) {
   try { localStorage.setItem('ff_ach', JSON.stringify(got)); } catch {}
   // one at a time: each waits for the previous one to finish
   const wait = Math.max(0, achQueueEnd - Date.now());
-  achQueueEnd = Date.now() + wait + 3600;
-  setTimeout(() => {
-    const el = h('div', { class: 'achpop', role: 'status' }, h('span', { class: 'achicon' }, a[0]),
-      h('div', {}, h('div', { class: 'muted small' }, 'Achievement unlocked'), h('strong', {}, a[1]), h('div', { class: 'small' }, a[2])));
+  achQueueEnd = Date.now() + wait + 2800;
+  // a quiet one-liner at the bottom, never on top of a notice
+  const pop = () => {
+    if (document.getElementById('toast')?.classList.contains('show')) { achQueueEnd = Math.max(achQueueEnd, Date.now() + 1500); return setTimeout(pop, 1500); }
+    const el = h('div', { class: 'achpop', role: 'status', title: a[2] }, h('span', { class: 'achicon' }, a[0]), h('span', {}, h('span', { class: 'muted' }, 'Achievement · '), h('strong', {}, a[1])));
     document.body.append(el);
     requestAnimationFrame(() => el.classList.add('show'));
-    setTimeout(() => { el.classList.remove('show'); setTimeout(() => el.remove(), 400); }, 3200);
-  }, wait);
+    setTimeout(() => { el.classList.remove('show'); setTimeout(() => el.remove(), 400); }, 2400);
+  };
+  setTimeout(pop, wait);
 }
 let achQueueEnd = 0;
 function celebrate(kind) { // confetti for a natural 20, a shake for a natural 1
@@ -4130,7 +4132,7 @@ function characterNoteBox(e) {
   const busy = S.writingNotes?.has(e.name);
   return h('div', { class: 'cnote' },
     h('div', { class: 'row' }, h('strong', { class: 'grow' }, e.name), e.present ? h('span', { class: 'chip up' }, '● in the scene') : null),
-    h('textarea', { rows: e.note ? 4 : 2, value: e.note || '', placeholder: `How to play ${e.name.split(/\s+/)[0]}: attitude, behaviour, how they talk… (their current traits are added automatically)`,
+    h('textarea', { rows: e.note ? 4 : 2, value: e.note || '', placeholder: `How ${e.name.split(/\s+/)[0]} acts and talks…`,
       onchange: async (ev) => { const { id, ...rest } = e; try { await persistLore({ id, ...rest, note: ev.target.value.trim() || undefined }); S.notice = `${e.name}'s note saved.`; draw(); } catch (err) { fail(err); } } }),
     h('button', { class: 'ghost small', disabled: busy, onclick: () => writeCharacterNote(e) }, busy ? '✦ Writing…' : e.note ? '✦ Rewrite it' : '✦ Write it for me'));
 }
@@ -4383,38 +4385,40 @@ function drawWorld() {
         } }, 'Delete') : null));
   };
   const active = new Set(activeLore(S.messages, '').map((l) => l.name));
+  const nNotes = npcs().filter((e) => e.note).length;
   return h('section', {},
-    h('div', { class: 'card' }, h('h2', {}, "Author's note"),
+    fold('w_note', 'card sect', "✍️ Author's note", true,
       h('p', { class: 'muted small' }, 'Placed right before each new passage — the strongest lever on tone, pacing and style.'),
-      h('textarea', { id: 'anote', rows: S.noteDraft ? 9 : 3, value: S.noteDraft ?? S.char.authorsNote ?? '', oninput: (e) => { if (S.noteDraft != null) S.noteDraft = e.target.value; }, placeholder: 'e.g. Dark, tense and grounded. Short punchy paragraphs. Show emotions through action.' }),
+      h('textarea', { id: 'anote', rows: S.noteDraft ? 9 : 3, value: S.noteDraft ?? S.char.authorsNote ?? '', oninput: (e) => { if (S.noteDraft != null) S.noteDraft = e.target.value; }, placeholder: 'e.g. Dark, tense and grounded. Short punchy paragraphs.' }),
       h('div', { class: 'row' },
         h('button', { class: 'ghost', onclick: () => saveField('authors_note', 'anote', "Author's note") }, 'Save'),
         h('button', { class: 'ghost', disabled: !!S.writingNote, onclick: writeAuthorsNote }, S.writingNote ? '✦ Writing…' : '✦ Write it for me')),
-      h('p', { class: 'muted small' }, '✦ writes the story-wide note: tone, pacing and style. Each character has their own note below. Check it, edit it, then Save.'),
+      h('p', { class: 'muted small' }, '✦ writes the story-wide note (tone, pacing, style). Check it, edit it, then Save.')),
+    npcs().length ? fold('w_chars', 'card sect', `🎭 Character notes${castNoteOn() ? ` (${nNotes}/${npcs().length})` : ' — off'}`, false,
       h('label', { class: 'muted small block' }, h('input', { type: 'checkbox', checked: castNoteOn(), onchange: (e) => { try { localStorage.setItem('ff_castnote', e.target.checked ? 'on' : 'off'); } catch {} draw(); } }),
-        ' ✦ Character notes: each turn, every character in the scene is played from their own note (or, if it’s empty, from their traits, what they’re like and how they talk)'),
-      castNoteOn() && npcs().length ? [h('h3', {}, 'Character notes'),
-        h('p', { class: 'muted small' }, 'One note per character, sent only while they’re in the scene. Edit a note and tap outside the box to save it.'),
+        ' Play each character from their own note (or, if empty, from their traits and how they talk)'),
+      castNoteOn() ? [
+        h('p', { class: 'muted small' }, 'Sent only while they’re in the scene. Edit a note and tap outside the box to save it.'),
         npcs().some((e) => !e.note) ? h('button', { class: 'ghost small', disabled: !!S.writingNotes?.size, onclick: async () => { for (const e of npcs().filter((x) => !x.note)) await writeCharacterNote(e); } }, `✦ Write notes for everyone without one (${npcs().filter((e) => !e.note).length})`) : null,
-        ...[...npcs()].sort((a, b) => (b.present ? 1 : 0) - (a.present ? 1 : 0)).map(characterNoteBox)] : null,
-      castNoteOn() && castNote() ? h('details', {}, h('summary', { class: 'muted small' }, 'What the narrator gets right now'), h('pre', { class: 'notepre' }, castNote())) : null),
-    h('div', { class: 'card' }, h('h2', {}, 'Memory'),
-      h('p', { class: 'muted small' }, 'Always sent. Keep a running summary of key facts, allies, enemies and goals.'),
+        ...[...npcs()].sort((a, b) => (b.present ? 1 : 0) - (a.present ? 1 : 0)).map(characterNoteBox),
+        castNote() ? h('details', {}, h('summary', { class: 'muted small' }, 'What the narrator gets right now'), h('pre', { class: 'notepre' }, castNote())) : null] : null) : null,
+    fold('w_mem', 'card sect', '🧠 Memory', false,
+      h('p', { class: 'muted small' }, 'Always sent. A running summary of key facts, allies, enemies and goals.'),
       h('textarea', { id: 'memory', rows: 7, value: S.char.memory || '' }),
       h('div', { class: 'row' },
         h('button', { class: 'ghost', onclick: () => saveField('memory', 'memory', 'Memory') }, 'Save'),
         S.messages.length ? h('button', { class: 'ghost', onclick: (e) => updateMemory(e.currentTarget) }, '✦ Update from story') : null),
-      S.messages.length ? h('p', { class: 'muted small' }, '“Update from story” has the narrator summarize what has happened into a new draft. Nothing is saved until you tap Save.') : null),
-    h('div', { class: 'card' }, h('h2', {}, `Lorebook (${S.lore.length})`),
-      h('p', { class: 'muted small' }, 'Entries are added to the narrator’s context only when their name or trigger words come up (or when you talk to that character) — so a big world costs nothing until it matters. Characters you add here appear in the Talk menu. Fully encrypted.'),
+      S.messages.length ? h('p', { class: 'muted small' }, '“Update from story” writes a new draft from what has happened. Nothing is saved until you tap Save.') : null),
+    fold('w_lore', 'card sect', `📚 Lorebook (${S.lore.length})`, false,
+      h('p', { class: 'muted small' }, 'Entries reach the narrator only when their name or trigger words come up (or when you talk to that character), so a big world costs nothing until it matters. Fully encrypted.'),
       ...S.lore.map((e) => h('details', { class: 'lore', open: S.openLore === e.id || undefined },
         h('summary', {}, h('span', { class: 'chip' }, e.kind || 'other'), e.name,
           active.has(e.kind && e.kind !== 'other' ? `${e.name} (${e.kind})` : e.name) ? h('span', { class: 'chip up' }, 'active') : null,
           e.alwaysOn ? h('span', { class: 'chip' }, 'always') : null, e.enabled === false ? h('span', { class: 'chip down' }, 'off') : null),
         loreEditor(e))),
       h('h3', {}, 'New entry'), loreEditor()),
-    h('p', { class: 'muted small center' }, 'Dice, voice, art and reading options are under ⚙ Settings.'),
-    importCard('story'));
+    fold('w_import', 'card sect', '📥 Import into this story', false, importCard('story')),
+    h('p', { class: 'muted small center' }, 'Dice, voice, pictures and reading options are under ⚙ Settings.'));
 }
 
 // ---------- JSON import ----------
@@ -4639,7 +4643,7 @@ function syncToast() {
   if (toastFor !== S.notice) {
     toastFor = S.notice; clearTimeout(toastTimer);
     const shown = S.notice;
-    toastTimer = setTimeout(() => { if (S.notice === shown) { S.notice = ''; syncToast(); } }, 3800);
+    toastTimer = setTimeout(() => { if (S.notice === shown) { S.notice = ''; syncToast(); } }, Math.min(6000, 3000 + shown.length * 20));
   }
 }
 
@@ -4881,13 +4885,12 @@ function settingsSheet() {
   const set = (k) => (v) => { settings[k] = v; applyPrefs(); draw(); };
   if (S.char && (!S.anlas || Date.now() - S.anlas.at > 60000) && !S.anlasLoading) fetchAnlas();
   return sheet('Settings',
-    h('button', { class: 'chip pick', onclick: () => { S.sheet = { type: 'passwords' }; draw(); } }, '🔑 Change password or passphrase'),
-    ...storageCard(),
-    h('h3', {}, 'Reading'),
+    fold('s_read', 'sect setgroup', '📖 Reading', true,
     h('div', { class: 'muted small' }, 'Text size'), segmented(settings.textSize, [['s', 'S'], ['m', 'M'], ['l', 'L'], ['xl', 'XL']], set('textSize')),
     h('div', { class: 'muted small' }, 'Line spacing'), segmented(settings.spacing, [['normal', 'Normal'], ['relaxed', 'Relaxed']], set('spacing')),
     h('div', { class: 'muted small' }, 'Theme'), segmented(settings.theme, [['dark', 'Dark'], ['sepia', 'Sepia'], ['light', 'Light']], set('theme')),
-    h('p', { class: 'prose sample' }, 'The rain had not stopped for three days, and the lanterns of Greyhaven burned low.'),
+    h('p', { class: 'prose sample' }, 'The rain had not stopped for three days, and the lanterns of Greyhaven burned low.')),
+    fold('s_story', 'sect setgroup', '✦ Story & AI', false,
     h('h3', {}, 'Dice'),
     h('p', { class: 'muted small' }, 'Besides crucial moments the narrator asks you to roll for, Do and Talk actions sometimes get a surprise roll. Talking to someone hostile is harder.'),
     h('select', { id: 'surprise', onchange: (e) => { settings.surprise = Number(e.target.value); S.notice = 'Dice setting saved.'; draw(); } },
@@ -4899,8 +4902,6 @@ function settingsSheet() {
     h('label', { class: 'muted small block' }, h('input', { type: 'checkbox', checked: settings.paintNew, onchange: (e) => { settings.paintNew = e.target.checked; } }),
       'Paint a portrait for each new character automatically (free on Opus; otherwise uses Anlas)'),
     S.char ? [
-      h('h3', {}, `Achievements (${Object.keys(earned()).length}/${Object.keys(ACHIEVEMENTS).length})`),
-      h('details', {}, h('summary', { class: 'muted small' }, 'Show'), achievementsList()),
       h('h3', {}, 'Narrator style (this story)'),
       h('select', { onchange: (ev) => { setStoryStyle(ev.target.value); S.notice = 'Narrator style saved — it applies from the next passage.'; draw(); } },
         ...STYLES.filter(([k]) => k !== 'steamy' || spicy()).map(([k, l]) => h('option', { value: k, selected: storyStyle() === k }, l))),
@@ -4919,8 +4920,26 @@ function settingsSheet() {
         h('p', { class: 'muted small' }, 'When attraction or tension runs high (7+), a character may make a move on their own — a late-night text, showing up at your door, pulling you aside.'),
         spice().heat === 'explicit' ? h('label', { class: 'muted small block' }, h('input', { type: 'checkbox', checked: spice().art, onchange: (ev) => { setSpice({ art: ev.target.checked }); draw(); } }),
           '🔞 Explicit pictures (only when everyone shown is a confirmed adult). Pictures stay blurred until you tap them.') : null,
-      ] : null] : null,
-    h('h3', {}, 'Voices'),
+      ] : null] : null),
+    fold('s_pics', 'sect setgroup', '🎨 Pictures', false,
+    h('label', { class: 'muted small block' }, h('input', { type: 'checkbox', checked: settings.bubbles, onchange: (e) => { settings.bubbles = e.target.checked; draw(); } }),
+      '💬 Speech bubbles on pictures (the last lines spoken, next to whoever said them)'),
+    h('div', { class: 'muted small' }, 'Auto-picture'),
+    segmented(settings.autoPicture, [['every', 'Every passage'], ['smart', 'Big moments'], ['off', 'Off']], (v) => { settings.autoPicture = v; draw(); }),
+    h('p', { class: 'muted small' }, 'Paints each new passage in the background and puts the picture under it. “Big moments” = new scenes, intimate moments, surprises and every third passage.'),
+    h('div', { class: 'muted small' }, 'Art style'),
+    h('select', { onchange: (ev) => { settings.artStyle = ev.target.value; S.notice = 'Art style saved — it applies to the next picture.'; draw(); } },
+      ...[['anime', 'Anime (clean, vibrant)'], ['screencap', 'Anime screencap (TV look)'], ['soft', 'Soft anime illustration'], ['vivid', 'Anime game CG (dramatic light)'],
+        ['manga', 'Manga (black & white)'], ['semireal', 'Semi-realistic']].map(([v, l]) => h('option', { value: v, selected: settings.artStyle === v }, l))),
+    h('div', { class: 'muted small' }, 'Image model'),
+    segmented(settings.imageModel, [['v45', 'V4.5 (proven)'], ['v5', 'V5 (newest)']], (v) => { settings.imageModel = v; draw(); }),
+    h('p', { class: 'muted small' }, settings.imageModel === 'v5'
+      ? 'V5 understands plain language and positions better. Its API isn’t documented yet, so if NovelAI rejects it the picture is made with V4.5 instead (you’ll see a note).'
+      : 'V4.5 Full — free on Opus at the sizes this app uses.'),
+    h('label', { class: 'muted small block' }, h('input', { type: 'checkbox', checked: settings.useReference, onchange: (e) => { settings.useReference = e.target.checked; } }),
+      'Use the protagonist’s portrait as a reference for scene art (more consistent; costs Anlas per picture)'),
+    anlasLine()),
+    fold('s_voice', 'sect setgroup', '🔊 Voice & music', false,
     segmented(settings.ttsEngine, [['novelai', 'NovelAI'], ['kokoro', 'Natural (free)'], ['device', 'Phone']], (v) => { settings.ttsEngine = v; draw(); }),
     h('p', { class: 'muted small' }, settings.ttsEngine === 'novelai'
       ? 'Unlimited with your NovelAI subscription. Voices come from name “seeds” (e.g. Maria, James); seedmix:Name+Other blends two. If NovelAI can’t be reached, your phone’s voices take over.'
@@ -4941,32 +4960,21 @@ function settingsSheet() {
       h('span', {}, `${settings.readSpeed.toFixed(2)}×`)) : null,
     h('label', { class: 'muted small block' }, h('input', { type: 'checkbox', checked: settings.autoRead, onchange: (e) => { settings.autoRead = e.target.checked; } }), 'Read new passages aloud automatically'),
     h('label', { class: 'muted small block' }, h('input', { type: 'checkbox', checked: settings.musicMix, onchange: (e) => { settings.musicMix = e.target.checked; audioMode(speaking); } }),
-      'Keep my music playing (voices play over it; on iPhone they follow the silent switch)'),
-    h('h3', {}, 'Art'),
+      'Keep my music playing (voices play over it; on iPhone they follow the silent switch)')),
+    fold('s_acct', 'sect setgroup', '👤 Account & app', false,
+      h('button', { class: 'ghost', onclick: () => { S.sheet = { type: 'passwords' }; draw(); } }, '🔑 Change password or passphrase'),
+      ...storageCard(),
+      h('h3', {}, `🏆 Achievements (${Object.keys(earned()).length}/${Object.keys(ACHIEVEMENTS).length})`),
+      h('details', {}, h('summary', { class: 'muted small' }, 'Show'), achievementsList()),
+      h('h3', {}, 'App'),
     onNetlify ? [h('div', { class: 'muted small' }, 'Server'),
       segmented(apiPref(), [['auto', 'Render (no time limit)'], ['here', 'Netlify']], (v) => { try { localStorage.setItem('ff_backend', v); } catch {} probeRender().then(draw); draw(); }),
       h('p', { class: 'muted small' }, backend.state === 'render' ? '✓ Using Render — long passages and checks run in full.'
         : backend.state === 'waking' ? '⏳ Render is waking up (free plan, up to a minute) — using Netlify until it answers.' : 'Using Netlify (30-second limit per request).')] : null,
-    h('label', { class: 'muted small block' }, h('input', { type: 'checkbox', checked: settings.bubbles, onchange: (e) => { settings.bubbles = e.target.checked; draw(); } }),
-      '💬 Speech bubbles on pictures (the last lines spoken, next to whoever said them)'),
-    h('div', { class: 'muted small' }, 'Auto-picture'),
-    segmented(settings.autoPicture, [['every', 'Every passage'], ['smart', 'Big moments'], ['off', 'Off']], (v) => { settings.autoPicture = v; draw(); }),
-    h('p', { class: 'muted small' }, 'Paints each new passage in the background and puts the picture under it. “Big moments” = new scenes, intimate moments, surprises and every third passage.'),
-    h('div', { class: 'muted small' }, 'Art style'),
-    h('select', { onchange: (ev) => { settings.artStyle = ev.target.value; S.notice = 'Art style saved — it applies to the next picture.'; draw(); } },
-      ...[['anime', 'Anime (clean, vibrant)'], ['screencap', 'Anime screencap (TV look)'], ['soft', 'Soft anime illustration'], ['vivid', 'Anime game CG (dramatic light)'],
-        ['manga', 'Manga (black & white)'], ['semireal', 'Semi-realistic']].map(([v, l]) => h('option', { value: v, selected: settings.artStyle === v }, l))),
-    h('div', { class: 'muted small' }, 'Image model'),
-    segmented(settings.imageModel, [['v45', 'V4.5 (proven)'], ['v5', 'V5 (newest)']], (v) => { settings.imageModel = v; draw(); }),
-    h('p', { class: 'muted small' }, settings.imageModel === 'v5'
-      ? 'V5 understands plain language and positions better. Its API isn’t documented yet, so if NovelAI rejects it the picture is made with V4.5 instead (you’ll see a note).'
-      : 'V4.5 Full — free on Opus at the sizes this app uses.'),
-    h('label', { class: 'muted small block' }, h('input', { type: 'checkbox', checked: settings.useReference, onchange: (e) => { settings.useReference = e.target.checked; } }),
-      'Use the protagonist’s portrait as a reference for scene art (more consistent; costs Anlas per picture)'),
-    anlasLine(),
-    h('h3', {}, 'App'),
-    h('button', { onclick: refreshApp }, '↻ Refresh app'),
-    h('p', { class: 'muted small' }, 'Reloads the latest version and brings you back here. You stay unlocked until you fully close the app.'));
+      h('div', { class: 'row' },
+        h('button', { class: 'ghost', onclick: refreshApp }, '↻ Refresh app'),
+        h('button', { class: 'ghost danger', onclick: () => { S.sheet = null; forgetKey(); S.sb.auth.signOut(); } }, 'Sign out')),
+      h('p', { class: 'muted small' }, 'Refresh reloads the latest version and brings you back here. You stay unlocked until you fully close the app.')));
 }
 
 // ---------- Anlas ----------
@@ -5016,22 +5024,26 @@ function storyBar() {
   const p = currentPortrait();
   const onStage = npcs().filter((l) => l.present);
   const offStage = npcs().filter((l) => !l.present);
+  const tool = (icon, label, onclick, disabled = false) => h('button', { class: 'tmenu-item', 'aria-label': label, disabled, onclick: () => { S.toolsOpen = false; onclick(); } }, h('span', { class: 'ticon' }, icon), label);
   return h('div', { class: 'sbar-wrap' },
     h('div', { class: 'sbar' },
       p ? h('img', { class: 'sbav', src: p.url, alt: S.char.name, onclick: () => { S.tab = 'character'; draw(); } })
-        : h('button', { class: 'sbav empty', onclick: () => { S.tab = 'character'; draw(); } }, S.painting === 'portrait' ? '🎨' : S.char.name[0]),
-      h('div', { class: 'grow sbmid' },
-        onStage.length ? h('div', { class: 'sbcast' }, ...onStage.slice(0, 6).map((l) =>
-          h('button', { class: 'bubble', title: l.name, 'aria-label': `${l.name} — card`, onclick: () => openCard(l.name) }, face(l.name))),
-          h('button', { class: 'link small whobtn', 'aria-label': 'Who’s here? — edit', onclick: () => { S.sheet = { type: 'who' }; draw(); } }, `${onStage.length === 1 ? onStage[0].name : `${onStage.length} in scene`} ✎`))
-          : npcs().length ? h('button', { class: 'link small whobtn', onclick: () => { S.sheet = { type: 'who' }; draw(); } }, 'No one else here ✎')
-          : h('span', { class: 'muted small' }, S.char.genre)),
-      h('button', { class: 'tool addchar scenepic', 'aria-label': 'Picture this scene', title: 'Picture this scene', disabled: !!S.painting || S.busy, onclick: () => pictureScene() }, S.painting === 'scene' ? '⏳' : '📸'),
-      h('button', { class: 'tool addchar', 'aria-label': 'Add a character', title: 'Add a character', onclick: () => openAddCharacter() }, '＋'),
-      h('button', { class: 'tool addchar', 'aria-label': 'Describe a picture', title: 'Describe a picture you want painted', onclick: () => openQuickPic('describe', lastNarrator()) }, '🖼'),
-      S.messages.length ? h('button', { class: 'tool addchar', 'aria-label': 'Visual-novel mode', title: 'Visual-novel mode: full-screen picture, one line at a time', onclick: () => { settings.vn = true; S.vn = null; draw(); } }, '🎬') : null,
-      h('button', { class: 'tool', 'aria-expanded': String(!!S.barOpen), onclick: () => { S.barOpen = !S.barOpen; draw(); } }, S.barOpen ? 'Close ▴' : 'Traits ▾'),
+        : h('button', { class: 'sbav empty', 'aria-label': 'Your character', onclick: () => { S.tab = 'character'; draw(); } }, S.painting === 'portrait' ? '🎨' : S.char.name[0]),
+      // who's here: faces with first names, scrolls sideways when the room is full
+      h('div', { class: 'grow sbcast2' },
+        onStage.length ? onStage.map((l) => h('button', { class: 'castpill', title: l.name, 'aria-label': `${l.name} — card`, onclick: () => openCard(l.name) },
+          face(l.name), h('span', {}, l.name.split(/\s+/)[0])))
+          : h('span', { class: 'muted small nowrap' }, npcs().length ? 'No one else here' : S.char.genre),
+        npcs().length ? h('button', { class: 'castpill edit', 'aria-label': 'Who’s here? — edit', onclick: () => { S.sheet = { type: 'who' }; draw(); } }, '✎') : null),
+      S.painting === 'scene' ? h('span', { class: 'sbbusy', title: 'Painting…' }, '🎨') : null,
+      h('button', { class: `tool sbtools${S.toolsOpen ? ' on' : ''}`, 'aria-label': 'Story tools', 'aria-expanded': String(!!S.toolsOpen), onclick: () => { S.toolsOpen = !S.toolsOpen; S.barOpen = false; draw(); } }, '⋯'),
       h('button', { class: 'tool sbmenu', 'aria-label': 'Show menu and tabs', onclick: () => setReading(false) }, '☰')),
+    S.toolsOpen ? h('div', { class: 'tmenu' },
+      tool(S.painting === 'scene' ? '⏳' : '📸', 'Picture this scene', () => pictureScene(), !!S.painting || S.busy),
+      tool('🖼', 'Describe a picture', () => openQuickPic('describe', lastNarrator()), !!S.painting),
+      S.messages.length ? tool('🎬', 'Visual-novel mode', () => { settings.vn = true; S.vn = null; draw(); }) : null,
+      tool('📊', S.barOpen ? 'Hide traits' : 'Traits & who’s here', () => { S.barOpen = !S.barOpen; draw(); }),
+      tool('＋', 'Add a character', () => openAddCharacter())) : null,
     S.barOpen ? h('div', { class: 'sbpanel' },
       h('div', { class: 'sidebar-traits' }, ...S.traits.map(traitBar)),
       onStage.length ? h('div', { class: 'stage' }, h('span', { class: 'muted small' }, 'In scene:'),
