@@ -228,3 +228,14 @@ test('naked means no clothes: look, clothing and the scene sentence all lose the
   assert.match(chars[0].uc, /clothes, clothing/);
   assert.doesNotMatch(base, /sweater/);
 });
+
+import { applyFigure as _af, figureFromText as _fft } from '../netlify/lib/art.mjs';
+test('figure: picker wins, plain words are understood, weighted near the front; never for non-adults', () => {
+  assert.equal(_fft('a busty redhead'), 'large breasts');
+  assert.equal(_fft('petite, small chest'), 'small breasts');
+  assert.equal(_fft('flat-chested tomboy'), 'flat chest');
+  assert.equal(_af('girl, adult, red hair, small breasts', { figure: 'huge breasts', adult: true }), 'girl, adult, 1.2::huge breasts::, red hair');
+  assert.equal(_af('girl, red hair', { text: 'She is busty and tall', adult: true }), 'girl, 1.2::large breasts::, red hair');
+  assert.equal(_af('girl, red hair, large breasts', { adult: true }), 'girl, 1.2::large breasts::, red hair');
+  assert.equal(_af('girl, red hair, large breasts', { figure: 'huge breasts', adult: false }), 'girl, red hair');
+});

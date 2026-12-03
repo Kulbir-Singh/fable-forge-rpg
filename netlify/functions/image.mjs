@@ -6,7 +6,7 @@
 // actually interact. A precise reference (your portrait) is only used when you're the only person drawn.
 import { env, json, verifyUser, naiHeaders, firstFileFromZip, naiChat, replyText } from '../lib/common.mjs';
 import { stripThink, sceneLine } from '../lib/game.mjs';
-import { characterCaption, countTags, planToPrompt, cleanPlan, SEX_TAGS, cleanPromptText, undress, cleanTags, isClose } from '../lib/art.mjs';
+import { characterCaption, countTags, planToPrompt, cleanPlan, SEX_TAGS, cleanPromptText, undress, cleanTags, isClose, applyFigure } from '../lib/art.mjs';
 
 // NovelAI's V4.5 Full "Human Focus" preset (the API doesn't add presets itself), plus hands/anatomy/text
 const NEGATIVE = 'lowres, artistic error, film grain, scan artifacts, worst quality, bad quality, jpeg artifacts, very displeasing, chromatic aberration, dithering, halftone, screentone, ' +
@@ -62,7 +62,7 @@ const parseJson = (t) => { const m = String(t).match(/\{[\s\S]*\}/); try { retur
 
 async function appearanceTags(character) {
   const out = await glm(
-    'Convert a character description into NovelAI Diffusion tags. Output ONLY comma-separated tags: start with exactly one of girl / boy / other, then every visual detail given (age range, build, hair colour/length/style, eyes, skin, face, scars, clothing, accessories). Keep every detail. No names, no quotes. Under 45 tags.',
+    'Convert a character description into NovelAI Diffusion tags. Output ONLY comma-separated tags: start with exactly one of girl / boy / other, then every visual detail given (age range, build and figure — including chest size such as flat chest, small breasts, medium breasts, large breasts or huge breasts when the description says it — hair colour/length/style, eyes, skin, face, scars, clothing, accessories). Keep every detail. No names, no quotes. Under 45 tags.',
     `Name: ${clip(character.name, 60)}\nSetting: ${clip(character.genre, 80)}\nAppearance: ${clip(character.appearance, 1200) || 'not specified — invent something fitting the setting'}\nBackstory hint: ${clip(character.backstory, 300)}`, 250, 0.3);
   return out.replace(/^["'\s]+|["'\s]+$/g, '');
 }
@@ -219,7 +219,7 @@ export default async (req) => {
   const b = await req.json();
   const { action = 'render', kind = 'scene', character = {}, text = '', prompt: given, description = '', model = 'v45' } = b;
   const cast = (Array.isArray(b.cast) ? b.cast : []).slice(0, 12)
-    .map((c) => ({ name: clip(c.name, 80), prompt: clip(c.imagePrompt || c.prompt || '', 1200), text: clip(c.text, 400), outfit: clip(c.outfit || '', 160) })).filter((c) => c.name);
+    .map((c) => ({ name: clip(c.name, 80), prompt: clip(c.imagePrompt || c.prompt || '', 1200), text: clip(c.text, 400), outfit: clip(c.outfit || '', 160), figure: clip(c.figure || '', 30), about: clip(c.about || '', 600) })).filter((c) => c.name);
   const only = Array.isArray(b.only) ? b.only.map((n) => clip(n, 80)) : null;
   let ref = typeof b.reference === 'string' && b.reference.length < 5_000_000 ? b.reference.replace(/^data:[^,]+,/, '') : null;
 
@@ -249,7 +249,7 @@ export default async (req) => {
     let input, chars = [], plan = null;
     if (kind === 'portrait') {
       const t = given ? clip(given, 1200) : (b.looks?.[character.name] || await appearanceTags(character));
-      const c = characterCaption(t);
+      const c = characterCaption(applyFigure(t, { figure: b.figure, text: `${character.appearance || ''}`, adult: Number(ages[character.name]) >= 18 }));
       input = `${countTags([c.sex])}, solo, portrait, upper body, looking at viewer, ${c.caption.replace(/^(girl|boy|other),\s*/, '')}, ${styleOf(b.artStyle).tags}, very aesthetic, masterpiece, no text`;
       ref = null;
     } else {
@@ -267,6 +267,11 @@ export default async (req) => {
         looks[c.name] = [t, outfitOnly ? c.prompt : ''].filter(Boolean).join(', ');
       }));
       if (plan.people.some((p) => p.name === character.name) && !looks[character.name]) looks[character.name] = await appearanceTags(character);
+      // chest size: the card's picker wins, then what the look or description says; adults only
+      for (const n of Object.keys(looks)) {
+        const c = n === character.name ? { figure: b.figure, about: `${character.appearance || ''} ${character.backstory || ''}` } : cast.find((x) => x.name === n) || {};
+        looks[n] = applyFigure(looks[n], { figure: c.figure, text: `${c.about || ''} ${c.text || ''}`, adult: Number(ages[n]) >= 18 });
+      }
       // explicit pictures only when asked for AND everyone in them is a confirmed adult
       const explicitOk = !!b.nsfw && plan.people.length > 0 && plan.people.every((p) => Number(ages[p.name]) >= 18);
       if (!explicitOk) delete plan.sex; // sex tags only when every person shown is a confirmed adult and explicit pictures are on

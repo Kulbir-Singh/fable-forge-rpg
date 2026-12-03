@@ -682,3 +682,5 @@ h3 { margin-top: 18px; }
 .toast, .achpop { left: 0 !important; right: 0; margin: 0 auto; width: fit-content; max-width: min(92vw, 480px) !important; }
 .toast { transform: translateY(30px); } .toast.show { transform: none; }
 .achpop { transform: translateY(30px) !important; } .achpop.show { transform: none !important; }
+
+.figrow { margin: 8px 0; } .figrow .chips { margin-top: 4px; }

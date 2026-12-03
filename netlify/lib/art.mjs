@@ -70,6 +70,32 @@ export function normTags(text, opts = {}, max = 8) {
   return out.slice(0, max).join(', ');
 }
 
+// ---- figure (chest size): a picker on adult characters' cards, or what their description says ----
+export const FIGURES = ['flat chest', 'small breasts', 'medium breasts', 'large breasts', 'huge breasts'];
+const FIGURE_TAG = /^(?:\d+(?:\.\d+)?::)?\s*(?:flat chest|flat-chested|small breasts|medium breasts|large breasts|huge breasts|gigantic breasts|big breasts|busty|petite chest)\s*(?:::)?$/i;
+// "busty", "big boobs", "D cup", "flat-chested" in plain words → the tag NovelAI knows
+export function figureFromText(text) {
+  const t = String(text || '').toLowerCase();
+  if (/\bflat[- ]?chest(?:ed)?\b|\bno chest\b|\b(?:aa|a)[- ]cup\b/.test(t)) return 'flat chest';
+  if (/\b(?:huge|enormous|massive|gigantic)\s+(?:breasts|boobs|chest|bust|tits)\b|\b(?:g|h|i|j)[- ]cup\b/.test(t)) return 'huge breasts';
+  if (/\b(?:large|big|full|ample|generous|heavy)\s+(?:breasts|boobs|chest|bust|tits)\b|\bbusty\b|\bvoluptuous\b|\bbuxom\b|\b(?:d|dd|e|f)[- ]cup\b/.test(t)) return 'large breasts';
+  if (/\b(?:medium|average|modest)\s+(?:breasts|boobs|chest|bust)\b|\bc[- ]cup\b/.test(t)) return 'medium breasts';
+  if (/\b(?:small|petite|little|tiny)\s+(?:breasts|boobs|chest|bust|tits)\b|\bb[- ]cup\b/.test(t)) return 'small breasts';
+  return '';
+}
+// Put the figure in the look, weighted so it holds; only for confirmed adults (anyone else gets no chest-size tag at all).
+export function applyFigure(look, { figure = '', text = '', adult = false } = {}) {
+  const parts = String(look || '').split(',').map((x) => x.trim()).filter(Boolean);
+  const found = parts.find((x) => FIGURE_TAG.test(x));
+  const rest = parts.filter((x) => !FIGURE_TAG.test(x));
+  if (!adult) return rest.join(', ');
+  const pick = FIGURES.includes(figure) ? figure : found ? figureFromText(found.replace(/[\d.:]+/g, ' ')) || found.replace(/^[\d.]+::|::$/g, '').trim() : figureFromText(text);
+  if (!pick) return rest.join(', ');
+  const at = Math.min(rest.length, rest[0] && /^(girl|boy|other)$/i.test(rest[0]) ? (rest[1] && /^adult$/i.test(rest[1]) ? 2 : 1) : 0);
+  rest.splice(at, 0, `1.2::${pick}::`);
+  return rest.join(', ');
+}
+
 // NovelAI's position grid is 5×5: x/y ∈ {0.1, 0.3, 0.5, 0.7, 0.9}
 export const POSITIONS = { 'far left': 0.1, left: 0.3, center: 0.5, middle: 0.5, right: 0.7, 'far right': 0.9 };
 const ROLES = ['source', 'target', 'mutual'];
@@ -91,15 +117,18 @@ export const SEX_TAGS = {
   acts: ['sex', 'vaginal', 'anal', 'penetration', 'implied sex', 'after sex', 'kissing', 'french kiss', 'deep kiss', 'tongue', 'groping', 'breast grab', 'ass grab',
     'fingering', 'handjob', 'fellatio', 'deepthroat', 'cunnilingus', 'paizuri', '69', 'facesitting', 'tribadism', 'scissoring', 'masturbation', 'mutual masturbation',
     'grinding', 'licking', 'nipple licking', 'neck kiss', 'hickey', 'cum', 'cum in pussy', 'cum on body', 'cum on breasts', 'creampie', 'orgasm', 'squirting', 'ejaculation',
-    'penis in vagina', 'cowgirl sex', 'missionary sex', 'doggystyle sex', 'pronebone sex'],
+    'penis in vagina', 'cowgirl sex', 'missionary sex', 'doggystyle sex', 'pronebone sex',
+    'imminent penetration', 'imminent vaginal', 'thigh sex', 'footjob', 'buttjob', 'breast sucking', 'nipple tweak', 'breast press', 'ear licking', 'kissing neck', 'hug', 'grabbing another\'s breast', 'hand on another\'s ass', 'oral', 'licking penis', 'testicle sucking', 'cooperative fellatio', 'double handjob'],
   positions: ['missionary', 'cowgirl position', 'reverse cowgirl position', 'doggystyle', 'sex from behind', 'prone bone', 'spooning', 'standing sex', 'against wall',
     'suspended congress', 'lotus position', 'mating press', 'girl on top', 'boy on top', 'straddling', 'lying on person', 'on back', 'on stomach', 'all fours', 'kneeling',
     'legs up', 'spread legs', 'leg lock', 'sitting on lap', 'bent over', 'face-to-face', 'pov',
-    'sit astride', 'upside-down', 'bend down', 'lying', 'wide spread legs', 'wide spread knees', 'leg grab'],
+    'sit astride', 'upside-down', 'bend down', 'lying', 'wide spread legs', 'wide spread knees', 'leg grab',
+    'reverse suspended congress', 'full nelson', 'amazon position', 'upright straddle', 'reverse upright straddle', 'piledriver (sex)', 'folded', 'top-down bottom-up', 'standing split', 'leg up', 'legs over head', 'on side', 'sitting on person', 'reverse spooning', 'squatting cowgirl position', 'reverse standing position', 'standing missionary', 'symmetrical docking', 'head between thighs', 'carrying', 'against glass', 'on desk', 'on table', 'on couch', 'in shower', 'bathtub', 'leg wrap', 'arms around neck', 'hands on another\'s hips', 'holding another\'s wrist', 'pinned', 'face down ass up'],
   details: ['sweat', 'heavy breathing', 'blush', 'ahegao', 'rolling eyes', 'tongue out', 'open mouth', 'moaning', 'trembling', 'saliva', 'saliva trail', 'motion lines',
     'steam', 'torn clothes', 'clothes pull', 'skirt lift', 'shirt lift', 'panties aside', 'clothed sex', 'bedroom', 'on bed', 'messy sheets', 'pillow grab', 'sheet grab', 'hand on another\'s hip', 'holding hands', 'interlocked fingers',
     'nipples', 'pussy', 'penis', 'erection', 'uncensored', 'motion lines', 'motion blur', 'bouncing breasts', 'jiggle', 'trembling legs', 'arched back', 'toes curling', 'cum drip',
-    'sweating', 'excited', 'sexual', 'heart-shaped pupils', 'light smile', 'beautiful body', 'midriff', 'bed', 'pillow', 'head on pillow', 'see-through', 'messy hair', 'disheveled hair', 'hyperrealistic lighting'],
+    'sweating', 'excited', 'sexual', 'heart-shaped pupils', 'light smile', 'beautiful body', 'midriff', 'bed', 'pillow', 'head on pillow', 'see-through', 'messy hair', 'disheveled hair', 'hyperrealistic lighting',
+    'ass', 'thighs', 'looking back', 'looking up', 'looking down', 'looking at another', 'squatting', 'smug', 'seductive smile', 'wet', 'water drop', 'tears', 'drooling', 'half-closed eyes', 'parted lips', 'biting lip', 'covering mouth', 'hand on own chest', 'clenched teeth', 'fucked silly', 'after vaginal', 'pussy juice', 'condom', 'lingerie', 'stockings', 'garter straps', 'nude', 'completely nude', 'topless', 'bottomless', 'undressing', 'couch', 'desk', 'shower', 'window', 'night', 'dim lighting', 'candlelight'],
   camera: ['dynamic angle', 'full body', 'upper body', 'cowboy shot', 'close-up', 'from above', 'from below', 'from side', 'from behind', 'pov', 'dutch angle', 'extreme light and shadow', 'game cg'],
 };
 // one-tap combinations, built from the example prompts in the guides
@@ -112,6 +141,28 @@ export const SEX_PRESETS = {
   'Against the wall': { act: 'sex', position: 'standing sex, against wall, leg grab', details: 'sweating, open mouth' },
   'Making out': { act: 'french kiss, groping', position: 'face-to-face', details: 'blush, heavy breathing, saliva trail' },
   Afterglow: { act: 'after sex', position: 'lying, on back', details: 'on bed, messy sheets, sweat, light smile' },
+  'Reverse cowgirl': { act: 'sex, penis in vagina', position: 'reverse cowgirl position, girl on top, straddling', details: 'ass, arched back, sweating, looking back' },
+  'Squatting cowgirl': { act: 'sex, penis in vagina', position: 'squatting cowgirl position, girl on top, spread legs', details: 'bouncing breasts, motion lines, sweating' },
+  Lotus: { act: 'sex', position: 'lotus position, sitting on person, face-to-face, leg wrap, arms around neck', details: 'hug, blush, heavy breathing' },
+  'Mating press': { act: 'sex, penis in vagina', position: 'mating press, on back, legs up, boy on top', details: 'sweat, toes curling, sheet grab' },
+  'Legs on shoulders': { act: 'sex', position: 'missionary, leg up, legs over head, on back', details: 'bed, sweating, open mouth' },
+  'Full nelson': { act: 'sex', position: 'full nelson, standing sex, spread legs', details: 'trembling, sweating, open mouth' },
+  'Carried': { act: 'sex', position: 'suspended congress, carrying, leg wrap, arms around neck', details: 'against wall, sweating, heavy breathing' },
+  'Standing from behind': { act: 'sex, penis in vagina', position: 'standing sex, sex from behind, bent over, hands on another\'s hips', details: 'against wall, arched back, sweating' },
+  'Bent over desk': { act: 'sex', position: 'sex from behind, bent over, on desk', details: 'clothed sex, skirt lift, sweating' },
+  'Face down': { act: 'sex', position: 'top-down bottom-up, face down ass up, sex from behind', details: 'pillow grab, arched back, sweating' },
+  'On the side': { act: 'sex', position: 'on side, spooning, leg up', details: 'on bed, messy sheets, heavy breathing' },
+  'Standing split': { act: 'sex', position: 'standing split, standing sex, leg up, leg grab', details: 'sweating, open mouth' },
+  'Amazon': { act: 'sex', position: 'amazon position, girl on top, squatting', details: 'sweating, smug, looking down' },
+  'Upright straddle': { act: 'sex', position: 'upright straddle, sitting on lap, face-to-face, straddling', details: 'hug, kissing, blush' },
+  'In the shower': { act: 'sex', position: 'standing sex, in shower, sex from behind, against glass', details: 'wet, steam, water drop, sweating' },
+  'Riding on the couch': { act: 'sex', position: 'straddling, girl on top, sitting on person, on couch', details: 'clothed sex, blush, heavy breathing' },
+  Oral: { act: 'fellatio, oral', position: 'kneeling, pov', details: 'saliva, blush, looking up' },
+  'Oral (her)': { act: 'cunnilingus', position: 'head between thighs, spread legs, on back', details: 'trembling, arched back, sheet grab' },
+  '69': { act: '69, oral', position: 'lying on person', details: 'on bed, sweating' },
+  'Thigh sex': { act: 'thigh sex, grinding', position: 'lying, on side', details: 'thighs, blush, heavy breathing' },
+  'Teasing': { act: 'imminent penetration, grinding', position: 'straddling, girl on top', details: 'blush, seductive smile, looking at another' },
+  'Pinned to the bed': { act: 'french kiss, groping', position: 'pinned, on back, holding another\'s wrist, boy on top', details: 'blush, heavy breathing, messy hair' },
 };
 const SEX_VOCAB = new Set([...SEX_TAGS.acts, ...SEX_TAGS.positions, ...SEX_TAGS.details, ...SEX_TAGS.camera].map((x) => x.toLowerCase()));
 // pairing tag from who is in it
@@ -124,7 +175,7 @@ export function cleanSex(x) {
   if (!x || typeof x !== 'object') return null;
   const pick = (t) => String(t || '').split(',').map((y) => y.trim().toLowerCase()).filter((y) => y && SEX_VOCAB.has(y) && !BANNED.test(y));
   const act = pick(x.act), position = pick(x.position), details = pick(x.details), camera = pick(x.camera);
-  return act.length || position.length ? { act: act.slice(0, 6).join(', '), position: position.slice(0, 4).join(', '), details: details.slice(0, 8).join(', '), ...(camera.length ? { camera: camera.slice(0, 3).join(', ') } : {}) } : null;
+  return act.length || position.length ? { act: act.slice(0, 6).join(', '), position: position.slice(0, 5).join(', '), details: details.slice(0, 8).join(', '), ...(camera.length ? { camera: camera.slice(0, 3).join(', ') } : {}) } : null;
 }
 
 // ---- state of dress: what someone is (not) wearing in THIS moment ----
