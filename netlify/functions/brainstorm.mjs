@@ -27,7 +27,7 @@ export function salvage(raw) {
   try { return { ...JSON.parse(s.slice(a, at).replace(/,\s*$/, '') + '}'), characters: [] }; } catch { return null; }
 }
 
-export function cleanBrainstorm(j = {}, { protagonist = '' } = {}) {
+export function cleanBrainstorm(j = {}, { protagonist = '', nsfw = false } = {}) {
   const seen = new Set();
   const me = clip(protagonist || j.protagonist?.name, 80).toLowerCase();
   const characters = (Array.isArray(j.characters) ? j.characters : []).map((c) => {
@@ -35,7 +35,7 @@ export function cleanBrainstorm(j = {}, { protagonist = '' } = {}) {
     if (!name || seen.has(name.toLowerCase()) || name.toLowerCase() === me) return null;
     seen.add(name.toLowerCase());
     const p = cleanProfile({ summary: c.summary || c.description, image_prompt: c.image_prompt || c.imagePrompt, stats: c.stats, speech: c.speech, age: c.age });
-    return { name, role: clip(c.role, 80), text: p.summary || `${name}.`, imagePrompt: p.imagePrompt || undefined, speech: p.speech || undefined, stats: p.stats, ...(p.age ? { age: p.age } : {}) };
+    return { name, role: clip(c.role, 80), text: p.summary || `${name}.`, imagePrompt: p.imagePrompt || undefined, speech: p.speech || undefined, stats: p.stats, ...(p.age ? { age: p.age } : nsfw ? { age: 21 } : {}) };
   }).filter(Boolean).slice(0, 12);
   const pr = j.protagonist || {};
   return {
@@ -68,6 +68,7 @@ export default async (req) => {
     'Be brief: this is an outline (each character gets a full profile afterwards). ' +
     `Make exactly ${count} characters, each distinct, each with a reason to clash with or be drawn to the protagonist or each other. ` +
     (b.surprise ? 'The idea is only a loose seed: invent something original and specific — a vivid hook, a memorable setting, a cast with chemistry and secrets — not a generic version of the seed. ' : '') +
+    (b.nsfw ? 'ADULTS-ONLY, SPICY STORY: every person in it — protagonist and cast — is an adult of 18 or older (give each a real age, usually 20s-30s; never anyone younger, not even in a side role or flashback). Build the premise and storyline around attraction, flirting, sexual tension, temptation and intimate encounters between consenting adults, with real feelings and stakes underneath. Each character summary says what draws them to the protagonist and what they want from them. The authors note asks for sensual, explicit-when-it-happens writing with consent and chemistry. ' : '') +
     'Follow the idea closely: keep every name, place, relationship and detail it gives, and fill in the rest so it fits. Distinct names (no two sharing a first name or initial). Ages are numbers.';
   const user_ = `Idea:\n${idea}\n` + (b.genre ? `Genre/setting: ${clip(b.genre, 100)}\n` : '') + (b.protagonist ? `The protagonist's name: ${clip(b.protagonist, 60)}\n` : '') +
     (keep ? `Already in the cast (keep them, add others):\n${keep}\n` : '') + '\nJSON: /nothink';
@@ -112,7 +113,13 @@ export default async (req) => {
         const j = parseLoose(unthink) || salvage(unthink) || parseLoose(full.replace(/<\/?think>/gi, '')) || parseLoose(thought) || salvage(thought);
         if (!j) console.error(`[brainstorm] unusable reply (${full.length} chars): ${full.slice(0, 400)} | thought: ${thought.slice(0, 200)}`);
         if (!j) send({ type: 'error', error: 'The ideas came back garbled. Try again.' });
-        else send({ type: 'done', result: cleanBrainstorm(j, { protagonist: b.protagonist }) });
+        else {
+          const result = cleanBrainstorm(j, { protagonist: b.protagonist, nsfw: !!b.nsfw });
+          // adults-only means adults only: a younger character in the idea stops it instead of being quietly aged up
+          const young = b.nsfw ? [result.protagonist.age < 18 ? result.protagonist.name || 'the protagonist' : null, ...result.characters.filter((c) => c.age < 18).map((c) => c.name)].filter(Boolean) : [];
+          if (young.length) send({ type: 'error', error: `🔞 stories can only include adults (18+), but this one has ${young.join(', ')} younger than that. Change the idea or turn off 🔞.` });
+          else send({ type: 'done', result: b.nsfw && !result.protagonist.age ? { ...result, protagonist: { ...result.protagonist, age: 21 } } : result });
+        }
       } catch (e) { send({ type: 'error', error: e.message }); }
       controller.close();
     },

@@ -1589,3 +1589,19 @@ test('quick edit: the plan is changed as asked and cleaned; an empty request is 
   assert.equal(bad.status, 400);
   globalThis.reviseJson = null;
 });
+
+test('brainstorm 🔞: adults-only spicy prompt, missing ages become adult, anyone under 18 stops it', async () => {
+  const { default: brainstorm } = await import('../netlify/functions/brainstorm.mjs');
+  const base = { title: 'After Hours', genre: 'Office romance', premise: 'p', storyline: ['a'], opening: 'o', protagonist: { name: 'Jake', appearance: 'tall', backstory: 'b' } };
+  scripted = JSON.stringify({ ...base, characters: [{ name: 'Vera Lin', age: 29, summary: 'Boss.' }, { name: 'Nina Cho', summary: 'Coworker.' }] });
+  calls = [];
+  let ev = await readEvents(await brainstorm(req('/api/brainstorm', 'good', { idea: 'A steamy office story with my boss.', nsfw: true, count: 2 })));
+  const r = ev.find((e) => e.type === 'done').result;
+  assert.equal(r.characters.find((c) => c.name === 'Nina Cho').age, 21);
+  assert.equal(r.protagonist.age, 21);
+  assert.match(JSON.parse(calls.find((c) => c.url.includes('chat')).opts.body).messages[0].content, /ADULTS-ONLY, SPICY STORY/);
+  scripted = JSON.stringify({ ...base, characters: [{ name: 'Kid Sister', age: 15, summary: 'x' }] });
+  ev = await readEvents(await brainstorm(req('/api/brainstorm', 'good', { idea: 'A steamy office story with my boss.', nsfw: true, count: 1 })));
+  assert.ok(!ev.some((e) => e.type === 'done'));
+  assert.match(ev.find((e) => e.type === 'error').error, /only include adults/);
+});

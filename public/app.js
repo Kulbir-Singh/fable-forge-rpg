@@ -397,9 +397,11 @@ function drawCharacters() {
       const cast = castEntries('new');
       const plot = S.brain?.used && S.brain.result ? storylineEntry(S.brain.result) : null;
       if (cast.length || plot) await insertLore(ch.id, [...(plot ? [plot] : []), ...cast]);
+      const spicyNew = !!(S.brain?.used && S.brain?.nsfw);
       S.casts = { ...(S.casts || {}), new: [] }; S.brain = null;
       S.busy = false;
       await openCharacter(ch);
+      if (spicyNew) { setSpice({ heat: 'explicit', art: true }); S.notice = '🔞 Explicit story and pictures are on (adults only). Change it in Settings → Story & AI.'; }
       makePortrait(); // first thing: paint the hero
     } catch (e) { fail(e); }
   };
@@ -578,7 +580,11 @@ const SURPRISE = {
     'adventure with rivals who might become more', 'dark and seductive intrigue', 'bittersweet and emotional', 'chaotic ensemble with a love triangle'],
 };
 const pick = (a) => a[Math.floor(Math.random() * a.length)];
-const surpriseSeed = () => `Surprise me with an original story. Seed — setting: ${pick(SURPRISE.setting)}; hook: ${pick(SURPRISE.hook)}; mood: ${pick(SURPRISE.mood)}.`;
+const SPICY_MOODS = ['steamy forbidden romance', 'seductive intrigue full of temptation', 'flirty, sexually charged comedy', 'slow burn that turns explicit', 'love triangle where everyone wants you',
+  'rivals with undeniable sexual tension', 'a hot secret affair', 'a reverse harem of flirts'];
+const brainNsfw = () => { try { return localStorage.getItem('ff_brainnsfw') === '1'; } catch { return false; } };
+const setBrainNsfw = (v) => { try { localStorage.setItem('ff_brainnsfw', v ? '1' : '0'); } catch {} };
+const surpriseSeed = () => `Surprise me with an original story. Seed — setting: ${pick(SURPRISE.setting)}; hook: ${pick(SURPRISE.hook)}; mood: ${pick(brainNsfw() ? SPICY_MOODS : SURPRISE.mood)}.`;
 async function brainstorm({ more = false, surprise = false } = {}) {
   const typed = val('bidea').trim();
   const idea = surprise ? (more && S.brain?.seed) || surpriseSeed() : typed;
@@ -589,7 +595,7 @@ async function brainstorm({ more = false, surprise = false } = {}) {
   try {
     const keep = more && prev?.result ? prev.result.characters.filter((c) => prev.picked?.includes(c.name)) : [];
     const res = await fetch('/api/brainstorm', { method: 'POST', headers: authHeaders(), body: JSON.stringify({
-      idea, surprise, count: Number(val('bcount')) || 6, genre: val('cgenre').trim(), protagonist: val('cname').trim(), keep }) });
+      idea, surprise, nsfw: brainNsfw(), count: Number(val('bcount')) || 6, genre: val('cgenre').trim(), protagonist: val('cname').trim(), keep }) });
     if (!res.ok) { const j = await res.json().catch(() => ({})); throw new Error((j.error || `Error ${res.status}`) + (j.detail ? ` — ${j.detail}` : '')); }
     const reader = res.body.getReader(), dec = new TextDecoder();
     let buf = '', result = null;
@@ -609,7 +615,7 @@ async function brainstorm({ more = false, surprise = false } = {}) {
     }
     if (!result) throw new Error('No ideas came back — try again.');
     if (more && keep.length) result.characters = [...keep, ...result.characters.filter((c) => !keep.some((k) => k.name.toLowerCase() === c.name.toLowerCase()))];
-    S.brain = { result, picked: result.characters.map((c) => c.name), opening: result.characters.slice(0, 2).map((c) => c.name), open: null, seed: surprise ? idea : null };
+    S.brain = { result, picked: result.characters.map((c) => c.name), opening: result.characters.slice(0, 2).map((c) => c.name), open: null, seed: surprise ? idea : null, nsfw: brainNsfw() };
   } catch (e) { S.brain = prev ? { ...prev, busy: false } : null; return fail(e); }
   draw();
   fleshOut(S.brain, idea);
@@ -676,6 +682,8 @@ function ideaBox() {
   return h('div', { class: 'ideabox' },
     h('h3', {}, '✦ Start from an idea'),
     h('textarea', { id: 'bidea', keep: true, rows: 3, placeholder: 'A few sentences about the story you want — e.g. “I’m a new TA at a college where three students are hiding a secret. One of them is my ex.”' }),
+    h('label', { class: 'muted small block spicyopt' }, h('input', { type: 'checkbox', checked: brainNsfw(), onchange: (e) => { setBrainNsfw(e.target.checked); draw(); } }),
+      ' 🔞 Adults-only & spicy — everyone 18+, built around attraction and intimate scenes; the story starts with Explicit and 🔞 pictures on'),
     h('label', { class: 'muted small block' }, 'How many characters ', h('select', { id: 'bcount', keep: true }, ...[3, 4, 5, 6, 8, 10].map((n) => h('option', { value: n, selected: n === 6 }, String(n))))),
     h('div', { class: 'row pair' },
       h('button', { class: 'half', disabled: !!B?.busy, onclick: () => brainstorm() }, B?.busy ? '✦ Thinking…' : r ? '↻ New ideas' : '✦ Use my idea'),
