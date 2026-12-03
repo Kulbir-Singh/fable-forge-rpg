@@ -2512,9 +2512,11 @@ async function pictureScene(msg = lastNarrator(), { plan: givenPlan = null, repl
       const prev = S.messages.slice(0, idx).reverse().find((m) => m.role === 'narrator' && !m.meta?.dream);
       const title = S.messages.slice(0, idx + 1).reverse().find((m) => m.meta?.scene?.title)?.meta.scene.title;
       const text = [title ? `Scene: ${title}` : '', prev ? `Just before: …${prev.text.slice(-700)}` : '', `Now:\n${msg.text.length > 1700 ? '…' + msg.text.slice(-1700) : msg.text}`].filter(Boolean).join('\n\n');
-      const all = [S.char.name, ...here.map((l) => l.name)], only = all.length <= 4 ? all : undefined;
-      ({ plan } = await imageApi({ action: 'plan', moment: 'the most vivid moment near the end of "Now" — exactly where everyone is and what they are doing', text,
-        character: heroInfo(), cast: castPayload(here.map((l) => l.name)), only }));
+      const all = [S.char.name, ...here.map((l) => l.name)];
+      // who's around is a hint, not an order: the planner leaves out anyone who walked off or is only mentioned
+      const heroLook = await ensureLook().catch(() => '');
+      ({ plan } = await imageApi({ action: 'plan', moment: 'the moment "Now" ends on — exactly where everyone is and what they are doing as the passage closes (if it ends on talk, draw the speakers mid-conversation)', text,
+        character: heroInfo(), cast: castPayload(here.map((l) => l.name)), present: all, looks: heroLook ? { [S.char.name]: heroLook } : {} }));
       if (!plan.people.length) plan.people = all.slice(0, 4).map((n, i) => ({ name: n, position: ['center', 'left', 'right', 'far left'][i], pose: '', expression: '', action: null }));
     }
     const names = plan.people.map((p) => p.name);

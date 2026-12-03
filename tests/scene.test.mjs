@@ -198,3 +198,23 @@ for (const c of quiet) {
     assert.deepEqual(run(c.here, c.text), { in: [], out: [] }, c.text);
   });
 }
+
+import { normTags as _normTags, planToPrompt as _planToPrompt, cleanPlan as _cleanPlan } from '../netlify/lib/art.mjs';
+test('picture tags: near-tags become danbooru tags, names and pronouns resolve', () => {
+  const names = ['Mindy Knowles', 'Jake'];
+  assert.equal(_normTags('Smiling softly, blushing, looking at Jake, eyes closed, she is leaning in', { names }), 'gentle smile, blush, looking at another, closed eyes, leaning forward');
+  assert.equal(_normTags('hand on his chest, hand on her hip', { sex: 'girl' }), "hand on another's chest, hand on own hip");
+  assert.equal(_normTags('hand on his chest, hand on her hip', { sex: 'boy' }), "hand on own chest, hand on another's hip");
+  assert.equal(_normTags('1.2::hug::, source#hug'), '1.2::hug::, source#hug');
+  assert.equal(_normTags('her hand drifts into her hair while she laughs at his joke, smile'), 'smile');
+});
+test('picture prompt: the shared action is weighted and pronouns follow each person', () => {
+  const plan = _cleanPlan({ setting: 'dorm room', people: [
+    { name: 'Mindy', position: 'left', pose: 'hand on his chest', expression: 'blushing', action: { tag: 'hugging', role: 'mutual' } },
+    { name: 'Jake', position: 'right', pose: 'hand on her waist', expression: 'smiling' }] }, ['Mindy Knowles', 'Jake']);
+  const out = _planToPrompt(plan, { 'Mindy Knowles': 'girl, pink hair', Jake: 'boy, black hair' });
+  assert.match(out.base, /1\.15::hug::/);
+  assert.match(out.chars[0].caption, /hand on another's chest/);
+  assert.match(out.chars[1].caption, /hand on another's waist/);
+  assert.match(out.chars[0].caption, /mutual#hug/);
+});

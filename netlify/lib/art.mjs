@@ -26,6 +26,50 @@ export function countTags(sexes) {
 
 const clip = (s, n) => String(s ?? '').slice(0, n);
 const tags = (s) => String(s || '').split(',').map((t) => t.trim()).filter(Boolean);
+// ---- tag cleanup: the planner writes near-tags ("smiling softly", "hand on his chest", "looking at Mindy"); NovelAI
+// only really knows danbooru tags ("gentle smile", "hand on another's chest", "looking at another"). Fix the common slips.
+const VERB = { smiling: 'smile', 'smiling softly': 'gentle smile', 'soft smile': 'gentle smile', 'smiling gently': 'gentle smile', blushing: 'blush', 'blushing deeply': 'full-face blush',
+  frowning: 'frown', grinning: 'grin', 'grinning widely': 'grin', smirking: 'smirk', pouting: 'pout', winking: 'one eye closed', wink: 'one eye closed', sweating: 'sweat',
+  'eyes closed': 'closed eyes', 'eyes half-closed': 'half-closed eyes', 'eyes half closed': 'half-closed eyes', 'mouth open': 'open mouth', 'lips parted': 'parted lips',
+  hugging: 'hug', embracing: 'hug', kissing: 'kiss', 'holding hand': 'holding hands', 'eyes wide': 'wide-eyed', 'wide eyes': 'wide-eyed',
+  'arms folded': 'crossed arms', 'arms crossed': 'crossed arms', 'legs crossed': 'crossed legs', 'raising eyebrow': 'raised eyebrow', 'raising an eyebrow': 'raised eyebrow',
+  'tilting head': 'head tilt', 'tilted head': 'head tilt', 'leaning in': 'leaning forward', 'leaning toward': 'leaning forward', 'leaning towards': 'leaning forward',
+  'looking down': 'looking down', 'looking away': 'looking away', staring: 'staring', 'teary-eyed': 'teary eyes', 'tearing up': 'teary eyes', yawning: 'yawning', nodding: 'nodding',
+  'sitting down': 'sitting', 'standing up': 'standing', 'lying down': 'lying', 'walking away': 'walking', 'running away': 'running', 'eating food': 'eating', 'drinking coffee': 'holding cup, drinking' };
+const BODY = 'hand|hands|arm|arms|shoulder|shoulders|chest|breast|breasts|cheek|cheeks|face|chin|lips|mouth|neck|hair|head|hip|hips|waist|back|thigh|thighs|leg|legs|lap|knee|knees|wrist|wrists|ear|ears|forehead|stomach|belly|collar|collarbone|shirt|sleeve|tie|jacket|skirt|dress|ass|butt';
+export function normTag(raw, { names = [], sex = null } = {}) {
+  if (/::|#/.test(String(raw || ''))) return String(raw).trim(); // weighted groups and interactions are already in NovelAI's own syntax
+  let t = String(raw || '').replace(/_/g, ' ').replace(/[.;:!]+$/g, '').replace(/\s+/g, ' ').trim();
+  if (!t) return t;
+  t = t.toLowerCase().replace(/^(?:a|an|the|is|are|she is|he is|they are)\s+/, '');
+  for (const n of names) for (const w of [n, String(n).split(/\s+/)[0]]) {
+    if (!w || w.length < 2) continue;
+    const e = w.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    t = t.replace(new RegExp(`(^|[^\\p{L}])${e}(?:'s|’s)(?=$|[^\\p{L}])`, 'gu'), "$1another's").replace(new RegExp(`(^|[^\\p{L}])${e}(?=$|[^\\p{L}])`, 'gu'), '$1another');
+  }
+  t = t.replace(/\b(?:his|her|their) own\b/g, 'own').replace(/\b(?:himself|herself|themselves)\b/g, 'self').replace(/\beach other's\b/g, "another's");
+  if (sex === 'girl' || sex === 'boy') {
+    const mine = sex === 'girl' ? 'her' : 'his', theirs = sex === 'girl' ? 'his' : 'her';
+    t = t.replace(new RegExp(`\\b${mine}\\s+(?=(?:${BODY})\\b)`, 'g'), 'own ').replace(new RegExp(`\\b${theirs}\\s+(?=(?:${BODY})\\b)`, 'g'), "another's ");
+  }
+  t = t.replace(/\bown own\b/g, 'own');
+  if (VERB[t]) t = VERB[t];
+  else t = t.replace(/^(\w+ing)\s+(softly|gently|slightly|warmly|shyly|nervously|widely|brightly|happily|sadly|quietly)$/, (m, v) => VERB[v] || v);
+  return t;
+}
+export function normTags(text, opts = {}, max = 8) {
+  const out = [], seen = new Set();
+  for (const x of String(text || '').split(',')) {
+    for (const piece of normTag(x, opts).split(',')) {
+      const t = piece.trim();
+      // sentences aren't tags: NovelAI reads them as noise
+      if (!t || seen.has(t) || (!/::/.test(t) && (t.split(/\s+/).length > 6 || /\b(?:while|because|as (?:she|he|they)|and then|who|which)\b/.test(t)))) continue;
+      seen.add(t); out.push(t);
+    }
+  }
+  return out.slice(0, max).join(', ');
+}
+
 // NovelAI's position grid is 5×5: x/y ∈ {0.1, 0.3, 0.5, 0.7, 0.9}
 export const POSITIONS = { 'far left': 0.1, left: 0.3, center: 0.5, middle: 0.5, right: 0.7, 'far right': 0.9 };
 const ROLES = ['source', 'target', 'mutual'];
@@ -169,6 +213,8 @@ export function planToPrompt(plan, looks = {}, { nsfw = false, protagonist = '' 
     const look = characterCaption(close ? rawLook.split(',').map((x) => x.trim()).filter((x) => x && !FOOTWEAR.test(x)).join(', ') : rawLook);
     const act = p.action && p.action.tag ? `${ROLES.includes(p.action.role) ? p.action.role : 'mutual'}#${clip(p.action.tag, 40).trim()}` : null;
     // order: who (adult) → look → face (weighted, so it isn't drowned out) → gaze → state of dress → body language → interaction
+    const own = (t) => normTags(t, { sex: look.sex }, 12);
+    p = { ...p, pose: own(p.pose), expression: own(p.expression), gaze: own(p.gaze) };
     const face = weigh(tags(p.expression).join(', '), 1.3);
     const caption = [look.caption.replace(/^(girl|boy|other)(,\s*|$)/, (m0, sx, sep) => (nsfw ? `${sx}, adult${sep}` : m0)), face, ...tags(p.gaze),
       ...tags(dressTags(p.dress, { explicit: nsfw, sex: look.sex })), ...tags(p.clothing), weigh(tags(p.pose).join(', '), 1.15), act].filter(Boolean).join(', ');
@@ -184,7 +230,8 @@ export function planToPrompt(plan, looks = {}, { nsfw = false, protagonist = '' 
   const base = [
     chars.length ? countTags(chars.map((c) => c.sex)) : 'no humans',
     ...sexTags, ...extraTags,
-    ...tags(plan.setting), ...tags(plan.camera), ...tags(plan.lighting), ...tags(plan.mood), ...tags(plan.motion), ...actionTags,
+    // what they're doing together is what the picture is about: weighted so it isn't lost among the scenery
+    ...actionTags.map((t) => weigh(t, 1.15)), ...tags(plan.setting), ...tags(plan.camera), ...tags(plan.lighting), ...tags(plan.mood), ...tags(plan.motion),
   ].filter(Boolean).join(', ');
   const natural = naturalMoment(clip(plan.natural || plan.moment || '', 300).replace(/\s+/g, ' ').trim(), chars.map((c) => ({ name: c.name, sex: c.sex, look: c.look })), protagonist);
   for (const c of chars) delete c.look;
@@ -218,9 +265,10 @@ export function cleanPlan(raw, allowed = []) {
     const a = x.action && typeof x.action === 'object' ? x.action : null;
     people.push({
       name, position: Object.keys(POSITIONS).includes(String(x.position).toLowerCase()) ? String(x.position).toLowerCase() : 'center',
-      pose: cleanTags(x.pose, 220), expression: cleanTags(x.expression, 160), clothing: cleanTags(x.clothing, 160), gaze: cleanTags(x.gaze, 80),
+      pose: cleanTags(normTags(x.pose, { names: allowed }, 6), 220), expression: cleanTags(normTags(x.expression, { names: allowed }, 6), 160),
+      clothing: cleanTags(normTags(x.clothing, { names: allowed }, 10), 160), gaze: cleanTags(normTags(x.gaze, { names: allowed }, 2), 80),
       dress: DRESS.includes(String(x.dress || '').toLowerCase()) ? String(x.dress).toLowerCase() : 'dressed',
-      action: a?.tag && !BANNED.test(a.tag) ? { tag: clip(a.tag, 40), role: ROLES.includes(a.role) ? a.role : 'mutual', with: clip(a.with, 60) } : null,
+      action: a?.tag && !BANNED.test(a.tag) ? { tag: clip(normTag(a.tag, { names: allowed }), 40), role: ROLES.includes(a.role) ? a.role : 'mutual', with: clip(a.with, 60) } : null,
     });
     if (people.length >= 4) break;
   }
@@ -228,8 +276,8 @@ export function cleanPlan(raw, allowed = []) {
   if (sexual) for (const q of people) { q.expression = noDistress(q.expression); q.pose = noDistress(q.pose); }
   return {
     ...(p.summary && !BANNED.test(p.summary) ? { summary: clip(p.summary, 900) } : {}),
-    moment: clip(p.moment, 300), moved: p.moved === true || p.moved === 'true', setting: cleanTags(p.setting, 300), camera: cleanTags(p.camera, 120), lighting: cleanTags(p.lighting, 120),
-    mood: cleanTags(p.mood, 120), motion: cleanTags(p.motion, 120), natural: BANNED.test(p.natural || '') ? '' : clip(p.natural, 300), people,
+    moment: clip(p.moment, 300), moved: p.moved === true || p.moved === 'true', setting: cleanTags(normTags(p.setting, { names: allowed }, 10), 300), camera: cleanTags(normTags(p.camera, {}, 3), 120),
+    lighting: cleanTags(normTags(p.lighting, {}, 4), 120), mood: cleanTags(normTags(p.mood, {}, 3), 120), motion: cleanTags(normTags(p.motion, {}, 4), 120), natural: BANNED.test(p.natural || '') ? '' : clip(p.natural, 300), people,
     lines: (Array.isArray(p.lines) ? p.lines : []).map((l) => {
       const key = String(l?.who || '').toLowerCase().trim();
       const who = names.get(key) || firstNames.get(key.split(/\s+/)[0]);

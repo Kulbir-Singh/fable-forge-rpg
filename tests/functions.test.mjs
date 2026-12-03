@@ -160,6 +160,17 @@ test('image plan: storyboard JSON cleaned to allowed people, positions, roles', 
   assert.equal(plan.setting, 'campus quad, rain, evening');
 });
 
+test('image plan: the planner is told who is who and who is around (a hint, not an order)', async () => {
+  calls = [];
+  await image(req('/api/image', 'good', { action: 'plan', text: 'passage', character: { name: 'Ash' }, present: ['Ash', 'Bianca Ruiz'], looks: { Ash: 'boy, short hair' },
+    cast: [{ name: 'Bianca Ruiz', imagePrompt: '1girl, black hair' }] }));
+  const sent = JSON.stringify(calls.map((c) => c.body || c));
+  assert.match(sent, /Ash \(man, the protagonist/);
+  assert.match(sent, /Bianca Ruiz \(woman\)/);
+  assert.match(sent, /In the scene right now: Ash, Bianca Ruiz/);
+  assert.doesNotMatch(sent, /MUST show exactly/);
+});
+
 test('image render from a plan: per-person captions with role#action, positions on, counts, no reference with several people', async () => {
   calls = [];
   const plan = { setting: 'campus quad, rain', camera: 'cowboy shot', natural: 'Bianca grips Ash by the wrist.',
@@ -173,7 +184,7 @@ test('image render from a plan: per-person captions with role#action, positions 
   assert.deepEqual(j.who, ['Bianca Ruiz', 'Ash']); assert.equal(j.usedReference, false);
   const p = JSON.parse(calls.find((c) => c.url.includes('generate-image')).opts.body);
   assert.equal(p.model, 'nai-diffusion-4-5-full');
-  assert.match(p.input, /^2girls, campus quad, rain, cowboy shot, grabbing another's wrist\. The black-haired woman grips the silver-haired woman by the wrist\./);
+  assert.match(p.input, /^2girls, 1\.15::grabbing another's wrist::, campus quad, rain, cowboy shot\. The black-haired woman grips the silver-haired woman by the wrist\./);
   assert.deepEqual(p.parameters.v4_prompt.caption.char_captions.map((c) => [c.char_caption, c.centers[0].x]), [
     ["girl, adult woman, long black hair, leather jacket, 1.3::angry::, 1.15::leaning forward::, source#grabbing another's wrist", 0.3],
     ["girl, silver hair, scar over left eye, grey cloak, 1.3::surprised::, target#grabbing another's wrist", 0.7]]);
