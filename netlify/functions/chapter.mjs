@@ -101,6 +101,44 @@ async function offscreen(b) {
       `\n\n${b.noContact ? 'Nobody reaches out this time. ' : ''}JSON: /nothink` });
 }
 
+// ---------- 📱 phone: texting a character ----------
+// They answer like a real text thread: short, in their own voice, from wherever they are and whatever they're doing.
+export function cleanTexts(j, { name = '', you = '' } = {}) {
+  const raw = Array.isArray(j?.replies) ? j.replies : typeof j?.reply === 'string' ? [j.reply] : [];
+  const low = (x) => String(x || '').toLowerCase().split(/\s+/)[0];
+  const out = [];
+  for (const x of raw) {
+    let t = String(x || '').trim().replace(/^["“]|["”]$/g, '').trim();
+    const pre = t.match(/^([\p{L} .'-]{1,40}):\s+/u);
+    if (pre) {
+      const who = low(pre[1]);
+      if (who === 'you' || who === 'me' || (you && who === low(you))) continue; // it spoke for the protagonist
+      if (!name || who === low(name)) t = t.slice(pre[0].length);
+    }
+    if (!t || /^\[.*\]$/.test(t)) continue;
+    out.push(clip(t, 400));
+    if (out.length >= 3) break;
+  }
+  return out;
+}
+async function texting(b) {
+  const you = clip(b.protagonist, 60) || 'the protagonist', c = b.character || {};
+  const name = clip(c.name, 60) || 'them';
+  const thread = (Array.isArray(b.thread) ? b.thread : []).slice(-24).map((m) => `${m.from === 'you' ? you : name}: ${clip(m.text, 400)}`).join('\n');
+  return naiJson({ tag: 'text', maxTokens: 400, temperature: 0.85, parse: looseJson,
+    system: `You are ${name}, texting ${you} on your phone in an interactive story (${clip(b.genre, 60) || 'modern'}). Write ${name}'s reply exactly like a real text thread: ` +
+      'short messages (usually 1-2, at most 3, each one line or two), casual, in their own voice and vocabulary — slang, lowercase, emoji or typos only if it suits them. ' +
+      `Stay true to who they are, what they want, how they feel about ${you} and what has happened between you; react to what ${you} actually wrote. You can ask things back, tease, dodge, make plans, or leave them on read with a single word if that's them. ` +
+      `${b.present ? `${name} is in the same place as ${you} right now, so texting is a little odd — they might glance up, smirk or text back anyway. ` : `${name} is NOT with ${you}: answer from where they are and what they're doing.`} ` +
+      (b.adult ? 'Both of you are adults; if the mood is flirty they can flirt, tease and be suggestive in text in their own way. ' : 'Keep it non-romantic and non-sexual. ') +
+      'Never narrate, never describe actions in asterisks, never speak for ' + you + '. Reply with JSON only: {"replies": ["message", "message"]}.',
+    user: `Who ${name} is: ${clip(c.about, 900) || '(little known)'}` +
+      `${c.note ? `\nHow to play them: ${clip(c.note, 700)}` : ''}${c.speech ? `\nHow they talk: ${clip(c.speech, 600)}` : ''}` +
+      `${c.feelings ? `\nToward ${you}: ${clip(c.feelings, 200)}` : ''}${c.lately ? `\nLately: ${clip(c.lately, 300)}` : ''}${c.where ? `\nRight now they're: ${clip(c.where, 200)}` : ''}` +
+      `${b.story ? `\n\nWhat's happening in the story (${you}'s side): ${clip(b.story, 1500)}` : ''}` +
+      `${thread ? `\n\nThe thread so far:\n${thread}` : ''}\n\n${you}: ${clip(b.message, 600)}\n\nJSON: /nothink` });
+}
+
 // ---------- "Previously on…" ----------
 async function recap(b) {
   const you = clip(b.protagonist, 60) || 'the protagonist';
@@ -122,6 +160,13 @@ export default async (req) => {
     const r = await offscreen(b);
     if (r.error) return json({ error: r.error === 'garbled' ? 'The off-screen update came back garbled.' : r.error }, 502);
     return json(cleanOffscreen(r.value, (b.characters || []).map((c) => String(c?.name || '')).filter(Boolean), { allowContact: !b.noContact }));
+  }
+  if (b.action === 'text') {
+    if (!String(b.message || '').trim()) return json({ error: 'Write a message first.' }, 400);
+    const r = await texting(b);
+    if (r.error) return json({ error: r.error === 'garbled' ? 'No reply came through — try again.' : r.error }, 502);
+    const replies = cleanTexts(r.value, { name: b.character?.name, you: b.protagonist });
+    return replies.length ? json({ replies }) : json({ error: 'No reply came through — try again.' }, 502);
   }
   if (b.action === 'recap') {
     const r = await recap(b);

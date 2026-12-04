@@ -69,6 +69,10 @@ const mockFetch = async (url, opts = {}) => {
       if (globalThis.judgeFail) return new Response('busy', { status: 503 });
       return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify(globalThis.judgeReply || {}) } }] }));
     }
+    if (sys.includes('texting') && sys.includes('real text thread')) {
+      globalThis.textAsked = body.messages;
+      return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify(globalThis.textReply || { replies: [] }) } }] }));
+    }
     if (sys.startsWith('You are a continuity editor')) {
       globalThis.continuityAsked = body.messages;
       return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify(globalThis.continuityReply || { fixes: [] }) } }] }));
@@ -1699,4 +1703,18 @@ test('comings and goings: talking to someone away doesn\'t conjure them; "see yo
   const d4 = await go({ mode: 'continue' }, { story: 'Mindy steals a fry off your plate and grins.',
     ledger: { here: [], entered: [], left: [], new: [] }, presence: { characters: [{ name: 'Mindy Lee', status: 'here' }, { name: 'Bianca Ruiz', status: 'gone' }] } });
   assert.deepEqual(d4.cast.left, []);
+});
+
+test('📱 texting: in-character replies from where they are; never speaks for you; adults-only flirting', async () => {
+  const { default: chapter } = await import('../netlify/functions/chapter.mjs');
+  globalThis.textReply = { replies: ['Mindy: omw 😏', 'Jake: ok', 'save me a seat'] };
+  const j = await (await chapter(req('/api/chapter', 'good', { action: 'text', protagonist: 'Jake', message: 'where are you?', present: false, adult: false,
+    character: { name: 'Mindy Lee', about: 'Bubbly barista.', where: 'closing up the café' }, thread: [{ from: 'them', text: 'hey stranger' }] }))).json();
+  assert.deepEqual(j.replies, ['omw 😏', 'save me a seat']);
+  const sys = globalThis.textAsked[0].content, user = globalThis.textAsked[1].content;
+  assert.match(sys, /Mindy Lee is NOT with Jake/); assert.match(sys, /Keep it non-romantic and non-sexual/);
+  assert.match(user, /closing up the café/); assert.match(user, /Mindy Lee: hey stranger/); assert.match(user, /Jake: where are you\?/);
+  const bad = await chapter(req('/api/chapter', 'good', { action: 'text', protagonist: 'Jake', message: '  ', character: { name: 'Mindy Lee' } }));
+  assert.equal(bad.status, 400);
+  globalThis.textReply = null;
 });

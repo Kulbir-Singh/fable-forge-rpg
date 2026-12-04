@@ -1493,7 +1493,7 @@ function composerBox() {
       h('button', { class: 'chip pick', onclick: () => { S.sheet = { type: 'dream' }; draw(); } }, '💭 Dream'),
       h('button', { class: 'chip pick', onclick: () => { S.sheet = { type: 'wardrobe' }; draw(); } }, '📍 Scene'),
       h('button', { class: 'chip pick', onclick: () => { S.sheet = { type: 'wardrobe', focus: 'clothes' }; draw(); setTimeout(() => document.querySelector('.sheet .wardrow')?.scrollIntoView({ block: 'start' }), 60); } }, '👗 Wardrobe'),
-      inbox().length ? h('button', { class: `chip pick${unread() ? ' hot' : ''}`, onclick: openInbox }, unread() ? `📱 ${unread()} new` : '📱 Messages') : null,
+      npcs().length ? h('button', { class: `chip pick${phoneUnreadAll() || unread() ? ' hot' : ''}`, onclick: () => openPhone() }, phoneUnreadAll() ? `📱 ${phoneUnreadAll()} new` : '📱 Phone') : null,
       hasCharm() ? h('span', { class: 'chip charm', title: 'Lucky charm: +2 on your next roll' }, '🍀 +2') : null),
     h('textarea', { id: 'action', rows: S.inputMode === 'story' ? 4 : 2, value: draft, placeholder,
       oninput: (e) => { S.draft = e.target.value; },
@@ -3817,7 +3817,8 @@ function chronicleCard() {
   return h('div', { class: 'card' }, h('h2', {}, '📖 Chronicle'),
     h('button', { class: 'ghost small', disabled: !!S.recap?.loading, onclick: () => { S.tab = 'story'; S.scrollEnd = true; recapNow({ manual: true }); } }, S.recap?.loading ? '📜 Writing…' : '📜 Previously on… (recap)'),
     h('button', { class: 'ghost small', disabled: offBusy, onclick: () => runOffscreen({ force: true }) }, offBusy ? '🌙 The world moves…' : '🌙 What are the others up to?'),
-    inbox().length ? h('button', { class: 'ghost small', onclick: openInbox }, unread() ? `📱 ${unread()} new` : '📱 Messages & news') : null,
+    npcs().length ? h('button', { class: 'ghost small', onclick: () => openPhone() }, phoneUnreadAll() ? `📱 ${phoneUnreadAll()} new` : '📱 Phone') : null,
+    inbox().some((m) => m.kind === 'rumor' || m.kind === 'arrive') ? h('button', { class: 'ghost small', onclick: openInbox }, '🗣 News') : null,
     chapterPlanCard(),
     h('p', { class: 'muted small' }, settings.chapters
       ? `A chapter closes when its climax plays out (or after ${CHAPTER_MAX} passages): its summary is never forgotten, its key moments go on each character's timeline, and the next chapter is planned from how it ended. ${left} passage${left === 1 ? '' : 's'} in this chapter.`
@@ -4196,7 +4197,98 @@ function worldNotes() {
   const meanwhile = npcs().filter((e) => !e.present).flatMap((e) => (e.offlog || []).filter((x) => n - (x.at || 0) <= 12).map((x) => ({ at: x.at || 0, t: `${e.name}: ${fillNames(x.did, S.char.name, e.name)}` })))
     .sort((a, b) => a.at - b.at).slice(-6).map((x) => x.t);
   const got = inbox().filter((m) => n - (m.at || 0) <= 8).slice(-4).map((m) => `${m.kind === 'text' ? `a text from ${m.from}` : m.kind === 'call' ? `a call from ${m.from}` : m.kind === 'rumor' ? `word about ${m.from}` : `${m.from} is on the way here`}: "${fillNames(m.text, S.char.name, m.from)}"`);
-  return { ...(meanwhile.length ? { meanwhile } : {}), ...(got.length ? { inbox: got } : {}) };
+  // 📱 recent texting (both sides), so the story remembers what was said
+  for (const e of npcs()) {
+    const recent = (e.texts || []).filter((m) => n - (m.n ?? -99) <= 8).slice(-4);
+    if (recent.length) got.push(`texting with ${e.name}: ${recent.map((m) => `${m.from === 'you' ? 'you' : e.name.split(/\s+/)[0]}: "${fillNames(m.text, S.char.name, e.name)}"`).join(' · ')}`);
+  }
+  return { ...(meanwhile.length ? { meanwhile } : {}), ...(got.length ? { inbox: got.slice(-6) } : {}) };
+}
+// ---------- 📱 Phone ----------
+// Text any character. They answer in their own voice from wherever they are; the narrator knows what was said.
+// Texts they send you on their own (from "the others keep living") show up in the same thread.
+function phoneThread(e) {
+  const own = (e.texts || []).map((m) => ({ ...m, t: m.t || 0 }));
+  const fromInbox = inbox().filter((m) => m.from === e.name && (m.kind === 'text' || m.kind === 'call'))
+    .map((m) => ({ from: 'them', text: m.kind === 'call' ? `📞 Missed call — “${m.text}”` : m.text, t: Number(m.id) || 0, inbox: m.id, read: m.read }));
+  return [...own, ...fromInbox].sort((a, b) => a.t - b.t);
+}
+const phoneUnread = (e) => phoneThread(e).filter((m) => m.from === 'them' && (m.inbox ? !m.read : m.t > (e.textsRead || 0))).length;
+const phoneUnreadAll = () => npcs().reduce((n, e) => n + phoneUnread(e), 0);
+function openPhone(name = null) {
+  S.sheet = { type: 'phone', with: name }; S.toolsOpen = false; draw();
+  if (name) markThreadRead(name);
+  setTimeout(() => { const t = document.querySelector('.phonethread'); if (t) t.scrollTop = t.scrollHeight; document.getElementById('phonemsg')?.focus(); }, 60);
+}
+async function markThreadRead(name) {
+  const e = npcs().find((x) => x.name === name); if (!e) return;
+  try {
+    if (phoneThread(e).some((m) => m.from === 'them' && !m.inbox && m.t > (e.textsRead || 0))) { const { id, ...rest } = e; await persistLore({ id, ...rest, textsRead: Date.now() }); }
+    const ch = chronicle();
+    if (ch && (ch.inbox || []).some((m) => m.from === name && !m.read)) await persistLore({ ...ch, inbox: ch.inbox.map((m) => (m.from === name ? { ...m, read: true } : m)) });
+  } catch {}
+}
+async function sendText() {
+  const sh = S.sheet, e = npcs().find((x) => x.name === sh?.with);
+  const text = val('phonemsg').trim(); if (!e || !text || sh.typing) return;
+  const charId = S.char.id, n = narratorCount();
+  const mine = { from: 'you', text: text.slice(0, 600), t: Date.now(), n };
+  try {
+    { const { id, ...rest } = e; await persistLore({ id, ...rest, texts: [...(e.texts || []), mine].slice(-80), textsRead: Date.now() }); }
+    sh.typing = true; sh.draft = ''; draw(); scrollThread();
+    const st = sceneState() || {};
+    const fresh = npcs().find((x) => x.name === e.name);
+    const res = await aiFetch('/api/chapter', { method: 'POST', headers: authHeaders(), body: JSON.stringify({ action: 'text', protagonist: S.char.name, genre: S.char.genre,
+      message: mine.text, present: !!fresh.present, adult: spicy() && isAdult(fresh) && youAdult(),
+      story: [st.place && `at ${st.place}`, st.time, ...S.messages.filter((m) => m.role === 'narrator' && m.text).slice(-1).map((m) => fillNames(m.text, S.char.name).slice(-900))].filter(Boolean).join('. '),
+      thread: phoneThread(fresh).slice(-24).map((m) => ({ from: m.from, text: m.text })),
+      character: { name: fresh.name, about: firstSentences(fillNames(fresh.text, S.char.name, fresh.name), 4), note: fresh.note ? fillNames(fresh.note, S.char.name, fresh.name) : '',
+        speech: fresh.speech ? fillNames(fresh.speech, S.char.name, fresh.name).slice(0, 600) : '',
+        feelings: Object.entries(npcStats(fresh) || {}).filter(([, v]) => v >= 7 || v <= 2).map(([k, v]) => `${v >= 7 ? 'high' : 'little'} ${k.replace(/_/g, ' ')}`).join(', '),
+        lately: (fresh.offlog || []).slice(-2).map((x) => fillNames(x.did, S.char.name, fresh.name)).join('; '),
+        where: fresh.present ? 'right here with them' : (fresh.agenda || '') } }) });
+    const j = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(j.error || `Error ${res.status}`);
+    if (S.char?.id !== charId) return;
+    // replies land one by one, like real texts
+    for (const [i, r] of j.replies.entries()) {
+      await new Promise((ok) => setTimeout(ok, i ? 700 + Math.min(1600, r.length * 25) : 300));
+      const cur = npcs().find((x) => x.name === e.name); if (!cur) break;
+      const { id, ...rest } = cur;
+      const open = S.sheet?.type === 'phone' && S.sheet.with === e.name;
+      await persistLore({ id, ...rest, texts: [...(cur.texts || []), { from: 'them', text: r, t: Date.now(), n }].slice(-80), ...(open ? { textsRead: Date.now() + 1 } : {}) });
+      if (!open) S.notice = `📱 ${e.name.split(/\s+/)[0]}: “${r.slice(0, 80)}”`;
+      draw(); scrollThread();
+    }
+  } catch (err) { fail(err); }
+  finally { if (S.sheet?.type === 'phone') S.sheet.typing = false; draw(); scrollThread(); }
+}
+function scrollThread() { setTimeout(() => { const t = document.querySelector('.phonethread'); if (t) t.scrollTop = t.scrollHeight; }, 30); }
+function phoneSheet() {
+  const sh = S.sheet, e = sh.with ? npcs().find((x) => x.name === sh.with) : null;
+  if (!e) {
+    const people = [...npcs()].map((x) => ({ x, last: phoneThread(x).at(-1) })).sort((a, b) => (b.last?.t || 0) - (a.last?.t || 0));
+    return sheet('📱 Phone',
+      people.length ? h('div', { class: 'contacts' }, ...people.map(({ x, last }) => h('button', { class: 'contact', onclick: () => openPhone(x.name) },
+        face(x.name), h('div', { class: 'grow' }, h('div', { class: 'row' }, h('strong', {}, x.name), x.present ? h('span', { class: 'muted small' }, ' · here') : null),
+          h('div', { class: 'muted small clip1' }, last ? `${last.from === 'you' ? 'You: ' : ''}${last.text}` : 'No messages yet')),
+        phoneUnread(x) ? h('span', { class: 'badge' }, String(phoneUnread(x))) : null)))
+        : h('p', { class: 'muted' }, 'No one to text yet — characters appear here as you meet them.'),
+      inbox().some((m) => m.kind === 'rumor' || m.kind === 'arrive') ? h('button', { class: 'ghost small', onclick: () => openInbox() }, '🗣 News & who’s on the way') : null);
+  }
+  const thread = phoneThread(e), first = e.name.split(/\s+/)[0];
+  return sheet(`📱 ${first}`,
+    h('div', { class: 'row phonehead' }, h('button', { class: 'ghost small', onclick: () => { S.sheet = { type: 'phone', with: null }; draw(); } }, '‹ All chats'),
+      face(e.name), h('span', { class: 'grow small muted' }, e.present ? 'In the scene with you' : 'Not with you')),
+    h('div', { class: 'phonethread' },
+      thread.length ? thread.map((m) => h('div', { class: `txt ${m.from === 'you' ? 'me' : 'them'}` }, m.text))
+        : h('p', { class: 'muted small center' }, `Say hi to ${first}.`),
+      sh.typing ? h('div', { class: 'txt them typing' }, h('span', {}), h('span', {}), h('span', {})) : null),
+    h('div', { class: 'row phonecompose' },
+      h('textarea', { id: 'phonemsg', rows: 1, value: sh.draft || '', placeholder: `Text ${first}…`, oninput: (ev) => { sh.draft = ev.target.value; },
+        onkeydown: (ev) => { if (ev.key === 'Enter' && !ev.shiftKey) { ev.preventDefault(); sendText(); } } }),
+      h('button', { disabled: !!sh.typing, onclick: sendText, 'aria-label': 'Send text' }, '➤')),
+    h('p', { class: 'muted small' }, 'The narrator knows what you text. Texting doesn’t move the story on by itself.'));
 }
 function inboxSheet() {
   const list = [...inbox()].reverse();
@@ -4206,7 +4298,7 @@ function inboxSheet() {
     ...list.map((m) => h('div', { class: `inmsg${m.read ? '' : ' new'}` },
       h('div', { class: 'row' }, h('strong', { class: 'grow' }, `${INBOX_ICON[m.kind] || '📱'} ${m.kind === 'rumor' ? `About ${m.from}` : m.kind === 'arrive' ? `${m.from} — on the way` : m.from}`), h('span', { class: 'muted small' }, m.kind)),
       h('p', {}, m.kind === 'text' || m.kind === 'call' ? `“${m.text}”` : m.text),
-      m.kind === 'text' || m.kind === 'call' ? h('button', { class: 'ghost small', onclick: () => { S.sheet = null; S.inputMode = 'do'; S.draft = `${m.kind === 'text' ? 'text' : 'tell'} ${m.from.split(/\s+/)[0]} back: "`; expandComposer(); draw(); setTimeout(() => { const t = document.getElementById('action'); if (t) { t.value = S.draft; t.focus(); } }, 50); } }, m.kind === 'text' ? '↩ Text back' : '↩ Answer') : null)),
+      (m.kind === 'text' || m.kind === 'call') && npcs().some((x) => x.name === m.from) ? h('button', { class: 'ghost small', onclick: () => openPhone(m.from) }, m.kind === 'text' ? '↩ Text back' : '📱 Text back') : null)),
     h('label', { class: 'muted small block' }, h('input', { type: 'checkbox', checked: settingsOffscreen(), onchange: (e) => { try { localStorage.setItem('ff_offscreen', e.target.checked ? 'on' : 'off'); } catch {} draw(); } }),
       ' Let characters live their own lives while you’re elsewhere (every few passages)'),
     h('button', { class: 'ghost', disabled: offBusy, onclick: () => runOffscreen({ force: true }) }, offBusy ? '🌙 The world moves…' : '🌙 See what the others are up to now'),
@@ -4414,6 +4506,7 @@ function npcCard(name) {
         h('div', { class: 'cardactions' },
           h('button', { onclick: () => { close(); S.inputMode = 'say'; S.talkTo = name; S.tab = 'story'; draw(); document.getElementById('action')?.focus(); } }, '💬 Talk'),
           h('button', { class: 'ghost', onclick: () => { close(); S.inputMode = 'do'; S.talkTo = name; S.tab = 'story'; draw(); document.getElementById('action')?.focus(); } }, '✋ Do something with'),
+          h('button', { class: 'ghost', onclick: () => openPhone(name) }, `📱 Text${phoneUnread(e) ? ` (${phoneUnread(e)})` : ''}`),
           e.present
             ? h('button', { class: 'ghost', onclick: async () => { try { await setPresent([name], false); draw(); } catch (err) { fail(err); } } }, 'Leaves the scene')
             : h('button', { class: 'ghost', disabled: S.busy, onclick: () => { close(); bringIn([name]); } }, '✦ Bring into the story'),
@@ -4901,6 +4994,7 @@ function overlays() {
   if (S.sheet?.type === 'dream') return dreamSheet();
   if (S.sheet?.type === 'wardrobe') return wardrobeSheet();
   if (S.sheet?.type === 'inbox') return inboxSheet();
+  if (S.sheet?.type === 'phone') return phoneSheet();
   if (S.sheet?.type === 'passwords') return passwordsSheet();
   if (S.sheet?.type === 'shot') return shotSheet();
   if (S.sheet?.type === 'quickpic') return quickPicSheet();
@@ -5238,6 +5332,7 @@ function storyBar() {
       tool(S.painting === 'scene' ? '⏳' : '📸', 'Picture this scene', () => pictureScene(), !!S.painting || S.busy),
       tool('🖼', 'Describe a picture', () => openQuickPic('describe', lastNarrator()), !!S.painting),
       S.messages.length ? tool('🎬', 'Visual-novel mode', () => { settings.vn = true; S.vn = null; draw(); }) : null,
+      tool('📱', `Phone${phoneUnreadAll() ? ` (${phoneUnreadAll()} new)` : ''}`, () => openPhone()),
       tool('📊', S.barOpen ? 'Hide traits' : 'Traits & who’s here', () => { S.barOpen = !S.barOpen; draw(); }),
       tool('＋', 'Add a character', () => openAddCharacter())) : null,
     S.barOpen ? h('div', { class: 'sbpanel' },
