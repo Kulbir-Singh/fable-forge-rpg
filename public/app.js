@@ -2,6 +2,7 @@ import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import { deriveKey, encrypt, decrypt, newSalt, makeKeyCheck, verifyKeyCheck, openDataKey, rewrapForPassphrase, encryptBytes, decryptBytes, toB64, fromB64 } from './crypto.js';
 import { normalizeImport, summarize, EXAMPLE, fillNames, lenientParse } from './importer.js';
 import { mountBubbles } from './bubbles.js';
+import { scrubWords } from './wordfilter.js';
 import { segmentSpeech, speechPlan, pickSeed, guessSex, SEED_POOLS, KOKORO, KOKORO_NARRATOR, kokoroLabel, pickKokoro, wav16 } from './voices.js';
 
 // ---------- backend: the Netlify copy sends its /api calls to Render (no 30-second limit) when it's awake ----------
@@ -85,6 +86,10 @@ const settings = {
   set deviceNarrator(v) { try { localStorage.setItem('ff_devnarr', v); } catch {} },
   get newChars() { try { return localStorage.getItem('ff_newchars') || 'auto'; } catch { return 'auto'; } },
   set newChars(v) { try { localStorage.setItem('ff_newchars', v); } catch {} },
+  get avoidGod() { try { return localStorage.getItem('ff_avoidgod') !== '0'; } catch { return true; } },
+  set avoidGod(v) { try { localStorage.setItem('ff_avoidgod', v ? '1' : '0'); } catch {} },
+  get avoidWords() { try { return JSON.parse(localStorage.getItem('ff_avoidwords') || '[]'); } catch { return []; } },
+  set avoidWords(v) { try { localStorage.setItem('ff_avoidwords', JSON.stringify(v)); } catch {} },
   get trackCast() { try { return localStorage.getItem('ff_track') !== '0'; } catch { return true; } },
   set trackCast(v) { try { localStorage.setItem('ff_track', v ? '1' : '0'); } catch {} },
   get paintNew() { try { return localStorage.getItem('ff_paintnew') === '1'; } catch { return false; } },
@@ -1012,9 +1017,11 @@ const knownCharactersRaw = () => {
   return [...names].sort();
 };
 
+const avoidOpts = () => ({ god: settings.avoidGod, words: settings.avoidWords });
+const scrub = (t) => scrubWords(t, avoidOpts());
 function liveText(raw) {
   return String(raw).replace(/<think>[\s\S]*?<\/think>/gi, '').replace(/<think>[\s\S]*$/i, '')
-    .replace(/\[\[[\s\S]*?\]\]/g, '').replace(/\[\[?[^\]]*$/, '').replace(/\n{3,}/g, '\n\n').trimStart();
+    .replace(/\[\[[\s\S]*?\]\]/g, '').replace(/\[\[?[^\]]*$/, '').replace(/\n{3,}/g, '\n\n').trimStart().replace(/[\s\S]*/, (t) => scrub(t));
 }
 
 // ---- smooth streaming ----
@@ -1290,6 +1297,7 @@ function vnSplit(text) {
 }
 function vnBeats(m) {
   if (!m) return [];
+  m = { ...m, text: scrub(m.text) };
   if (m.role === 'player') {
     const t = String(m.text || '').replace(/^>\s*/, '');
     return [{ who: m.meta?.kind === 'story' ? null : S.char?.name, text: t, you: true }];
@@ -1638,7 +1646,7 @@ async function runTurn(mode, opts = {}) {
         method: 'POST', headers: authHeaders(), signal: S.abort.signal,
         body: JSON.stringify({
           mode, input, request: opts.request, fixedRoll: opts.fixedRoll, talkTo: opts.talkTo,
-          surpriseChance: settings.surprise, noSurprise: !!opts.noSurprise, facts: storyFacts(), naturalBreak: naturalBreak(), continuity: settings.continuity,
+          surpriseChance: settings.surprise, noSurprise: !!opts.noSurprise, facts: storyFacts(), naturalBreak: naturalBreak(), continuity: settings.continuity, avoid: avoidOpts(),
           ...(settings.chapters && chronicle()?.plan && mode !== 'dream' ? { chapterPlan: chronicle().plan } : {}),
           trackCast: settings.trackCast, cast: npcs().map((l) => ({ name: l.name, present: !!l.present || (opts.introduce || []).includes(l.name),
             sex: guessSex(l.imagePrompt, l.text), keys: (l.keys || []).filter((k) => k && k.toLowerCase() !== l.name.toLowerCase()).slice(0, 5), ...(sendOutfit(l.outfit) ? { outfit: l.outfit } : {}) })),
@@ -2626,6 +2634,7 @@ function splitSentences(p) {
   return out;
 }
 function displayText(text) {
+  text = scrub(text);
   if (settings.paragraphs !== 'short') return text;
   return String(text || '').split(/\n/).map((para) => {
     const ss = splitSentences(para);
@@ -4306,7 +4315,7 @@ async function sendText() {
     const st = sceneState() || {};
     const fresh = npcs().find((x) => x.name === e.name);
     const res = await aiFetch('/api/chapter', { method: 'POST', headers: authHeaders(), body: JSON.stringify({ action: 'text', protagonist: S.char.name, genre: S.char.genre,
-      message: mine.text, present: !!fresh.present, adult: spicy() && isAdult(fresh) && youAdult(), racy: explicitPics() && isAdult(fresh) && youAdult(),
+      message: mine.text, avoid: avoidOpts(), present: !!fresh.present, adult: spicy() && isAdult(fresh) && youAdult(), racy: explicitPics() && isAdult(fresh) && youAdult(),
       story: [st.place && `at ${st.place}`, st.time, ...S.messages.filter((m) => m.role === 'narrator' && m.text).slice(-1).map((m) => fillNames(m.text, S.char.name).slice(-900))].filter(Boolean).join('. '),
       thread: phoneThread(fresh).slice(-24).map((m) => ({ from: m.from, text: m.text || (m.photo ? `[sent a photo: ${m.photo}]` : m.voice ? `[voice message] ${m.voice}` : '') })),
       character: { name: fresh.name, about: firstSentences(fillNames(fresh.text, S.char.name, fresh.name), 4), note: fresh.note ? fillNames(fresh.note, S.char.name, fresh.name) : '',
@@ -4403,7 +4412,7 @@ function textBubble(m, e) {
       img?.url ? h('img', { src: img.url, alt: m.photo, onclick: () => { S.lightbox = { url: img.url, caption: `📷 ${e.name.split(/\s+/)[0]}` }; draw(); } })
         : h('div', { class: 'photowait small muted' }, m.pending ? '📷 Sending a photo…' : m.failed ? '📷 Photo didn’t load' : '📷 Photo'));
   }
-  return h('div', { class: `txt ${m.from === 'you' ? 'me' : 'them'}${m.story ? ' fromstory' : ''}`, title: m.story ? 'Sent in the story' : '' }, m.text);
+  return h('div', { class: `txt ${m.from === 'you' ? 'me' : 'them'}${m.story ? ' fromstory' : ''}`, title: m.story ? 'Sent in the story' : '' }, m.from === 'you' ? m.text : scrub(m.text));
 }
 function scrollThread() { setTimeout(() => { const t = document.querySelector('.phonethread'); if (t) t.scrollTop = t.scrollHeight; }, 30); }
 function phoneSheet() {
@@ -5317,6 +5326,12 @@ function settingsSheet() {
     h('div', { class: 'muted small' }, 'Paragraphs'),
     segmented(settings.paragraphs, [['short', 'Short (phone)'], ['normal', 'Normal']], (v) => { settings.paragraphs = v; draw(); }),
     h('p', { class: 'muted small' }, 'Short: 2–3 sentences each and a new paragraph for every speaker. Passages stay the same length.'),
+    h('h3', {}, '🚫 Words to avoid'),
+    h('label', { class: 'muted small block' }, h('input', { type: 'checkbox', checked: settings.avoidGod, onchange: (e) => { settings.avoidGod = e.target.checked; draw(); } }),
+      ' No “God” — “oh my God” becomes “oh my gosh”, “thank God” “thank goodness”, “goddamn” “damn” (a lowercase god in a fantasy story stays)'),
+    h('input', { id: 'avoidwords', value: settings.avoidWords.join(', '), placeholder: 'Other words to avoid, comma-separated',
+      onchange: (e) => { settings.avoidWords = e.target.value.split(',').map((w) => w.trim()).filter((w) => w.length > 1).slice(0, 20); draw(); } }),
+    h('p', { class: 'muted small' }, 'The narrator is told not to use them; anything that slips through is rewritten (other words become “—”). Also applies to older passages and texts.'),
     h('div', { class: 'muted small' }, 'Text size'), segmented(settings.textSize, [['s', 'S'], ['m', 'M'], ['l', 'L'], ['xl', 'XL']], set('textSize')),
     h('div', { class: 'muted small' }, 'Line spacing'), segmented(settings.spacing, [['normal', 'Normal'], ['relaxed', 'Relaxed']], set('spacing')),
     h('div', { class: 'muted small' }, 'Theme'), segmented(settings.theme, [['dark', 'Dark'], ['sepia', 'Sepia'], ['light', 'Light']], set('theme')),

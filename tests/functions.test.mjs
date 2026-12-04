@@ -1733,3 +1733,15 @@ test('📱 texts written in the story come back from the bookkeeper for the phon
     assert.match(globalThis.ledgerAsked[0].content, /"texts"/);
   } finally { globalThis.ledgerReply = null; }
 });
+
+test('🚫 no "God": the narrator is told, and anything that slips through is rewritten before saving (texts too)', async () => {
+  scripted = '"Oh my God," Mindy laughs. "Thank God you came." The god of thunder rumbles outside.'; calls = [];
+  const done = (await readEvents(await turn(req('/api/turn', 'good', { mode: 'continue', character: { name: 'Jake' }, surpriseChance: 0, event: null, avoid: { god: true, words: ['moist'] } })))).at(-1);
+  assert.equal(done.narrative, '"Oh my gosh," Mindy laughs. "Thank goodness you came." The god of thunder rumbles outside.');
+  assert.match(JSON.parse(calls.find((c) => c.url.includes('chat')).opts.body).messages[0].content, /Words never to use[\s\S]*God[\s\S]*"moist"/);
+  const { default: chapter } = await import('../netlify/functions/chapter.mjs');
+  globalThis.textReply = { replies: ['god i miss u', 'for God\'s sake text back'] };
+  const j = await (await chapter(req('/api/chapter', 'good', { action: 'text', protagonist: 'Jake', message: 'hey', character: { name: 'Mindy Lee' } }))).json();
+  assert.deepEqual(j.replies, ['gosh i miss u', 'for crying out loud text back']);
+  globalThis.textReply = null;
+});

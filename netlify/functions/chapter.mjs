@@ -1,6 +1,7 @@
 // POST /api/chapter — closes a chapter of a long story: a title, a short summary the narrator keeps for good,
 // and the key moments between the protagonist and each character (for their shared timeline).
 import { json, verifyUser, naiJson, looseJson, env } from '../lib/common.mjs';
+import { scrubWords, avoidInstruction } from '../../public/wordfilter.js';
 
 const clip = (s, n) => String(s ?? '').trim().slice(0, n);
 
@@ -137,6 +138,7 @@ async function texting(b) {
       `Stay true to who they are, what they want, how they feel about ${you} and what has happened between you; react to what ${you} actually wrote. You can ask things back, tease, dodge, make plans, or leave them on read with a single word if that's them. ` +
       `${b.present ? `${name} is in the same place as ${you} right now, so texting is a little odd — they might glance up, smirk or text back anyway. ` : `${name} is NOT with ${you}: answer from where they are and what they're doing.`} ` +
       (b.adult ? 'Both of you are adults; if the mood is flirty they can flirt, tease and be suggestive in text in their own way. ' : 'Keep it non-romantic and non-sexual. ') +
+      `${avoidInstruction({ god: b.avoid?.god !== false, words: Array.isArray(b.avoid?.words) ? b.avoid.words : [] })} ` +
       'Never narrate, never describe actions in asterisks, never speak for ' + you + '. ' +
       `They can also send ONE photo or ONE voice message with the reply — a photo when ${you} asks for one or it naturally fits (a selfie, where they are, what they're wearing, something they want to show), a voice message when they'd rather talk (teasing, emotional, a long story, they're busy) — but most replies are just text. ` +
       `Photos are taken by ${name} themselves${b.racy ? ' and can be as flirty or revealing as the thread has become (both adults)' : ', and stay tasteful — nothing sexual or revealing'}. ` +
@@ -174,8 +176,10 @@ export default async (req) => {
     if (!String(b.message || '').trim()) return json({ error: 'Write a message first.' }, 400);
     const r = await texting(b);
     if (r.error) return json({ error: r.error === 'garbled' ? 'No reply came through — try again.' : r.error }, 502);
-    const replies = cleanTexts(r.value, { name: b.character?.name, you: b.protagonist });
+    const av = { god: b.avoid?.god !== false, words: Array.isArray(b.avoid?.words) ? b.avoid.words.slice(0, 20) : [] };
+    const replies = cleanTexts(r.value, { name: b.character?.name, you: b.protagonist }).map((x) => scrubWords(x, av));
     const media = cleanMedia(r.value);
+    if (media.voice) media.voice = scrubWords(media.voice, av);
     return replies.length || media.photo || media.voice ? json({ replies, ...media }) : json({ error: 'No reply came through — try again.' }, 502);
   }
   if (b.action === 'recap') {

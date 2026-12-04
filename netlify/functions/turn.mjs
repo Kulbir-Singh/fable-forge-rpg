@@ -4,6 +4,7 @@
 // Plaintext only passes through memory here (NovelAI must read it); nothing is logged or stored.
 import { env, json, verifyUser, rollSecret, naiHeaders, naiChat, replyText } from '../lib/common.mjs';
 import { readScene, maskQuotes } from '../lib/scene.mjs';
+import { scrubWords, avoidInstruction } from '../../public/wordfilter.js';
 import { resolveRoll, signRoll, verifyRoll, maybeEvent, storyEvent, RANDOM_EVENT_CHANCE, buildSystem, instructionFor, buildMessages, chapterGuide, sceneGuide,
   parseSegment, keywordChanges, pickTrait, talkDifficulty, d, involvedCharacters, sanitizeJudgement, fallbackChanges,
   judgeMessages, ledgerMessages, sanitizeLedger, optionsMessages, findTrait, actingCharacters, sceneCast, castMoves, resolveCast, presenceMessages, presenceNeeded, sanitizePresence, sceneStartCast, HEAT, PACE, momentInstruction, inferAge, momentEvent, intimateDifficulty, isAdult, STYLES, bonusEvent, easterEgg, BONUS_CHANCE, dreamInstruction, initiativeEvent , continuityMessages, applyFixes } from '../lib/game.mjs';
@@ -121,7 +122,8 @@ export default async (req) => {
     }
   }
 
-  const system = buildSystem({ character, traits, lore, spice, facts });
+  const avoid = { god: b.avoid?.god !== false, words: arr(b.avoid?.words).map((w) => String(w).slice(0, 40)).slice(0, 20) };
+  const system = [buildSystem({ character, traits, lore, spice, facts }), avoidInstruction(avoid)].filter(Boolean).join('\n\n');
   const introduce = Array.isArray(b.introduce) ? b.introduce.map(String) : [];
   // every Do/Talk/roll that involves a character changes the protagonist AND that character
   const involved = mode === 'act' ? involvedCharacters(input, talkTo, lore)
@@ -379,6 +381,7 @@ export default async (req) => {
         const inScene = new Set([...cast.filter((c) => c.present).map((c) => c.name), ...(seg.scene?.present || []), ...(castUpdate.entered || []), ...(talkTo ? [talkTo] : [])]);
         for (const n of Object.keys(npcTraitChanges)) if (!inScene.has(n)) delete npcTraitChanges[n];
         // continuity: clear contradictions fixed sentence by sentence before the passage is saved
+        seg.narrative = scrubWords(seg.narrative, avoid); // 🚫 words you don't want, rewritten before it's saved
         let continuityFixed = [];
         if (continuityP) { const cj = await continuityP; if (cj) { const fx = applyFixes(seg.narrative, cj); if (fx.fixed.length) { seg.narrative = fx.text; continuityFixed = fx.fixed; } } }
         send({ type: 'done', narrative: seg.narrative, ...(continuityFixed.length ? { continuity: continuityFixed } : {}), ...(cut ? { cut: true } : {}), ...(reward ? { reward } : {}), ...(roll?.luck ? { usedLuck: true } : {}), rollRequest: seg.rollRequest, traitChanges, npcChanges, ...(Object.keys(npcTraitChanges).length ? { npcTraitChanges } : {}), involved: affected, source,
