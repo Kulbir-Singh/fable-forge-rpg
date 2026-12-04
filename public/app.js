@@ -570,8 +570,41 @@ async function backfillLooks() {
 
 // ---------- start from an idea: a few sentences → storyline + cast ----------
 const storylineEntry = (r) => ({ name: r.title ? `Storyline — ${r.title}` : 'Storyline', kind: 'other', keys: [], enabled: true, alwaysOn: true,
+  storyline: true, title: r.title || '', premise: r.premise || '', beats: r.storyline || [], opening: r.opening || '',
   text: [r.premise, r.storyline?.length ? `Where the story could go (a guide, not a script — the player's choices come first):\n${r.storyline.map((x) => `- ${x}`).join('\n')}` : '',
     r.opening ? `The story opens: ${r.opening}` : ''].filter(Boolean).join('\n\n') });
+// 📖 The storyline & synopsis, readable any time (World tab). Older stories keep it only as text — read it back from that.
+const storylineOf = () => S.lore.find((e) => e.storyline || /^Storyline\b/.test(e.name || ''));
+function parseStoryline(e) {
+  if (!e) return null;
+  if (e.storyline && (e.premise || e.beats?.length)) return { title: e.title || '', premise: e.premise || '', beats: e.beats || [], opening: e.opening || '' };
+  const parts = String(e.text || '').split(/\n\s*\n/);
+  const beatsPart = parts.find((x) => /^Where the story could go/.test(x)) || '';
+  return { title: String(e.name || '').replace(/^Storyline\s*—?\s*/, ''), premise: parts.filter((x) => !/^(Where the story could go|The story opens:)/.test(x)).join('\n\n'),
+    beats: beatsPart.split('\n').filter((l) => /^\s*-\s+/.test(l)).map((l) => l.replace(/^\s*-\s+/, '')), opening: (parts.find((x) => /^The story opens:/.test(x)) || '').replace(/^The story opens:\s*/, '') };
+}
+function storylineCard() {
+  const e = storylineOf(), sl = parseStoryline(e), editing = S.editStoryline;
+  const save = async () => {
+    const r = { title: val('sl_title').trim(), premise: val('sl_premise').trim(), storyline: val('sl_beats').split('\n').map((x) => x.replace(/^\s*(?:[-•*]|\d+[.)])\s*/, '').trim()).filter(Boolean), opening: val('sl_open').trim() };
+    if (!r.premise && !r.storyline.length) return fail('Write a synopsis or at least one storyline step.');
+    try { const ent = storylineEntry(r); await persistLore(e ? { ...e, ...ent, enabled: e.enabled, alwaysOn: e.alwaysOn } : ent); S.editStoryline = false; S.notice = '📖 Storyline saved — the narrator follows it.'; draw(); } catch (err) { fail(err); }
+  };
+  if (editing) return fold('w_story', 'card sect', '📖 Storyline & synopsis', true,
+    h('input', { id: 'sl_title', placeholder: 'Title', value: sl?.title || '' }),
+    h('label', { class: 'muted small' }, 'Synopsis'), h('textarea', { id: 'sl_premise', rows: 5, value: sl?.premise || '' }),
+    h('label', { class: 'muted small' }, 'Storyline — one step per line (a guide, not a script)'), h('textarea', { id: 'sl_beats', rows: 6, value: (sl?.beats || []).join('\n') }),
+    h('label', { class: 'muted small' }, 'Opening'), h('textarea', { id: 'sl_open', rows: 2, value: sl?.opening || '' }),
+    h('div', { class: 'row' }, h('button', { onclick: save }, 'Save'), h('button', { class: 'ghost', onclick: () => { S.editStoryline = false; draw(); } }, 'Cancel')));
+  return fold('w_story', 'card sect', `📖 Storyline & synopsis${sl?.title ? ` — ${sl.title}` : ''}`, true,
+    sl ? [
+      sl.premise ? [h('div', { class: 'muted small' }, 'Synopsis'), h('p', { class: 'synopsis' }, sl.premise)] : null,
+      sl.beats.length ? [h('div', { class: 'muted small' }, 'Storyline'), h('ol', { class: 'slbeats' }, ...sl.beats.map((b) => h('li', {}, b)))] : null,
+      sl.opening ? [h('div', { class: 'muted small' }, 'Opening'), h('p', { class: 'small' }, sl.opening)] : null,
+      e?.enabled === false ? h('p', { class: 'muted small' }, '⏸ Switched off — the narrator isn’t following it (turn it back on in the Lorebook).') : h('p', { class: 'muted small' }, 'The narrator follows this as a guide; your choices come first.')]
+      : h('p', { class: 'muted small' }, 'No storyline yet. Stories started from ✦ an idea or 🎲 Surprise me save theirs here — or write your own.'),
+    h('button', { class: 'ghost small', onclick: () => { S.editStoryline = true; draw(); } }, sl ? '✎ Edit' : '＋ Write a storyline'));
+}
 // 🎲 Surprise me: no idea needed — a random seed (setting × hook × mood) that the AI turns into an original pitch.
 const SURPRISE = {
   setting: ['a seaside college town', 'a neon-lit near-future Tokyo', 'a floating academy of magic', 'a snowed-in mountain resort', 'a royal court on the edge of war',
@@ -4527,7 +4560,8 @@ function drawWorld() {
   const active = new Set(activeLore(S.messages, '').map((l) => l.name));
   const nNotes = npcs().filter((e) => e.note).length;
   return h('section', {},
-    fold('w_note', 'card sect', "✍️ Author's note", true,
+    storylineCard(),
+    fold('w_note', 'card sect', "✍️ Author's note", false,
       h('p', { class: 'muted small' }, 'Placed right before each new passage — the strongest lever on tone, pacing and style.'),
       h('textarea', { id: 'anote', rows: S.noteDraft ? 9 : 3, value: S.noteDraft ?? S.char.authorsNote ?? '', oninput: (e) => { if (S.noteDraft != null) S.noteDraft = e.target.value; }, placeholder: 'e.g. Dark, tense and grounded. Short punchy paragraphs.' }),
       h('div', { class: 'row' },

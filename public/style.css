@@ -687,3 +687,6 @@ h3 { margin-top: 18px; }
 
 details.qptags { margin: 4px 0; } details.qptags > summary { font-size: .9rem; color: var(--muted); cursor: pointer; min-height: 32px; display: flex; align-items: center; }
 .qpall .chips { margin: 4px 0 8px; }
+
+.synopsis { white-space: pre-wrap; line-height: 1.55; margin: 4px 0 10px; }
+.slbeats { margin: 4px 0 10px; padding-left: 1.3em; } .slbeats li { margin: 4px 0; line-height: 1.45; }
