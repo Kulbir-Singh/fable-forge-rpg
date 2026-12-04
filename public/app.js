@@ -1482,6 +1482,10 @@ function composerBox() {
         oninput: (e) => { S.talkTo = e.target.value.trim(); } }),
       h('datalist', { id: 'charlist' }, ...chars.map((c) => h('option', { value: c })))) : null,
     S.inputMode === 'do' && S.talkTo ? h('div', { class: 'muted small' }, `Your action will involve ${S.talkTo}. Tap their name again to clear.`) : null,
+    (() => { // talking to someone who isn't here: the story will show a call/text, or that they aren't around
+      const l = S.talkTo && S.inputMode !== 'story' ? npcs().find((x) => x.name.toLowerCase() === S.talkTo.toLowerCase()) : null;
+      return l && !l.present ? h('div', { class: 'awayhint small' }, `${l.name.split(/\s+/)[0]} isn’t in the scene — say you call, text or go to them, or `,
+        h('button', { class: 'linkish', onclick: async () => { try { await setPresent([l.name], true); await saveHereSnapshot().catch(() => {}); S.notice = `${l.name.split(/\s+/)[0]} is in the scene now.`; draw(); } catch (e) { fail(e); } } }, 'they’re actually here')) : null; })(),
     h('div', { class: 'pacerow' },
       ...(spicy() && !S.moment ? [['slow', '🐢 Slow down'], ['linger', '🕯 Linger'], ['skip', '⏩ Skip ahead'], ['fade', '🌑 Fade out']] : [])
         .map(([k, l]) => h('button', { class: 'chip pick', disabled: !S.messages.length, onclick: () => runTurn('continue', { pace: k }) }, l)),
@@ -1632,7 +1636,7 @@ async function runTurn(mode, opts = {}) {
           mode, input, request: opts.request, fixedRoll: opts.fixedRoll, talkTo: opts.talkTo,
           surpriseChance: settings.surprise, noSurprise: !!opts.noSurprise, facts: storyFacts(), naturalBreak: naturalBreak(), continuity: settings.continuity,
           ...(settings.chapters && chronicle()?.plan && mode !== 'dream' ? { chapterPlan: chronicle().plan } : {}),
-          trackCast: settings.trackCast, cast: npcs().map((l) => ({ name: l.name, present: !!l.present || (opts.introduce || []).includes(l.name) || opts.talkTo === l.name,
+          trackCast: settings.trackCast, cast: npcs().map((l) => ({ name: l.name, present: !!l.present || (opts.introduce || []).includes(l.name),
             sex: guessSex(l.imagePrompt, l.text), keys: (l.keys || []).filter((k) => k && k.toLowerCase() !== l.name.toLowerCase()).slice(0, 5), ...(sendOutfit(l.outfit) ? { outfit: l.outfit } : {}) })),
           ...('event' in opts ? { event: opts.event, ...(opts.eventDetail ? { eventDetail: opts.eventDetail } : {}) } : {}),
           character: { name: S.char.name, genre: S.char.genre, backstory: fillNames(S.char.backstory, S.char.name),
@@ -1735,9 +1739,14 @@ async function runTurn(mode, opts = {}) {
     const narr = { ...nm, meta, text: done.narrative };
     if (done.continuity?.length) S.notice = `🧩 Continuity fixed: ${done.continuity.join('; ')}`;
     S.messages.push(narr);
-    // whoever you talked to or brought in joins first, so an exit in this same passage still sends them away
-    if (!done.scene) await setPresent([...(opts.introduce || []), ...(opts.talkTo ? [opts.talkTo] : [])].filter((n) => !(done.cast?.left || []).includes(n)), true);
+    // whoever you brought in joins first, so an exit in this same passage still sends them away.
+    // (Talking to someone doesn't bring them: if they're away, the story shows a call, a text — or that they aren't there.)
+    if (!done.scene) await setPresent((opts.introduce || []).filter((n) => !(done.cast?.left || []).includes(n)), true);
     const added = await applyCast(done.cast);
+    if (S.talkTo && (done.cast?.left || []).some((n) => n.toLowerCase() === S.talkTo.toLowerCase())) {
+      if (!S.notice) S.notice = `${S.talkTo.split(/\s+/)[0]} left the scene — you’re not talking to them any more.`;
+      S.talkTo = '';
+    }
     if (added.length) await fillAges().catch(() => {});
     if (mode !== 'dream') momentFromTurn(done);
     rewardsFrom(start, done);
@@ -3531,7 +3540,7 @@ async function applyCast(c) {
   for (const f of c.fresh || []) {
     if (S.lore.some((l) => l.name.toLowerCase() === f.name.toLowerCase())) continue;
     await persistLore({ name: f.name, kind: 'character', text: f.summary, appearance: f.appearance || undefined, keys: f.keys, stats: f.stats, imagePrompt: f.imagePrompt || undefined,
-      present: true, enabled: true, alwaysOn: false, auto: true, firstSeen: new Date().toISOString() });
+      present: f.present !== false || undefined, enabled: true, alwaysOn: false, auto: true, firstSeen: new Date().toISOString() });
     made.push(f.name);
     if (!f.appearance) { const e = S.lore.find((l) => l.name === f.name); if (e) describeLook(e).catch(() => {}); }
   }

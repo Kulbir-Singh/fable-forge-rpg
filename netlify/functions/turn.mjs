@@ -3,7 +3,7 @@
 // Server-side dice; rolls are HMAC-signed so a retry can reuse the same result but can't be faked.
 // Plaintext only passes through memory here (NovelAI must read it); nothing is logged or stored.
 import { env, json, verifyUser, rollSecret, naiHeaders, naiChat, replyText } from '../lib/common.mjs';
-import { readScene } from '../lib/scene.mjs';
+import { readScene, maskQuotes } from '../lib/scene.mjs';
 import { resolveRoll, signRoll, verifyRoll, maybeEvent, storyEvent, RANDOM_EVENT_CHANCE, buildSystem, instructionFor, buildMessages, chapterGuide, sceneGuide,
   parseSegment, keywordChanges, pickTrait, talkDifficulty, d, involvedCharacters, sanitizeJudgement, fallbackChanges,
   judgeMessages, ledgerMessages, sanitizeLedger, optionsMessages, findTrait, actingCharacters, sceneCast, castMoves, resolveCast, presenceMessages, presenceNeeded, sanitizePresence, sceneStartCast, HEAT, PACE, momentInstruction, inferAge, momentEvent, intimateDifficulty, isAdult, STYLES, bonusEvent, easterEgg, BONUS_CHANCE, dreamInstruction, initiativeEvent , continuityMessages, applyFixes } from '../lib/game.mjs';
@@ -48,6 +48,8 @@ export default async (req) => {
     keys: (Array.isArray(c.keys) ? c.keys : []).slice(0, 6).map((k) => String(k).slice(0, 40)).filter(Boolean),
     ...(c.outfit ? { outfit: String(c.outfit).slice(0, 160) } : {}) })).filter((c) => c.name);
   const trackCast = b.trackCast !== false;
+  // talking to someone who isn't with you: the narrator must not just conjure them up
+  const talkAway = !!talkTo && arr(b.cast).some((c) => String(c?.name || '').toLowerCase() === String(talkTo).toLowerCase() && !c.present);
   const surpriseChance = Math.max(0, Math.min(60, Number(b.surpriseChance ?? 20) || 0)); // % of Do/Talk actions
   if (!['begin', 'act', 'continue', 'roll', 'dream'].includes(mode)) return json({ error: 'Bad mode' }, 400);
   // romance & heat: only adults count (the server checks ages itself)
@@ -132,7 +134,7 @@ export default async (req) => {
   const maxTokens = Number(env('NOVELAI_MAX_TOKENS', '0')) || LENGTHS[length][1];
   const resumeOf = b.resume ? String(b.resume).slice(-1500) : '';
   const instruction = mode === 'dream' ? dreamInstruction(b.dreamOf ? String(b.dreamOf).slice(0, 80) : '')
-    : instructionFor({ mode, input, roll, event: eventDetail || event, talkTo, introduce, involved }) + (pace ? `\n\n${PACE[pace]}` : '')
+    : instructionFor({ mode, input, roll, event: eventDetail || event, talkTo, talkAway, introduce, involved }) + (pace ? `\n\n${PACE[pace]}` : '')
       + (momentOn ? `\n\n${momentInstruction({ ...b.moment, roll: roll && (partners.length ? roll.outcome : null) }, lore)}`.trimEnd() : '')
       + (mode === 'dream' ? '' : b.paragraphs === 'short'
         ? `\n\nLength: about ${LENGTHS[length][2]} words. ${SHORT_PARAS}`
@@ -321,7 +323,11 @@ export default async (req) => {
         let scene = null;
         const cue = /\b(later|the next (?:day|morning|night|evening)|next morning|hours? (?:later|pass)|days? (?:later|pass)|that (?:night|evening|afternoon)|meanwhile|by the time|you arrive|you reach|back at|back in|weeks? later|the following)\b/i;
         // the bookkeeper alone may only start a scene when it names who's there or the text clearly jumps place/time
-        const ledgerScene = castUpdate.scene && ((castUpdate.scene.present || []).length || cue.test(seg.narrative)) ? castUpdate.scene : null;
+        const plain = maskQuotes(seg.narrative); // narration only: "see you later" in dialogue is not a time jump
+        const placeNow = String(castUpdate.state?.place || '').toLowerCase(), placeBefore = String(sceneState?.place || '').toLowerCase();
+        const moved = !!placeNow && !!placeBefore && !placeNow.includes(placeBefore) && !placeBefore.includes(placeNow)
+          && !placeNow.split(/\W+/).filter((w) => w.length > 3).some((w) => placeBefore.includes(w));
+        const ledgerScene = castUpdate.scene && (cue.test(plain) || moved) ? castUpdate.scene : null;
         if (seg.scene || ledgerScene) {
           const title = seg.scene?.title || ledgerScene?.title || 'A new scene';
           // who is there at the start of the scene…
@@ -339,7 +345,7 @@ export default async (req) => {
             left: cast.filter((c) => c.present && !finalHere.has(c.name)).map((c) => c.name),
             fresh: castUpdate.fresh || [],
           };
-          scene = { title, present: [...finalHere, ...castUpdate.fresh.map((f) => f.name)] };
+          scene = { title, present: [...finalHere, ...castUpdate.fresh.filter((f) => f.present !== false).map((f) => f.name)] };
         }
         delete castUpdate.scene;
         // A crucial moment should always come with choices — ask for them if the narrator didn't give enough.

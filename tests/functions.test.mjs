@@ -1672,3 +1672,31 @@ test('nude is respected: synonyms, the wardrobe beats a half-dressed plan, the b
   assert.match(off.prompt, /official art/);
   assert.doesNotMatch(JSON.parse(calls.find((c) => c.url.includes('generate-image')).opts.body).parameters.characterPrompts[0].prompt, /nude|nipples/);
 });
+
+test('comings and goings: talking to someone away doesn\'t conjure them; "see you later" isn\'t a new scene; a caller isn\'t here; a forgotten name isn\'t an exit', async () => {
+  const lore = [{ npc: 'Mindy Lee', name: 'Mindy Lee', keys: ['Mindy'], present: true, text: 'x' }, { npc: 'Bianca Ruiz', name: 'Bianca Ruiz', keys: ['Bianca'], present: false, text: 'y' }];
+  const cast = [{ name: 'Mindy Lee', present: true }, { name: 'Bianca Ruiz', present: false }];
+  const go = async (body, { story, ledger = null, presence = null } = {}) => {
+    scripted = story; calls = []; globalThis.ledgerReply = ledger; globalThis.presenceReply = presence;
+    try { return (await readEvents(await turn(req('/api/turn', 'good', { character: { name: 'Jake' }, surpriseChance: 0, event: null, lore, cast, ...body })))).at(-1); }
+    finally { globalThis.ledgerReply = null; globalThis.presenceReply = null; }
+  };
+  // 1. talking to Bianca, who left earlier: the narrator is told she isn't here
+  await go({ mode: 'act', input: '> I say to Bianca, "Where are you?"', talkTo: 'Bianca Ruiz' }, { story: 'You call out, but only Mindy looks up.' });
+  const narr = JSON.parse(calls.find((c) => c.url.includes('chat')).opts.body).messages.at(-1).content;
+  assert.match(narr, /Bianca Ruiz is NOT in the scene right now/);
+  // 2. "see you later" in dialogue + a bookkeeper that wrongly flags a new scene in the same place: nobody is swept out
+  const d2 = await go({ mode: 'continue', sceneState: { place: 'Mindy\'s dorm room' } }, { story: '"Text me later," Mindy says, curling up on the bed.',
+    ledger: { scene: { new: true, title: 'Later', present: [] }, here: ['Mindy Lee'], entered: [], left: [], new: [], state: { place: 'Mindy\'s dorm room, on the bed' } },
+    presence: { characters: [{ name: 'Mindy Lee', status: 'here', evidence: '' }, { name: 'Bianca Ruiz', status: 'gone', evidence: '' }] } });
+  assert.equal(d2.scene, null); assert.deepEqual(d2.cast.left, []);
+  // 3. a new name only on the phone is added, but not as present
+  const d3 = await go({ mode: 'continue' }, { story: 'Your phone buzzes. "Hey, it\'s Kyle," a voice says through the speaker.',
+    ledger: { here: ['Mindy Lee'], entered: [], left: [], new: [{ name: 'Kyle Brooks', here: false, summary: 'An old friend.' }] },
+    presence: { characters: [{ name: 'Mindy Lee', status: 'here' }, { name: 'Bianca Ruiz', status: 'gone' }] } });
+  assert.equal(d3.cast.fresh[0].name, 'Kyle Brooks'); assert.equal(d3.cast.fresh[0].present, false);
+  // 4. the bookkeeper forgets Mindy, who is plainly still here: she stays
+  const d4 = await go({ mode: 'continue' }, { story: 'Mindy steals a fry off your plate and grins.',
+    ledger: { here: [], entered: [], left: [], new: [] }, presence: { characters: [{ name: 'Mindy Lee', status: 'here' }, { name: 'Bianca Ruiz', status: 'gone' }] } });
+  assert.deepEqual(d4.cast.left, []);
+});

@@ -136,9 +136,12 @@ test('resolveCast: the narrator line wins, then the text, then the bookkeeper; s
   const r = resolveCast({ cast, moves: castMoves(passage, cast.map((c) => c.name)), passage,
     ledger: { entered: [], left: [], here: ['Bianca Ruiz', 'Delilah Moreau'] } }); // Grace isn't mentioned → stays
   assert.deepEqual(r, { entered: ['Delilah Moreau'], left: ['Mindy Knowles'] });
-  // bookkeeper drops Bianca, who is mentioned and not in "here"
+  // bookkeeper drops Bianca, who is mentioned and not in "here": only an exit when the text says she's gone
   const r2 = resolveCast({ cast, passage: 'Bianca is nowhere to be seen now.', ledger: { here: ['Mindy Knowles', 'Grace Whitfield'] } });
   assert.deepEqual(r2, { entered: [], left: ['Bianca Ruiz'] });
+  // …but forgetting someone who is plainly still here (she laughs) is not an exit
+  const r2b = resolveCast({ cast, passage: 'Bianca laughs and steals a fry off your plate.', ledger: { here: ['Mindy Knowles', 'Grace Whitfield'] } });
+  assert.deepEqual(r2b, { entered: [], left: [] });
   // the narrator's own line overrides everything
   const r3 = resolveCast({ cast, marks: { enter: [], exit: ['Grace'] }, passage: 'Grace walks in.', moves: castMoves('Grace walks in.', ['Grace Whitfield']), ledger: {} });
   assert.deepEqual(r3, { entered: [], left: ['Grace Whitfield'] });

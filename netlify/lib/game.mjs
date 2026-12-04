@@ -1,6 +1,6 @@
 // Core game rules: dice, outcomes, random events, prompt building and parsing.
 // No network calls here, so everything is unit-testable.
-import { readScene } from './scene.mjs';
+import { readScene, maskQuotes } from './scene.mjs';
 import { randomInt, createHmac, timingSafeEqual } from 'node:crypto';
 
 export const MAX_DELTA_PER_TURN = 2;
@@ -397,11 +397,12 @@ export function initiativeEvent(candidates = [], rng = d) {
   return `${clip(who.name, 60)} takes the initiative: ${clip(who.name, 60).split(' ')[0]} ${moves[rng(moves.length) - 1]}.`;
 }
 
-export function instructionFor({ mode, input, roll, event, talkTo, introduce = [], involved = [] }) {
+export function instructionFor({ mode, input, roll, event, talkTo, talkAway = false, introduce = [], involved = [] }) {
   const tagNote = involved.length
     ? `\n\nThis interaction involves ${involved.map((n) => clip(n, 60)).join(', ')}. End with [[TRAITS: …]] and [[NPC: …]] showing how it changed the protagonist, ${involved.length > 1 ? 'each of them' : 'them'}, and anyone else present who reacts.`
     : '';
-  return instructionCore({ mode, input, roll, event, talkTo, introduce }) + tagNote;
+  const away = talkTo && talkAway ? `\n\n(${clip(talkTo, 80)} is NOT in the scene right now. Keep that true: if the protagonist calls, texts or goes to find them, show that happening (they answer only through it, or not at all); if they simply speak, nobody by that name is there to hear — show what actually happens. Don't make ${clip(talkTo, 80)} appear unless the action brings them, and if it does, show them arriving and add the CAST line.)` : '';
+  return instructionCore({ mode, input, roll, event, talkTo, introduce }) + away + tagNote;
 }
 // Surprises are random, but they must fit what is going on: who is where, what is happening, the mood, what's established.
 const surpriseNote = (event) => `\n\nA surprise for this passage: ${event}\nFit it to this exact moment before you use it: it must be possible here and now (who is actually in this place, how they could plausibly get here or get in touch, the time, the world's rules, everything already established) and it must suit the mood (no jokes or trinkets in a tense, sad or intimate moment). Reshape it as much as needed — a different person, a different way it happens, a smaller version — so it feels like a natural consequence of what is going on. Make it matter now. If no version of it could fit without breaking the story, bring in the closest thing that does.`;
@@ -747,7 +748,7 @@ export function ledgerMessages({ protagonist, heroOutfit = '', cast = [], passag
       '"scene": set "new" to true only if this passage moves to a different place or jumps forward in time (a new scene, not the same conversation continuing); then give a short evocative "title" and list in "present" EVERY named character who is with the protagonist in the new scene (known or new). ' +
       '"here": go through every known character and list EVERY one who is still physically with the protagonist at the END of the passage (someone who walked out, was left behind or went elsewhere is not here; someone only on the phone, texting, remembered or talked about is not here; someone silent but still in the room is). ' +
       '"entered": known characters who arrive or are clearly present and active in this passage but were not marked in the scene. "left": characters who clearly leave, are sent away, or are no longer with the protagonist. ' +
-      `"new": named characters who appear for the first time and speak or act (never ${clip(protagonist, 60)}, never someone on the known list, never unnamed extras like "a guard"). For each: summary = 2-3 sentences on who they are, personality, and attitude toward ${clip(protagonist, 60)}; appearance = 2-3 sentences describing how they look (face, hair, eyes, build, height, how they dress, anything distinctive) — invent fitting details if the passage gives none; image_prompt = NovelAI tags starting with 1girl/1boy/1other then age range, build, hair, eyes, clothing; stats = 4-7 integers 0-10 that fit them, always including trust and hostility; keys = names/nicknames they are called. Use [] when nothing applies. ` +
+      `"new": named characters who appear for the first time and speak or act (never ${clip(protagonist, 60)}, never someone on the known list, never unnamed extras like "a guard"). For each: "here" = true if they are physically with ${clip(protagonist, 60)} at the END of the passage, false if only on the phone, texting, on a screen, talked about, or they already left; summary = 2-3 sentences on who they are, personality, and attitude toward ${clip(protagonist, 60)}; appearance = 2-3 sentences describing how they look (face, hair, eyes, build, height, how they dress, anything distinctive) — invent fitting details if the passage gives none; image_prompt = NovelAI tags starting with 1girl/1boy/1other then age range, build, hair, eyes, clothing; stats = 4-7 integers 0-10 that fit them, always including trust and hostility; keys = names/nicknames they are called. Use [] when nothing applies. ` +
       '"wearing": {"Name": "what they have on at the END of the passage, as short tags (e.g. white blouse, black pencil skirt, stockings) — or exactly \'nude\', \'underwear only\', \'topless\' or \'towel\'"} for the protagonist (key "you") and for every character whose clothing is described, changed, removed or put back on in this passage. ALSO correct the record: anyone on record as nude, underwear only, topless or towel who is clearly dressed again at the end of this passage — they got dressed, the scene moved to a new place or a new day, they are out in public, at work or school, or time has passed — gets their clothes back (give what they would be wearing). Only undress someone when the passage really says they take their clothes off or are naked; words like a naked blade, the naked eye, a strip of light or nude lipstick are not undressing. Leave out anyone whose clothes are not mentioned and whose record is still right.' +
       `${judgePart}` +
       (state ? ' Also include "state": the scene record updated to how things stand at the END of this passage — {"place": "where they are, 2-8 words", "time": "time of day / when, 1-4 words", "mood": "the mood, 1-4 words", ' +
@@ -780,7 +781,7 @@ export function sanitizeLedger(j, { cast = [], protagonist = '' } = {}) {
     if (!('trust' in stats)) stats.trust = 5;
     if (!('hostility' in stats)) stats.hostility = 2;
     const keys = [...new Set([name, ...name.split(/\s+/).filter((w) => w.length > 2), ...(Array.isArray(c.keys) ? c.keys : []).map((k) => clip(k, 40))].filter(Boolean))].slice(0, 8);
-    fresh.push({ name, summary: clip(c.summary || `${name}.`, 1200), appearance: clip(c.appearance || '', 800), imagePrompt: clip(c.image_prompt || c.imagePrompt || '', 600), stats, keys });
+    fresh.push({ name, present: !(c.here === false || c.here === 'false'), summary: clip(c.summary || `${name}.`, 1200), appearance: clip(c.appearance || '', 800), imagePrompt: clip(c.image_prompt || c.imagePrompt || '', 600), stats, keys });
     if (fresh.length >= 3) break;
   }
   let scene = null;
@@ -881,11 +882,11 @@ export function resolveCast({ cast = [], marks = { enter: [], exit: [] }, check 
   const youLeft = !!scene?.events?.some((e) => e.kind === 'depart');
   for (const n of ledger.left || []) if (mentioned.has(n) || youLeft) set(n, false);
   for (const n of ledger.entered || []) if (mentioned.has(n)) set(n, true);
-  if (Array.isArray(ledger.here)) {
-    for (const c of cast) {
-      if (ledger.here.includes(c.name)) { if (mentioned.has(c.name)) set(c.name, true); }
-      else if (c.present && mentioned.has(c.name)) set(c.name, false);
-    }
+  // "here" confirms people the passage shows. Leaving someone off the list is NOT an exit by itself (the bookkeeper
+  // forgets people) — only when the presence check isn't available AND the text itself says they're gone.
+  if (Array.isArray(ledger.here)) for (const c of cast) {
+    if (ledger.here.includes(c.name)) { if (mentioned.has(c.name)) set(c.name, true); }
+    else if (!check && c.present && absentCue(passage, c.name)) set(c.name, false);
   }
   const entered = [], left = [];
   for (const c of cast) {
@@ -896,12 +897,23 @@ export function resolveCast({ cast = [], marks = { enter: [], exit: [] }, check 
   return { entered, left };
 }
 
+// "Bianca is nowhere to be seen", "no sign of Mindy", "Mindy's gone": the text says someone isn't there
+const ABSENT = /\b(?:nowhere\s+to\s+be\s+(?:seen|found)|no\s+sign\s+of|(?:is|was|'s|’s)\s+(?:already\s+)?gone|(?:has|had)\s+(?:already\s+)?(?:gone|left)|isn['’]t\s+here|is\s+not\s+here|wasn['’]t\s+there|missing|already\s+left|long\s+gone)\b/i;
+export function absentCue(passage, name) {
+  const first = String(name || '').split(/\s+/)[0];
+  if (!first || first.length < 2) return false;
+  const re = new RegExp(`(^|[^\\p{L}])${first.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?=$|[^\\p{L}])`, 'iu');
+  return maskQuotes(String(passage || '')).split(/(?<=[.!?…])\s+/).some((sn) => re.test(sn) && ABSENT.test(sn));
+}
+
 // ---------- presence check: after every passage, decide for each character whether they're with the protagonist ----------
 // The presence check is a whole extra AI call. Skip it when nobody could plausibly have come or gone:
 // no new scene, no [[CAST]] marks, no movement words, and nobody who's away is even mentioned.
 const MOVE = /\b(leav(?:e|es|ing)|left|walk(?:s|ed|ing)?\s+(?:in|out|away|off|over|up|back)|arriv\w*|enter\w*|storm(?:s|ed)?\s+(?:in|out|off)|door\w*|exit\w*|depart\w*|good-?bye|bye|c(?:o|a)me?s?\s+(?:in|back|over|along)|show(?:s|ed)?\s+up|join\w*|follow\w*|r[au]n(?:s)?\s+(?:off|away|out|in)|disappear\w*|vanish\w*|step(?:s|ped)?\s+(?:in|out|inside|outside|away)|head(?:s|ed)?\s+(?:out|off|home|back)|gone|returns?|returned|burst\w*\s+in|knock\w*|call(?:s|ed)?\s+out)\b/i;
 export function presenceNeeded({ cast = [], passage = '', action = '', scene = null, marks = null } = {}) {
   if (scene || marks?.enter?.length || marks?.exit?.length) return true;
+  // anyone with you can leave in a hundred ways no word list catches ("slips into the crowd", "excuses herself") — always check
+  if (cast.some((c) => c.present)) return true;
   const text = `${passage}\n${action}`;
   if (MOVE.test(text)) return true;
   const low = text.toLowerCase();
