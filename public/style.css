@@ -719,3 +719,5 @@ details.qptags { margin: 4px 0; } details.qptags > summary { font-size: .9rem; c
 .phoneasks { margin: 4px 0; }
 
 .txt.fromstory::after { content: ' 📖'; font-size: .7em; opacity: .6; }
+
+.newfaces { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 6px 0 2px; }

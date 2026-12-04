@@ -83,6 +83,8 @@ const settings = {
   get kokoroNarrator() { try { return localStorage.getItem('ff_knarr') || KOKORO_NARRATOR; } catch { return KOKORO_NARRATOR; } },
   set kokoroNarrator(v) { try { localStorage.setItem('ff_knarr', v); } catch {} },
   set deviceNarrator(v) { try { localStorage.setItem('ff_devnarr', v); } catch {} },
+  get newChars() { try { return localStorage.getItem('ff_newchars') || 'auto'; } catch { return 'auto'; } },
+  set newChars(v) { try { localStorage.setItem('ff_newchars', v); } catch {} },
   get trackCast() { try { return localStorage.getItem('ff_track') !== '0'; } catch { return true; } },
   set trackCast(v) { try { localStorage.setItem('ff_track', v ? '1' : '0'); } catch {} },
   get paintNew() { try { return localStorage.getItem('ff_paintnew') === '1'; } catch { return false; } },
@@ -793,7 +795,7 @@ function castBuilder(where, { onSave } = {}) {
     h('button', { class: 'ghost small', 'aria-label': `Remove ${c.name}`, onclick: () => { list.splice(i, 1); if (S.castForm?.where === where) S.castForm = null; draw(); } }, '✕')));
   if (!f) return h('div', { class: 'castbuilder' }, ...rows,
     h('button', { class: 'ghost full', onclick: () => { S.castForm = { where, edit: null, key: `${where}:new:${Date.now()}` }; draw(); } }, '+ Add a character'));
-  const cur = f.edit != null && list ? list[f.edit] || {} : {};
+  const cur = f.edit != null && list ? list[f.edit] || {} : (f.prefill || {});
   const k = f.key;
   const close = () => { S.castForm = null; draw(); };
   const save = async () => {
@@ -805,6 +807,7 @@ function castBuilder(where, { onSave } = {}) {
       if (where === 'story') {
         const intro = document.getElementById('nc_intro')?.checked;
         await onSave(c, document.getElementById('nc_here')?.checked || intro);
+        if (f.fromFace) await dropFace(f.fromFace.msgId, f.fromFace.face).catch(() => {});
         if (intro) { S.castForm = null; S.sheet = null; S.error = ''; bringIn([c.name]); return; }
       } else if (f.edit != null) list[f.edit] = c;
       else if (list.some((x) => x.name.toLowerCase() === name.toLowerCase())) return fail(`${name} is already on the list.`);
@@ -841,7 +844,7 @@ function castBuilder(where, { onSave } = {}) {
   };
   return h('div', { class: 'castbuilder' }, ...rows,
     h('div', { class: 'subform castform' },
-      h('div', { class: 'row' }, h('input', { id: 'nc_name', keep: k, class: 'grow', placeholder: 'Name (e.g. Mindy Knowles)', value: cur.name || '' }),
+      h('div', { class: 'row' }, h('input', { id: 'nc_name', keep: k, class: 'grow', placeholder: f.prefill?.label ? `A name for ${f.prefill.label}` : 'Name (e.g. Mindy Knowles)', value: cur.name || '' }),
         h('input', { id: 'nc_age', keep: k, type: 'number', min: 1, max: 999, class: 'num', placeholder: 'Age', value: cur.age ?? '' })),
       h('textarea', { id: 'nc_text', keep: k, rows: 3, placeholder: 'Who they are — personality, history with you, what they want', value: cur.text && cur.text !== `${cur.name}.` ? cur.text : '' }),
       h('textarea', { id: 'nc_appear', keep: k, rows: 2, placeholder: 'What they look like — face, hair, build, how they dress (filled in for you if left empty)', value: cur.appearance || '' }),
@@ -851,8 +854,8 @@ function castBuilder(where, { onSave } = {}) {
       h('button', { class: 'ghost small', onclick: (ev) => fillIn(ev.currentTarget) }, '✦ Fill in the rest'),
       h('p', { class: 'muted small' }, 'Type a name and a rough idea, then let the AI write their profile, look, stats and how they talk. You can edit everything.'),
       where === 'story' ? [
-        h('label', { class: 'muted small block' }, h('input', { type: 'checkbox', id: 'nc_here', keep: k, checked: true }), 'They’re in the scene right now'),
-        h('label', { class: 'muted small block' }, h('input', { type: 'checkbox', id: 'nc_intro', keep: k, checked: !!S.messages.length }), '✦ Have the narrator bring them into the story now')] : null,
+        h('label', { class: 'muted small block' }, h('input', { type: 'checkbox', id: 'nc_here', keep: k, checked: f.prefill ? f.prefill.here !== false : true }), 'They’re in the scene right now'),
+        h('label', { class: 'muted small block' }, h('input', { type: 'checkbox', id: 'nc_intro', keep: k, checked: !!S.messages.length && !f.prefill }), '✦ Have the narrator bring them into the story now')] : null,
       h('details', { class: 'paste' }, h('summary', { class: 'muted small' }, '📋 Or paste characters (JSON or a block from a chat)'),
         h('textarea', { id: 'nc_paste', keep: k, rows: 4, placeholder: '{ "name": "…", "summary": "…", "image_prompt": "…", "stats": { "trust": 5 } }\n— or several: { "characters": { "Name": { … } } }' }),
         h('button', { class: 'ghost small', onclick: fromPaste }, 'Add from paste')),
@@ -1163,6 +1166,7 @@ function drawStory() {
         m.meta.roll.reason ? h('div', { class: 'muted small' }, m.meta.roll.reason) : null) : null,
       m.meta?.event ? h('div', { class: `event${/^\p{Extended_Pictographic}/u.test(m.meta.event) ? ' bonus' : ''}` }, evLabel(m.meta.event)) : null,
       editing ? editorFor(m) : h('div', { class: 'prose' }, displayText(m.text)),
+      newFacesRow(m),
       // pictures go under the passage they show
       S.paintingFor === m.id ? h('div', { class: 'painting muted small' }, h('span', { class: 'spin' }, '🎨'), ' Painting this scene…') : null,
       ...pics.map((p) => !p.url ? lazyPic(p) : h('figure', { class: `artwrap${spice().art && !(S.revealed || new Set()).has(p.id) ? ' veiled' : ''}`,
@@ -1742,6 +1746,10 @@ async function runTurn(mode, opts = {}) {
     // whoever you brought in joins first, so an exit in this same passage still sends them away.
     // (Talking to someone doesn't bring them: if they're away, the story shows a call, a text — or that they aren't there.)
     if (!done.scene) await setPresent((opts.introduce || []).filter((n) => !(done.cast?.left || []).includes(n)), true);
+    const offer = [];
+    if (done.cast && settings.newChars === 'ask' && done.cast.fresh?.length) { offer.push(...done.cast.fresh.map((f) => ({ ...f, kind: 'named' }))); done.cast = { ...done.cast, fresh: [] }; }
+    offer.push(...(done.cast?.extras || []).map((x) => ({ ...x, kind: 'extra' })));
+    if (offer.length && narr?.id) await setNewFaces(narr.id, offer).catch(() => {});
     const added = await applyCast(done.cast);
     await syncStoryTexts(done.cast?.texts || []).catch(() => {});
     if (S.talkTo && (done.cast?.left || []).some((n) => n.toLowerCase() === S.talkTo.toLowerCase())) {
@@ -4229,6 +4237,43 @@ function worldNotes() {
 // ---------- 📱 Phone ----------
 // Text any character. They answer in their own voice from wherever they are; the narrator knows what was said.
 // Texts they send you on their own (from "the others keep living") show up in the same thread.
+// ---------- 👤 new faces ----------
+// People who show up in a passage and aren't characters yet: tap ＋ to keep them. Named ones come with a ready profile;
+// unnamed ones ("the barista") open the add form with what the story says about them, so you can give them a name.
+const newFaces = (msgId) => (chronicle()?.faces || {})[msgId] || [];
+async function setNewFaces(msgId, list) {
+  const ch = chronicle() || { name: 'Chronicle', kind: 'other', keys: [], enabled: true, alwaysOn: true, chronicle: true, chapters: [], text: chronicleText([]) };
+  const faces = { ...(ch.faces || {}) };
+  if (list.length) faces[msgId] = list.slice(0, 5); else delete faces[msgId];
+  const keep = Object.keys(faces).slice(-10); // only the last few passages keep their offers
+  await persistLore({ ...ch, faces: Object.fromEntries(keep.map((k) => [k, faces[k]])) });
+}
+async function dropFace(msgId, face) { await setNewFaces(msgId, newFaces(msgId).filter((f) => (f.name || f.label) !== (face.name || face.label))); draw(); }
+async function addFace(msgId, f) {
+  try {
+    if (f.kind === 'named') {
+      if (S.lore.some((l) => l.name.toLowerCase() === f.name.toLowerCase())) { await dropFace(msgId, f); return; }
+      await applyCast({ fresh: [f], entered: [], left: [] });
+      await fillAges().catch(() => {});
+      await saveHereSnapshot().catch(() => {});
+      S.notice = `👤 ${f.name} is now a character${f.present === false ? '' : ' — in the scene'}.`;
+      await dropFace(msgId, f);
+    } else {
+      S.sheet = { type: 'who' };
+      S.castForm = { where: 'story', edit: null, key: `story:new:${Date.now()}`, prefill: { name: '', text: f.summary ? `${f.label[0].toUpperCase()}${f.label.slice(1)}: ${f.summary}` : '', here: f.present !== false, label: f.label }, fromFace: { msgId, face: f } };
+      draw();
+      requestAnimationFrame(() => { const el = document.getElementById('nc_name'); el?.scrollIntoView({ block: 'center' }); el?.focus(); });
+    }
+  } catch (err) { fail(err); }
+}
+function newFacesRow(m) {
+  const list = m.role === 'narrator' && m.id ? newFaces(m.id).filter((f) => !S.lore.some((l) => l.name.toLowerCase() === String(f.name || '').toLowerCase())) : [];
+  if (!list.length) return null;
+  return h('div', { class: 'newfaces' }, h('span', { class: 'muted small' }, '👤 New here:'),
+    ...list.map((f) => h('button', { class: 'chip pick', title: f.summary || '', onclick: (ev) => { ev.stopPropagation(); addFace(m.id, f); } },
+      `＋ ${f.kind === 'named' ? f.name.split(/\s+/)[0] : f.label}`)),
+    h('button', { class: 'chip', 'aria-label': 'Not interested', onclick: (ev) => { ev.stopPropagation(); setNewFaces(m.id, []).then(draw).catch(fail); } }, '✕'));
+}
 function phoneThread(e) {
   const own = (e.texts || []).map((m) => ({ ...m, t: m.t || 0 }));
   const fromInbox = inbox().filter((m) => m.from === e.name && (m.kind === 'text' || m.kind === 'call'))
@@ -5288,6 +5333,9 @@ function settingsSheet() {
     h('h3', {}, 'Characters'),
     h('label', { class: 'muted small block' }, h('input', { type: 'checkbox', checked: settings.trackCast, onchange: (e) => { settings.trackCast = e.target.checked; } }),
       'Track the cast automatically — notice who enters and leaves, and create a profile (summary, stats, image prompt) for new named characters'),
+    h('div', { class: 'muted small' }, 'New named characters'),
+    segmented(settings.newChars, [['auto', '✦ Add automatically'], ['ask', '👤 Ask me first']], (v) => { settings.newChars = v; draw(); }),
+    h('p', { class: 'muted small' }, 'Either way, unnamed people who matter (“the barista”) get a ＋ under the passage so you can make them characters.'),
     h('label', { class: 'muted small block' }, h('input', { type: 'checkbox', checked: settings.paintNew, onchange: (e) => { settings.paintNew = e.target.checked; } }),
       'Paint a portrait for each new character automatically (free on Opus; otherwise uses Anlas)'),
     S.char ? [

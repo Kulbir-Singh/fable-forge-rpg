@@ -749,6 +749,7 @@ export function ledgerMessages({ protagonist, heroOutfit = '', cast = [], passag
       '"here": go through every known character and list EVERY one who is still physically with the protagonist at the END of the passage (someone who walked out, was left behind or went elsewhere is not here; someone only on the phone, texting, remembered or talked about is not here; someone silent but still in the room is). ' +
       '"entered": known characters who arrive or are clearly present and active in this passage but were not marked in the scene. "left": characters who clearly leave, are sent away, or are no longer with the protagonist. ' +
       `"new": named characters who appear for the first time and speak or act (never ${clip(protagonist, 60)}, never someone on the known list, never unnamed extras like "a guard"). For each: "here" = true if they are physically with ${clip(protagonist, 60)} at the END of the passage, false if only on the phone, texting, on a screen, talked about, or they already left; summary = 2-3 sentences on who they are, personality, and attitude toward ${clip(protagonist, 60)}; appearance = 2-3 sentences describing how they look (face, hair, eyes, build, height, how they dress, anything distinctive) — invent fitting details if the passage gives none; image_prompt = NovelAI tags starting with 1girl/1boy/1other then age range, build, hair, eyes, clothing; stats = 4-7 integers 0-10 that fit them, always including trust and hostility; keys = names/nicknames they are called. Use [] when nothing applies. ` +
+      `"extras": [{"name": "how the passage refers to them, e.g. the barista, the tall stranger", "summary": "1 sentence: who they seem to be", "here": true|false}] — up to 3 UNNAMED people who speak or do something that matters in this passage (not crowds, not background), so the player can choose to make them real characters. Use [] when none. ` +
       `"texts": [{"from": "you" or a character's name, "to": "you" or a character's name, "text": "the exact words"}] — every text message, DM or chat message sent between ${clip(protagonist, 60)} and a character in this passage or in the protagonist's action (typed on a phone, not said aloud; a call is not a text). Use [] when there are none. ` +
       '"wearing": {"Name": "what they have on at the END of the passage, as short tags (e.g. white blouse, black pencil skirt, stockings) — or exactly \'nude\', \'underwear only\', \'topless\' or \'towel\'"} for the protagonist (key "you") and for every character whose clothing is described, changed, removed or put back on in this passage. ALSO correct the record: anyone on record as nude, underwear only, topless or towel who is clearly dressed again at the end of this passage — they got dressed, the scene moved to a new place or a new day, they are out in public, at work or school, or time has passed — gets their clothes back (give what they would be wearing). Only undress someone when the passage really says they take their clothes off or are naked; words like a naked blade, the naked eye, a strip of light or nude lipstick are not undressing. Leave out anyone whose clothes are not mentioned and whose record is still right.' +
       `${judgePart}` +
@@ -792,6 +793,14 @@ export function sanitizeLedger(j, { cast = [], protagonist = '' } = {}) {
     scene = { title, present: (Array.isArray(sc.present) ? sc.present : []).map((n) => clip(String(n), 60)).slice(0, 12) };
   }
   const here = Array.isArray(j?.here) ? [...new Set(j.here.map((n) => matchCast(n, cast)?.name).filter(Boolean))] : null;
+  const isYouName = (x) => /^(you|yourself|me)$/i.test(String(x).trim()) || (protagonist && norm2(x) === norm2(protagonist));
+  // 👤 unnamed people worth keeping ("the barista") — offered to the player, never added on their own
+  const extras = [];
+  for (const x of (Array.isArray(j?.extras) ? j.extras : []).slice(0, 3)) {
+    const label = clip(String(x?.name || '').replace(/["\[\]{}]/g, '').trim(), 60);
+    if (!label || label.split(/\s+/).length > 6 || matchCast(label, cast) || isYouName(label)) continue;
+    extras.push({ label, summary: clip(String(x?.summary || '').trim(), 300), present: !(x?.here === false || x?.here === 'false') });
+  }
   // 📱 texts in the story → the same thread on the phone (only between the protagonist and one character)
   const isYou = (x) => /^(you|yourself|me|the protagonist|protagonist)$/i.test(String(x || '').trim()) || (protagonist && norm2(x) === norm2(protagonist));
   const texts = [];
@@ -813,7 +822,7 @@ export function sanitizeLedger(j, { cast = [], protagonist = '' } = {}) {
   const state = cleanState(j?.state, { cast, protagonist });
   const surprise = typeof j?.surprise === 'string' ? j.surprise.replace(/["{}\[\]]/g, '').trim().slice(0, 60) : '';
   const beatsDone = Array.isArray(j?.beats) ? [...new Set(j.beats.map(Number).filter((n) => Number.isInteger(n) && n >= 0 && n < 8))] : [];
-  return { entered, left, fresh, scene, here, ...(texts.length ? { texts } : {}), ...(Object.keys(wearing).length ? { wearing } : {}), ...(beatsDone.length ? { beatsDone } : {}), ...(j?.climax === true ? { climax: true } : {}), ...(surprise ? { surprise } : {}), ...(state ? { state } : {}) };
+  return { entered, left, fresh, scene, here, ...(texts.length ? { texts } : {}), ...(extras.length ? { extras } : {}), ...(Object.keys(wearing).length ? { wearing } : {}), ...(beatsDone.length ? { beatsDone } : {}), ...(j?.climax === true ? { climax: true } : {}), ...(surprise ? { surprise } : {}), ...(state ? { state } : {}) };
 }
 
 // A new scene replaces who's present: exactly the people named for it (plus anyone new), everyone else has left.

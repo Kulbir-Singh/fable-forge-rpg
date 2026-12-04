@@ -146,3 +146,11 @@ test('resolveCast: the narrator line wins, then the text, then the bookkeeper; s
   const r3 = resolveCast({ cast, marks: { enter: [], exit: ['Grace'] }, passage: 'Grace walks in.', moves: castMoves('Grace walks in.', ['Grace Whitfield']), ledger: {} });
   assert.deepEqual(r3, { entered: [], left: ['Grace Whitfield'] });
 });
+
+test('👤 unnamed people worth keeping are offered (not added), never known characters or you', async () => {
+  const { sanitizeLedger } = await import('../netlify/lib/game.mjs');
+  const r = sanitizeLedger({ extras: [{ name: 'the barista', summary: 'Flirty, nose ring.', here: true }, { name: 'Mindy' }, { name: 'a man on the phone', here: false }] },
+    { cast: [{ name: 'Mindy Lee', present: true }], protagonist: 'Jake' });
+  assert.deepEqual(r.extras, [{ label: 'the barista', summary: 'Flirty, nose ring.', present: true }, { label: 'a man on the phone', summary: '', present: false }]);
+  assert.deepEqual(r.fresh, []);
+});
