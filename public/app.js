@@ -1743,6 +1743,7 @@ async function runTurn(mode, opts = {}) {
     // (Talking to someone doesn't bring them: if they're away, the story shows a call, a text — or that they aren't there.)
     if (!done.scene) await setPresent((opts.introduce || []).filter((n) => !(done.cast?.left || []).includes(n)), true);
     const added = await applyCast(done.cast);
+    await syncStoryTexts(done.cast?.texts || []).catch(() => {});
     if (S.talkTo && (done.cast?.left || []).some((n) => n.toLowerCase() === S.talkTo.toLowerCase())) {
       if (!S.notice) S.notice = `${S.talkTo.split(/\s+/)[0]} left the scene — you’re not talking to them any more.`;
       S.talkTo = '';
@@ -4298,6 +4299,19 @@ async function paintTextPhoto(name, t, desc) {
     await setItem({ image: saved.id, pending: false });
   } catch (err) { await setItem({ pending: false, failed: true }); S.notice = `📷 The photo didn’t come through: ${String(err.message || err).slice(0, 80)}`; draw(); }
 }
+// 📱 texts sent in the story ("you text Mindy…", "Mindy's reply lights up your screen") land in the phone thread too.
+// You've already read them in the passage, so they don't count as unread.
+async function syncStoryTexts(list) {
+  const n = narratorCount();
+  for (const [i, x] of list.entries()) {
+    const e = npcs().find((l) => l.name === x.with); if (!e) continue;
+    const norm = (t) => String(t || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+    if ((e.texts || []).slice(-12).some((m) => m.from === x.from && norm(m.text) === norm(x.text))) continue; // already there (e.g. sent from the phone)
+    const t = Date.now() + i;
+    const { id, ...rest } = e;
+    await persistLore({ id, ...rest, texts: [...(e.texts || []), { from: x.from, text: x.text, t, n, story: true }].slice(-80), textsRead: Math.max(e.textsRead || 0, t) });
+  }
+}
 const voiceSecs = (t) => Math.max(2, Math.round(String(t).split(/\s+/).length / 2.6));
 function textBubble(m, e) {
   if (m.voice) return h('div', { class: 'txt them voicemsg' },
@@ -4311,7 +4325,7 @@ function textBubble(m, e) {
       img?.url ? h('img', { src: img.url, alt: m.photo, onclick: () => { S.lightbox = { url: img.url, caption: `📷 ${e.name.split(/\s+/)[0]}` }; draw(); } })
         : h('div', { class: 'photowait small muted' }, m.pending ? '📷 Sending a photo…' : m.failed ? '📷 Photo didn’t load' : '📷 Photo'));
   }
-  return h('div', { class: `txt ${m.from === 'you' ? 'me' : 'them'}` }, m.text);
+  return h('div', { class: `txt ${m.from === 'you' ? 'me' : 'them'}${m.story ? ' fromstory' : ''}`, title: m.story ? 'Sent in the story' : '' }, m.text);
 }
 function scrollThread() { setTimeout(() => { const t = document.querySelector('.phonethread'); if (t) t.scrollTop = t.scrollHeight; }, 30); }
 function phoneSheet() {

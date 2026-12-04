@@ -749,6 +749,7 @@ export function ledgerMessages({ protagonist, heroOutfit = '', cast = [], passag
       '"here": go through every known character and list EVERY one who is still physically with the protagonist at the END of the passage (someone who walked out, was left behind or went elsewhere is not here; someone only on the phone, texting, remembered or talked about is not here; someone silent but still in the room is). ' +
       '"entered": known characters who arrive or are clearly present and active in this passage but were not marked in the scene. "left": characters who clearly leave, are sent away, or are no longer with the protagonist. ' +
       `"new": named characters who appear for the first time and speak or act (never ${clip(protagonist, 60)}, never someone on the known list, never unnamed extras like "a guard"). For each: "here" = true if they are physically with ${clip(protagonist, 60)} at the END of the passage, false if only on the phone, texting, on a screen, talked about, or they already left; summary = 2-3 sentences on who they are, personality, and attitude toward ${clip(protagonist, 60)}; appearance = 2-3 sentences describing how they look (face, hair, eyes, build, height, how they dress, anything distinctive) — invent fitting details if the passage gives none; image_prompt = NovelAI tags starting with 1girl/1boy/1other then age range, build, hair, eyes, clothing; stats = 4-7 integers 0-10 that fit them, always including trust and hostility; keys = names/nicknames they are called. Use [] when nothing applies. ` +
+      `"texts": [{"from": "you" or a character's name, "to": "you" or a character's name, "text": "the exact words"}] — every text message, DM or chat message sent between ${clip(protagonist, 60)} and a character in this passage or in the protagonist's action (typed on a phone, not said aloud; a call is not a text). Use [] when there are none. ` +
       '"wearing": {"Name": "what they have on at the END of the passage, as short tags (e.g. white blouse, black pencil skirt, stockings) — or exactly \'nude\', \'underwear only\', \'topless\' or \'towel\'"} for the protagonist (key "you") and for every character whose clothing is described, changed, removed or put back on in this passage. ALSO correct the record: anyone on record as nude, underwear only, topless or towel who is clearly dressed again at the end of this passage — they got dressed, the scene moved to a new place or a new day, they are out in public, at work or school, or time has passed — gets their clothes back (give what they would be wearing). Only undress someone when the passage really says they take their clothes off or are naked; words like a naked blade, the naked eye, a strip of light or nude lipstick are not undressing. Leave out anyone whose clothes are not mentioned and whose record is still right.' +
       `${judgePart}` +
       (state ? ' Also include "state": the scene record updated to how things stand at the END of this passage — {"place": "where they are, 2-8 words", "time": "time of day / when, 1-4 words", "mood": "the mood, 1-4 words", ' +
@@ -791,6 +792,16 @@ export function sanitizeLedger(j, { cast = [], protagonist = '' } = {}) {
     scene = { title, present: (Array.isArray(sc.present) ? sc.present : []).map((n) => clip(String(n), 60)).slice(0, 12) };
   }
   const here = Array.isArray(j?.here) ? [...new Set(j.here.map((n) => matchCast(n, cast)?.name).filter(Boolean))] : null;
+  // 📱 texts in the story → the same thread on the phone (only between the protagonist and one character)
+  const isYou = (x) => /^(you|yourself|me|the protagonist|protagonist)$/i.test(String(x || '').trim()) || (protagonist && norm2(x) === norm2(protagonist));
+  const texts = [];
+  for (const t of (Array.isArray(j?.texts) ? j.texts : []).slice(0, 8)) {
+    const words = clip(String(t?.text || '').replace(/^["“]|["”]$/g, '').trim(), 400);
+    if (!words) continue;
+    const fromYou = isYou(t.from), other = matchCast(fromYou ? t.to : t.from, cast)?.name;
+    if (!other || (!fromYou && !isYou(t.to) && t.to)) continue;
+    texts.push({ with: other, from: fromYou ? 'you' : 'them', text: words });
+  }
   // the wardrobe: what people have on now (only those the passage says something about)
   const wearing = {};
   for (const [k, v] of Object.entries(j?.wearing && typeof j.wearing === 'object' ? j.wearing : {})) {
@@ -802,7 +813,7 @@ export function sanitizeLedger(j, { cast = [], protagonist = '' } = {}) {
   const state = cleanState(j?.state, { cast, protagonist });
   const surprise = typeof j?.surprise === 'string' ? j.surprise.replace(/["{}\[\]]/g, '').trim().slice(0, 60) : '';
   const beatsDone = Array.isArray(j?.beats) ? [...new Set(j.beats.map(Number).filter((n) => Number.isInteger(n) && n >= 0 && n < 8))] : [];
-  return { entered, left, fresh, scene, here, ...(Object.keys(wearing).length ? { wearing } : {}), ...(beatsDone.length ? { beatsDone } : {}), ...(j?.climax === true ? { climax: true } : {}), ...(surprise ? { surprise } : {}), ...(state ? { state } : {}) };
+  return { entered, left, fresh, scene, here, ...(texts.length ? { texts } : {}), ...(Object.keys(wearing).length ? { wearing } : {}), ...(beatsDone.length ? { beatsDone } : {}), ...(j?.climax === true ? { climax: true } : {}), ...(surprise ? { surprise } : {}), ...(state ? { state } : {}) };
 }
 
 // A new scene replaces who's present: exactly the people named for it (plus anyone new), everyone else has left.

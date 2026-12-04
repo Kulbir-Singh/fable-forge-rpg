@@ -1722,3 +1722,14 @@ test('📱 texting: in-character replies from where they are; never speaks for y
   assert.match(globalThis.textAsked[0].content, /stay tasteful — nothing sexual or revealing/);
   globalThis.textReply = null;
 });
+
+test('📱 texts written in the story come back from the bookkeeper for the phone thread', async () => {
+  scripted = 'You thumb out a quick text to Mindy: "where are u?" Her reply buzzes in a second later: "omw 😏".'; calls = [];
+  globalThis.ledgerReply = { here: [], entered: [], left: [], new: [], texts: [{ from: 'you', to: 'Mindy', text: 'where are u?' }, { from: 'Mindy', to: 'you', text: 'omw 😏' }] };
+  try {
+    const done = (await readEvents(await turn(req('/api/turn', 'good', { mode: 'act', input: '> I text Mindy, "where are u?"', character: { name: 'Jake' }, surpriseChance: 0, event: null,
+      lore: [{ npc: 'Mindy Lee', name: 'Mindy Lee', keys: ['Mindy'], present: false, text: 'x' }], cast: [{ name: 'Mindy Lee', present: false }] })))).at(-1);
+    assert.deepEqual(done.cast.texts, [{ with: 'Mindy Lee', from: 'you', text: 'where are u?' }, { with: 'Mindy Lee', from: 'them', text: 'omw 😏' }]);
+    assert.match(globalThis.ledgerAsked[0].content, /"texts"/);
+  } finally { globalThis.ledgerReply = null; }
+});

@@ -717,3 +717,5 @@ details.qptags { margin: 4px 0; } details.qptags > summary { font-size: .9rem; c
 .photomsg { padding: 4px; } .photomsg img { display: block; max-width: 220px; max-height: 300px; border-radius: 14px; cursor: zoom-in; }
 .photowait { padding: 30px 18px; }
 .phoneasks { margin: 4px 0; }
+
+.txt.fromstory::after { content: ' 📖'; font-size: .7em; opacity: .6; }
