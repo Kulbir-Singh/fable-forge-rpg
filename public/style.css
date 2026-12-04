@@ -709,3 +709,11 @@ details.qptags { margin: 4px 0; } details.qptags > summary { font-size: .9rem; c
 .txt.typing span:nth-child(2) { animation-delay: .2s; } .txt.typing span:nth-child(3) { animation-delay: .4s; }
 .phonecompose { align-items: flex-end; gap: 6px; } .phonecompose textarea { flex: 1; min-height: 42px; max-height: 110px; resize: none; border-radius: 20px; padding: 10px 14px; }
 .phonecompose button { border-radius: 50%; width: 44px; height: 44px; padding: 0; }
+
+.voicemsg { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.vplay { width: 34px; height: 34px; min-height: 0; border-radius: 50%; padding: 0; background: var(--gold); color: #1a1208; border: 0; }
+.vwave { letter-spacing: 1px; opacity: .7; }
+.vtext { flex-basis: 100%; } .vtext summary { cursor: pointer; }
+.photomsg { padding: 4px; } .photomsg img { display: block; max-width: 220px; max-height: 300px; border-radius: 14px; cursor: zoom-in; }
+.photowait { padding: 30px 18px; }
+.phoneasks { margin: 4px 0; }

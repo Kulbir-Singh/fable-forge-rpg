@@ -1716,5 +1716,9 @@ test('📱 texting: in-character replies from where they are; never speaks for y
   assert.match(user, /closing up the café/); assert.match(user, /Mindy Lee: hey stranger/); assert.match(user, /Jake: where are you\?/);
   const bad = await chapter(req('/api/chapter', 'good', { action: 'text', protagonist: 'Jake', message: '  ', character: { name: 'Mindy Lee' } }));
   assert.equal(bad.status, 400);
+  globalThis.textReply = { replies: [], photo: 'Mindy in the café mirror, apron on, peace sign', voice: 'heyyy' };
+  const m = await (await chapter(req('/api/chapter', 'good', { action: 'text', protagonist: 'Jake', message: 'send me a pic?', character: { name: 'Mindy Lee' }, racy: false }))).json();
+  assert.deepEqual(m, { replies: [], photo: 'Mindy in the café mirror, apron on, peace sign' }); // one or the other: the photo
+  assert.match(globalThis.textAsked[0].content, /stay tasteful — nothing sexual or revealing/);
   globalThis.textReply = null;
 });

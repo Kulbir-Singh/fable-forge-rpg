@@ -4200,7 +4200,7 @@ function worldNotes() {
   // 📱 recent texting (both sides), so the story remembers what was said
   for (const e of npcs()) {
     const recent = (e.texts || []).filter((m) => n - (m.n ?? -99) <= 8).slice(-4);
-    if (recent.length) got.push(`texting with ${e.name}: ${recent.map((m) => `${m.from === 'you' ? 'you' : e.name.split(/\s+/)[0]}: "${fillNames(m.text, S.char.name, e.name)}"`).join(' · ')}`);
+    if (recent.length) got.push(`texting with ${e.name}: ${recent.map((m) => `${m.from === 'you' ? 'you' : e.name.split(/\s+/)[0]}: ${m.photo ? `[sent a photo: ${m.photo}]` : m.voice ? `[voice message] "${fillNames(m.voice, S.char.name, e.name)}"` : `"${fillNames(m.text, S.char.name, e.name)}"`}`).join(' · ')}`);
   }
   return { ...(meanwhile.length ? { meanwhile } : {}), ...(got.length ? { inbox: got.slice(-6) } : {}) };
 }
@@ -4239,9 +4239,9 @@ async function sendText() {
     const st = sceneState() || {};
     const fresh = npcs().find((x) => x.name === e.name);
     const res = await aiFetch('/api/chapter', { method: 'POST', headers: authHeaders(), body: JSON.stringify({ action: 'text', protagonist: S.char.name, genre: S.char.genre,
-      message: mine.text, present: !!fresh.present, adult: spicy() && isAdult(fresh) && youAdult(),
+      message: mine.text, present: !!fresh.present, adult: spicy() && isAdult(fresh) && youAdult(), racy: explicitPics() && isAdult(fresh) && youAdult(),
       story: [st.place && `at ${st.place}`, st.time, ...S.messages.filter((m) => m.role === 'narrator' && m.text).slice(-1).map((m) => fillNames(m.text, S.char.name).slice(-900))].filter(Boolean).join('. '),
-      thread: phoneThread(fresh).slice(-24).map((m) => ({ from: m.from, text: m.text })),
+      thread: phoneThread(fresh).slice(-24).map((m) => ({ from: m.from, text: m.text || (m.photo ? `[sent a photo: ${m.photo}]` : m.voice ? `[voice message] ${m.voice}` : '') })),
       character: { name: fresh.name, about: firstSentences(fillNames(fresh.text, S.char.name, fresh.name), 4), note: fresh.note ? fillNames(fresh.note, S.char.name, fresh.name) : '',
         speech: fresh.speech ? fillNames(fresh.speech, S.char.name, fresh.name).slice(0, 600) : '',
         feelings: Object.entries(npcStats(fresh) || {}).filter(([, v]) => v >= 7 || v <= 2).map(([k, v]) => `${v >= 7 ? 'high' : 'little'} ${k.replace(/_/g, ' ')}`).join(', '),
@@ -4260,8 +4260,58 @@ async function sendText() {
       if (!open) S.notice = `📱 ${e.name.split(/\s+/)[0]}: “${r.slice(0, 80)}”`;
       draw(); scrollThread();
     }
+    if (j.voice || j.photo) {
+      await new Promise((ok) => setTimeout(ok, 600));
+      const cur = npcs().find((x) => x.name === e.name);
+      if (cur) {
+        const item = j.voice ? { from: 'them', voice: j.voice, t: Date.now(), n } : { from: 'them', photo: j.photo, t: Date.now(), n, pending: true };
+        const { id, ...rest } = cur;
+        const open = S.sheet?.type === 'phone' && S.sheet.with === e.name;
+        await persistLore({ id, ...rest, texts: [...(cur.texts || []), item].slice(-80), ...(open ? { textsRead: item.t + 1 } : {}) });
+        if (!open) S.notice = `📱 ${e.name.split(/\s+/)[0]} sent ${j.voice ? 'a voice message' : 'a photo'}`;
+        draw(); scrollThread();
+        if (j.photo) paintTextPhoto(e.name, item.t, j.photo); // in the background; the bubble shows "sending a photo…"
+      }
+    }
   } catch (err) { fail(err); }
   finally { if (S.sheet?.type === 'phone') S.sheet.typing = false; draw(); scrollThread(); }
+}
+// A photo a character sends you: painted from their description, in the place they are now.
+async function paintTextPhoto(name, t, desc) {
+  const setItem = async (patch) => {
+    const cur = npcs().find((x) => x.name === name); if (!cur) return;
+    const { id, ...rest } = cur;
+    await persistLore({ id, ...rest, texts: (cur.texts || []).map((m) => (m.t === t && m.photo ? { ...m, ...patch } : m)) });
+    draw(); scrollThread();
+  };
+  try {
+    const e = npcs().find((x) => x.name === name);
+    await ensureNpcLook(e).catch(() => '');
+    const selfie = /\bselfie|mirror|me\b/i.test(desc) || !/\b(view|sunset|sky|street|room|food|meal|screenshot|sign|note|letter)\b/i.test(desc);
+    const { plan } = await imageApi({ action: 'plan', text: '', character: heroInfo(), cast: castPayload([name]), only: [name],
+      moment: `${name} takes a photo on their phone to send to ${S.char.name}: ${desc}${e?.present ? '' : ` (${name} is not with ${S.char.name} — somewhere of their own)`}` });
+    if (selfie && plan.people?.length && !plan.camera) plan.camera = 'selfie, upper body, looking at viewer';
+    const j = await imageApi({ action: 'render', kind: 'scene', plan, character: heroInfo(), cast: castPayload([name]) });
+    explainSfw(j);
+    const saved = await saveImage('scene', null, j.image);
+    picSpots(saved?.id, j.characters, [], { plan: j.plan, seed: j.seed });
+    await setItem({ image: saved.id, pending: false });
+  } catch (err) { await setItem({ pending: false, failed: true }); S.notice = `📷 The photo didn’t come through: ${String(err.message || err).slice(0, 80)}`; draw(); }
+}
+const voiceSecs = (t) => Math.max(2, Math.round(String(t).split(/\s+/).length / 2.6));
+function textBubble(m, e) {
+  if (m.voice) return h('div', { class: 'txt them voicemsg' },
+    h('button', { class: 'vplay', 'aria-label': 'Play voice message', onclick: () => readAloud(m.voice, { only: e.name }) }, '▶'),
+    h('span', { class: 'vwave' }, '▁▃▅▂▆▃▁▄▂▅'), h('span', { class: 'small muted' }, `0:${String(voiceSecs(m.voice)).padStart(2, '0')}`),
+    h('details', { class: 'vtext' }, h('summary', { class: 'small muted' }, 'Show text'), h('div', { class: 'small' }, m.voice)));
+  if (m.photo) {
+    const img = m.image ? S.images.find((i) => i.id === m.image) : null;
+    if (img && !img.url) ensureImage(img).then(() => { draw(); scrollThread(); }).catch(() => {});
+    return h('div', { class: 'txt them photomsg' },
+      img?.url ? h('img', { src: img.url, alt: m.photo, onclick: () => { S.lightbox = { url: img.url, caption: `📷 ${e.name.split(/\s+/)[0]}` }; draw(); } })
+        : h('div', { class: 'photowait small muted' }, m.pending ? '📷 Sending a photo…' : m.failed ? '📷 Photo didn’t load' : '📷 Photo'));
+  }
+  return h('div', { class: `txt ${m.from === 'you' ? 'me' : 'them'}` }, m.text);
 }
 function scrollThread() { setTimeout(() => { const t = document.querySelector('.phonethread'); if (t) t.scrollTop = t.scrollHeight; }, 30); }
 function phoneSheet() {
@@ -4271,7 +4321,7 @@ function phoneSheet() {
     return sheet('📱 Phone',
       people.length ? h('div', { class: 'contacts' }, ...people.map(({ x, last }) => h('button', { class: 'contact', onclick: () => openPhone(x.name) },
         face(x.name), h('div', { class: 'grow' }, h('div', { class: 'row' }, h('strong', {}, x.name), x.present ? h('span', { class: 'muted small' }, ' · here') : null),
-          h('div', { class: 'muted small clip1' }, last ? `${last.from === 'you' ? 'You: ' : ''}${last.text}` : 'No messages yet')),
+          h('div', { class: 'muted small clip1' }, last ? `${last.from === 'you' ? 'You: ' : ''}${last.voice ? '🎤 Voice message' : last.photo ? '📷 Photo' : last.text}` : 'No messages yet')),
         phoneUnread(x) ? h('span', { class: 'badge' }, String(phoneUnread(x))) : null)))
         : h('p', { class: 'muted' }, 'No one to text yet — characters appear here as you meet them.'),
       inbox().some((m) => m.kind === 'rumor' || m.kind === 'arrive') ? h('button', { class: 'ghost small', onclick: () => openInbox() }, '🗣 News & who’s on the way') : null);
@@ -4281,9 +4331,11 @@ function phoneSheet() {
     h('div', { class: 'row phonehead' }, h('button', { class: 'ghost small', onclick: () => { S.sheet = { type: 'phone', with: null }; draw(); } }, '‹ All chats'),
       face(e.name), h('span', { class: 'grow small muted' }, e.present ? 'In the scene with you' : 'Not with you')),
     h('div', { class: 'phonethread' },
-      thread.length ? thread.map((m) => h('div', { class: `txt ${m.from === 'you' ? 'me' : 'them'}` }, m.text))
+      thread.length ? thread.map((m) => textBubble(m, e))
         : h('p', { class: 'muted small center' }, `Say hi to ${first}.`),
       sh.typing ? h('div', { class: 'txt them typing' }, h('span', {}), h('span', {}), h('span', {})) : null),
+    h('div', { class: 'chips phoneasks' }, ...['📸 Send me a pic?', '🎤 Send a voice message?', 'What are you up to?'].map((q) =>
+      h('button', { class: 'chip pick', disabled: !!sh.typing, onclick: () => { const t = document.getElementById('phonemsg'); if (t) { t.value = q.replace(/^\S+\s/, ''); sh.draft = t.value; } sendText(); } }, q))),
     h('div', { class: 'row phonecompose' },
       h('textarea', { id: 'phonemsg', rows: 1, value: sh.draft || '', placeholder: `Text ${first}…`, oninput: (ev) => { sh.draft = ev.target.value; },
         onkeydown: (ev) => { if (ev.key === 'Enter' && !ev.shiftKey) { ev.preventDefault(); sendText(); } } }),
