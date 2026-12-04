@@ -2033,7 +2033,7 @@ function wardrobeSheet() {
     doingKey ? h('input', { value: st.doing?.[doingKey] || '', placeholder: 'doing / holding (e.g. sitting on the bed, holding a wine glass)', onchange: (ev) => setDoing(doingKey, ev.target.value.trim()) }) : null,
     settings.wardrobe ? h('input', { value: current || '', placeholder: usual ? `wearing — usual: ${usual}` : 'wearing (tags, e.g. red sundress, sandals)', onchange: (ev) => save(ev.target.value.trim()) }) : null,
     settings.wardrobe ? h('div', { class: 'chips' },
-      ...(adult ? [['nude', 'Nude'], ['underwear only', 'Underwear'], ['topless', 'Topless'], ['towel', 'Towel']] : []).map(([v, l]) => h('button', { class: `chip pick ${current === v ? 'on' : ''}`, onclick: () => save(v) }, l)),
+      ...(adult ? [['nude', 'Nude'], ['underwear only', 'Underwear'], ['topless', 'Topless'], ['bottomless', 'Bottomless'], ['towel', 'Towel']] : []).map(([v, l]) => h('button', { class: `chip pick ${current === v ? 'on' : ''}`, onclick: () => save(v) }, l)),
       h('button', { class: 'chip pick', onclick: () => save('') }, '↺ Usual clothes')) : null);
   const saveNpc = (e) => async (v) => { const { id, ...rest } = e; try { await persistLore({ id, ...rest, outfit: v || undefined }); e.outfit = v || undefined; draw(); } catch (err) { fail(err); } };
   const field = (k, label, ph) => h('label', { class: 'scenefield' }, h('span', { class: 'muted small' }, label),
@@ -2087,12 +2087,14 @@ function trackUndress(text, tagged = {}) {
   }
 }
 // outfits that mean "out of their clothes" — the picture takes the clothes off their usual look instead
-const UNDRESSED = /\b(nude|naked|undressed|topless|underwear|lingerie|towel|bra and panties|nothing)\b/i;
+const UNDRESSED = /\b(nude|naked|undressed|unclothed|topless|shirtless|bottomless|underwear|lingerie|panties|bra|towel|sheet|blanket|nothing)\b/i;
 const youOutfit = () => { try { return localStorage.getItem(`ff_poutfit_${S.char?.id}`) || ''; } catch { return ''; } };
 const setYouOutfit = (v) => { try { v ? localStorage.setItem(`ff_poutfit_${S.char?.id}`, v) : localStorage.removeItem(`ff_poutfit_${S.char?.id}`); } catch {} };
 // after a picture: if explicit was expected but someone in it has no confirmed adult age, say who
 function explainSfw(j) {
-  if (j?.notAdult?.length) S.notice = `🔞 Kept non-explicit: ${j.notAdult.join(', ')} ${j.notAdult.length === 1 ? 'has' : 'have'} no age of 18+ on their card. Set it in Settings → Romance & heat.`;
+  if (j?.heldBack === 'pictures-off') S.notice = '🔞 Explicit pictures are off for this story, so anyone undressed is shown under the covers. Turn them on in Settings → ✦ Story & AI → 🔞 Explicit pictures.';
+  else if (j?.heldBack === 'not-spicy') S.notice = '🔞 This story isn’t set to romance & heat, so everyone stays dressed in pictures.';
+  if (j?.notAdult?.length) S.notice = `🔞 Kept everyone dressed: ${j.notAdult.join(', ')} ${j.notAdult.length === 1 ? 'has' : 'have'} no age of 18+ on their card (tap their face → Age). Explicit pictures need everyone shown to be a confirmed adult.`;
 }
 // 📍 The place in pictures: remembered per story, so pictures in the same place keep the same room, props and look
 // (and the same seed). It moves on when the story does; locking it keeps it no matter what.
@@ -2245,7 +2247,8 @@ async function planIt() {
 const SEX_TAGS = {"acts":["sex","vaginal","anal","penetration","implied sex","after sex","kissing","french kiss","deep kiss","tongue","groping","breast grab","ass grab","fingering","handjob","fellatio","deepthroat","cunnilingus","paizuri","69","facesitting","tribadism","scissoring","masturbation","mutual masturbation","grinding","licking","nipple licking","neck kiss","hickey","cum","cum in pussy","cum on body","cum on breasts","creampie","orgasm","squirting","ejaculation","penis in vagina","cowgirl sex","missionary sex","doggystyle sex","pronebone sex","imminent penetration","imminent vaginal","thigh sex","footjob","buttjob","breast sucking","nipple tweak","breast press","ear licking","kissing neck","hug","grabbing another's breast","hand on another's ass","oral","licking penis","testicle sucking","cooperative fellatio","double handjob"],"positions":["missionary","cowgirl position","reverse cowgirl position","doggystyle","sex from behind","prone bone","spooning","standing sex","against wall","suspended congress","lotus position","mating press","girl on top","boy on top","straddling","lying on person","on back","on stomach","all fours","kneeling","legs up","spread legs","leg lock","sitting on lap","bent over","face-to-face","pov","sit astride","upside-down","bend down","lying","wide spread legs","wide spread knees","leg grab","reverse suspended congress","full nelson","amazon position","upright straddle","reverse upright straddle","piledriver (sex)","folded","top-down bottom-up","standing split","leg up","legs over head","on side","sitting on person","reverse spooning","squatting cowgirl position","reverse standing position","standing missionary","symmetrical docking","head between thighs","carrying","against glass","on desk","on table","on couch","in shower","bathtub","leg wrap","arms around neck","hands on another's hips","holding another's wrist","pinned","face down ass up"],"details":["sweat","heavy breathing","blush","ahegao","rolling eyes","tongue out","open mouth","moaning","trembling","saliva","saliva trail","motion lines","steam","torn clothes","clothes pull","skirt lift","shirt lift","panties aside","clothed sex","bedroom","on bed","messy sheets","pillow grab","sheet grab","hand on another's hip","holding hands","interlocked fingers","nipples","pussy","penis","erection","uncensored","motion lines","motion blur","bouncing breasts","jiggle","trembling legs","arched back","toes curling","cum drip","sweating","excited","sexual","heart-shaped pupils","light smile","beautiful body","midriff","bed","pillow","head on pillow","see-through","messy hair","disheveled hair","hyperrealistic lighting","ass","thighs","looking back","looking up","looking down","looking at another","squatting","smug","seductive smile","wet","water drop","tears","drooling","half-closed eyes","parted lips","biting lip","covering mouth","hand on own chest","clenched teeth","fucked silly","after vaginal","pussy juice","condom","lingerie","stockings","garter straps","nude","completely nude","topless","bottomless","undressing","couch","desk","shower","window","night","dim lighting","candlelight"],"camera":["dynamic angle","full body","upper body","cowboy shot","close-up","from above","from below","from side","from behind","pov","dutch angle","extreme light and shadow","game cg"]};
 // one-tap combinations, built from the example prompts in the guides
 const SEX_PRESETS = {"Cowgirl":{"act":"sex, penis in vagina","position":"cowgirl position, girl on top, straddling","details":"sweating, excited"},"Missionary":{"act":"sex, penis in vagina","position":"missionary, on back, spread legs","details":"bed, pillow, head on pillow, sweating"},"From behind":{"act":"sex, penis in vagina","position":"doggystyle, sex from behind, bent over","details":"sweating, heavy breathing"},"Prone bone":{"act":"sex","position":"prone bone, lying, on stomach","details":"bed, head on pillow, sheet grab"},"Spooning":{"act":"sex","position":"spooning, lying","details":"on bed, messy sheets, blush"},"Against the wall":{"act":"sex","position":"standing sex, against wall, leg grab","details":"sweating, open mouth"},"Making out":{"act":"french kiss, groping","position":"face-to-face","details":"blush, heavy breathing, saliva trail"},"Afterglow":{"act":"after sex","position":"lying, on back","details":"on bed, messy sheets, sweat, light smile"},"Reverse cowgirl":{"act":"sex, penis in vagina","position":"reverse cowgirl position, girl on top, straddling","details":"ass, arched back, sweating, looking back"},"Squatting cowgirl":{"act":"sex, penis in vagina","position":"squatting cowgirl position, girl on top, spread legs","details":"bouncing breasts, motion lines, sweating"},"Lotus":{"act":"sex","position":"lotus position, sitting on person, face-to-face, leg wrap, arms around neck","details":"hug, blush, heavy breathing"},"Mating press":{"act":"sex, penis in vagina","position":"mating press, on back, legs up, boy on top","details":"sweat, toes curling, sheet grab"},"Legs on shoulders":{"act":"sex","position":"missionary, leg up, legs over head, on back","details":"bed, sweating, open mouth"},"Full nelson":{"act":"sex","position":"full nelson, standing sex, spread legs","details":"trembling, sweating, open mouth"},"Carried":{"act":"sex","position":"suspended congress, carrying, leg wrap, arms around neck","details":"against wall, sweating, heavy breathing"},"Standing from behind":{"act":"sex, penis in vagina","position":"standing sex, sex from behind, bent over, hands on another's hips","details":"against wall, arched back, sweating"},"Bent over desk":{"act":"sex","position":"sex from behind, bent over, on desk","details":"clothed sex, skirt lift, sweating"},"Face down":{"act":"sex","position":"top-down bottom-up, face down ass up, sex from behind","details":"pillow grab, arched back, sweating"},"On the side":{"act":"sex","position":"on side, spooning, leg up","details":"on bed, messy sheets, heavy breathing"},"Standing split":{"act":"sex","position":"standing split, standing sex, leg up, leg grab","details":"sweating, open mouth"},"Amazon":{"act":"sex","position":"amazon position, girl on top, squatting","details":"sweating, smug, looking down"},"Upright straddle":{"act":"sex","position":"upright straddle, sitting on lap, face-to-face, straddling","details":"hug, kissing, blush"},"In the shower":{"act":"sex","position":"standing sex, in shower, sex from behind, against glass","details":"wet, steam, water drop, sweating"},"Riding on the couch":{"act":"sex","position":"straddling, girl on top, sitting on person, on couch","details":"clothed sex, blush, heavy breathing"},"Oral":{"act":"fellatio, oral","position":"kneeling, pov","details":"saliva, blush, looking up"},"Oral (her)":{"act":"cunnilingus","position":"head between thighs, spread legs, on back","details":"trembling, arched back, sheet grab"},"Sixty-nine":{"act":"69, oral","position":"lying on person","details":"on bed, sweating"},"Thigh sex":{"act":"thigh sex, grinding","position":"lying, on side","details":"thighs, blush, heavy breathing"},"Teasing":{"act":"imminent penetration, grinding","position":"straddling, girl on top","details":"blush, seductive smile, looking at another"},"Pinned to the bed":{"act":"french kiss, groping","position":"pinned, on back, holding another's wrist, boy on top","details":"blush, heavy breathing, messy hair"}};
-const DRESS = [['dressed', 'Dressed'], ['partly', 'Partly undressed'], ['underwear', 'Underwear'], ['topless', 'Topless'], ['nude', 'Nude'], ['covered', 'Under the covers']];
+const DRESS = [['dressed', 'Dressed'], ['partly', 'Partly undressed'], ['underwear', 'Underwear'], ['topless', 'Topless'], ['bottomless', 'Bottomless'], ['towel', 'Towel'], ['nude', 'Nude'], ['covered', 'Under the covers']];
+const DRESS_RANK = { dressed: 0, partly: 1, underwear: 2, topless: 3, bottomless: 3, towel: 4, covered: 4, nude: 5 };
 const isAdultName = (n) => n === S.char?.name ? youAdult() : isAdult(S.lore.find((l) => l.name === n));
 const explicitPics = () => { const sp = spice(); return !!(sp.art && sp.heat === 'explicit' && youAdult()); };
 // "why is my picture safe-for-work?" — say so, with the switch right there
@@ -2601,13 +2604,13 @@ const QUICK_EDITS = ['make it night', 'closer shot', 'from a different angle', '
 const QUICK_IDEAS = ['the two of us on the rooftop at sunset', 'a selfie of everyone together', 'her laughing at my joke, close-up', 'us walking home in the rain under one umbrella'];
 function openQuickPic(mode, msg, pic) {
   S.lightbox = null;
-  S.sheet = { type: 'quickpic', mode, msgId: msg?.id ?? null, imgId: pic?.id ?? null, text: '', same: true, tags: { act: [], position: [], details: [], camera: [] }, preset: null };
+  S.sheet = { type: 'quickpic', mode, msgId: msg?.id ?? null, imgId: pic?.id ?? null, text: '', same: true, tags: { act: [], position: [], details: [], camera: [], dress: '', dressWho: [] }, preset: null };
   draw(); setTimeout(() => document.getElementById('qp_text')?.focus(), 50);
 }
 function quickPicSheet() {
   const sh = S.sheet, edit = sh.mode === 'edit';
   const pic = edit ? S.images.find((i) => i.id === sh.imgId) : null;
-  const picked = () => Object.values(sh.tags).some((l) => l.length);
+  const picked = () => ['act', 'position', 'details', 'camera'].some((k) => sh.tags[k].length) || !!sh.tags.dress;
   const go = () => { const t = val('qp_text').trim(); if (!t && !picked()) return fail(edit ? 'Say what to change.' : 'Describe the picture first.'); const { msgId, imgId, same } = sh; const tags = picked() ? sh.tags : null; S.sheet = null; draw();
     const m = S.messages.find((x) => x.id === msgId) || null;
     const say = t || (edit ? 'use the chosen pose and tags' : 'the chosen pose');
@@ -2616,11 +2619,20 @@ function quickPicSheet() {
   const keepText = () => { sh.text = val('qp_text'); };
   const tagChip = (k, t) => h('button', { class: `chip pick${sh.tags[k].includes(t) ? ' on' : ''}`, onclick: () => { keepText(); const l = sh.tags[k]; sh.tags[k] = l.includes(t) ? l.filter((x) => x !== t) : [...l, t]; sh.preset = null; draw(); } }, t);
   const CAMS = ['close-up', 'upper body', 'cowboy shot', 'full body', 'from above', 'from below', 'from side', 'from behind', 'pov', 'dutch angle', 'dynamic angle'];
+  // who could be in it (adults only can be undressed): you, whoever's here, anyone the text names
+  const dressable = [...new Set([S.char?.name, ...npcs().filter((l) => l.present).map((l) => l.name), ...namedIn(sh.text || '').map((l) => l.name)])].filter((n) => n && isAdultName(n));
   const spicyTags = explicitPics() ? [
+    h('div', { class: 'muted small' }, '👙 Dress'),
+    h('div', { class: 'chips' }, ...[['', 'As the story says'], ['underwear', 'Underwear'], ['topless', 'Topless'], ['bottomless', 'Bottomless'], ['towel', 'Towel'], ['nude', 'Nude'], ['covered', 'Under the sheets']]
+      .map(([v, l]) => h('button', { class: `chip pick${sh.tags.dress === v ? ' on' : ''}`, onclick: () => { keepText(); sh.tags.dress = v; draw(); } }, l))),
+    sh.tags.dress && dressable.length > 1 ? h('div', { class: 'chips' }, h('span', { class: 'muted small' }, 'Who:'),
+      h('button', { class: `chip pick${!sh.tags.dressWho.length ? ' on' : ''}`, onclick: () => { keepText(); sh.tags.dressWho = []; draw(); } }, 'Everyone in it'),
+      ...dressable.map((n) => h('button', { class: `chip pick${sh.tags.dressWho.includes(n) ? ' on' : ''}`, onclick: () => { keepText(); const w = sh.tags.dressWho; sh.tags.dressWho = w.includes(n) ? w.filter((x) => x !== n) : [...w, n]; draw(); } },
+        n === S.char?.name ? 'You' : n.split(/\s+/)[0]))) : null,
     h('div', { class: 'muted small' }, '🔞 Poses (one tap fills in the tags)'),
     h('div', { class: 'chips' }, ...Object.keys(SEX_PRESETS).map((n) => h('button', { class: `chip pick preset${sh.preset === n ? ' on' : ''}`, onclick: () => {
       keepText(); const pr = SEX_PRESETS[n]; const sp = (x) => tagList(x);
-      sh.tags = { act: sp(pr.act), position: sp(pr.position), details: sp(pr.details), camera: sh.tags.camera }; sh.preset = n; draw(); } }, n))),
+      sh.tags = { ...sh.tags, act: sp(pr.act), position: sp(pr.position), details: sp(pr.details) }; sh.preset = n; draw(); } }, n))),
     ...[['act', 'acts', 'Acts'], ['position', 'positions', 'Positions'], ['details', 'details', 'Details']].map(([k, g, label]) =>
       fold(`qp_${k}`, 'qptags', `${label}${sh.tags[k].length ? ` (${sh.tags[k].length})` : ''}`, false, h('div', { class: 'chips' }, ...SEX_TAGS[g].filter((t, i, a) => a.indexOf(t) === i).map((t) => tagChip(k, t)))))] : [];
   const chip = (t) => h('button', { class: 'chip pick', onclick: () => { const el = document.getElementById('qp_text'); el.value = el.value.trim() ? `${el.value.trim()}, ${t}` : t; el.focus(); } }, t);
@@ -2630,11 +2642,11 @@ function quickPicSheet() {
     h('textarea', { id: 'qp_text', rows: 3, value: sh.text || '', placeholder: edit ? 'e.g. make her smile, it’s raining now' : 'e.g. Mindy and me sharing an umbrella at the bus stop',
       onkeydown: (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); go(); } } }),
     h('div', { class: 'chips' }, ...(edit ? QUICK_EDITS : QUICK_IDEAS).map(chip)),
-    fold('qp_tags', 'more qpall', `🏷 Tags${picked() ? ` — ${Object.values(sh.tags).flat().length} chosen` : ''}`, picked(),
+    fold('qp_tags', 'more qpall', `🏷 Tags${picked() ? ` — ${['act', 'position', 'details', 'camera'].reduce((n, k) => n + sh.tags[k].length, 0) + (sh.tags.dress ? 1 : 0)} chosen` : ''}`, picked(),
       h('div', { class: 'muted small' }, '🎥 Camera'), h('div', { class: 'chips' }, ...CAMS.map((t) => tagChip('camera', t))),
       ...spicyTags,
       !explicitPics() && spicy() ? nsfwPicsNote() : null,
-      picked() ? h('button', { class: 'ghost small', onclick: () => { keepText(); sh.tags = { act: [], position: [], details: [], camera: [] }; sh.preset = null; draw(); } }, 'Clear tags') : null),
+      picked() ? h('button', { class: 'ghost small', onclick: () => { keepText(); sh.tags = { act: [], position: [], details: [], camera: [], dress: '', dressWho: [] }; sh.preset = null; draw(); } }, 'Clear tags') : null),
     edit ? h('label', { class: 'muted small block' }, h('input', { type: 'checkbox', checked: sh.same, onchange: (e) => { sh.same = e.target.checked; } }),
       ' Keep the same layout (only the change is different)') : null,
     h('button', { class: 'big', onclick: go }, edit ? '🎨 Repaint with the change' : '🎨 Paint it'));
@@ -2645,14 +2657,35 @@ function namedIn(text) {
   return npcs().filter((l) => [l.name, l.name.split(/\s+/)[0], ...(l.keys || [])].some((w) => w && w.length > 1 && new RegExp(`[^\\p{L}]${w.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[^\\p{L}]`, 'u').test(low)));
 }
 // chosen tags go straight into the shot plan (the server still only allows intimate tags for confirmed adults)
+// what the chosen tags say about who's undressed, in words the shot planner can follow
+function tagsHint(tags) {
+  if (!tags) return '';
+  const who = (tags.dressWho || []).map((n) => (n === S.char?.name ? `${n} (the protagonist)` : n));
+  const label = DRESS.find(([v]) => v === tags.dress)?.[1];
+  const list = ['act', 'position', 'details', 'camera'].flatMap((k) => tags[k] || []);
+  return [label ? `State of dress the player chose: ${label.toLowerCase()} — ${who.length ? who.join(', ') : 'everyone in the picture (adults)'}.` : '',
+    list.length ? `Tags the player chose (use them): ${list.join(', ')}.` : ''].filter(Boolean).join(' ');
+}
+// chosen tags go straight into the shot plan (the server still only allows intimate tags for confirmed adults)
 function withTags(plan, tags) {
   if (!tags) return plan;
   const p = { ...plan, people: plan.people.map((x) => ({ ...x })) };
+  const act = tags.act || [], position = tags.position || [], details = tags.details || [];
   if (tags.camera?.length) p.camera = tags.camera.join(', ');
-  if (tags.act?.length || tags.position?.length || tags.details?.length) {
-    p.sex = { act: tags.act.join(', '), position: tags.position.join(', '), details: tags.details.join(', '), ...(tags.camera?.length ? { camera: tags.camera.join(', ') } : {}) };
-    const kissOnly = !tags.position.length && tags.act.every((t) => /kiss|grop|hug|grab|neck|ear/.test(t));
-    for (const x of p.people) if ((!x.dress || x.dress === 'dressed') && isAdultName(x.name)) x.dress = kissOnly ? 'partly' : 'nude';
+  const all = [...act, ...position, ...details];
+  if (all.length) p.sex = { act: act.join(', '), position: position.join(', '), details: details.join(', '), ...(tags.camera?.length ? { camera: tags.camera.join(', ') } : {}) };
+  // the state of dress: chosen outright, else read from the tags ("nude", "topless"…), else implied by a sex act or position
+  const fromTags = all.some((t) => /\b(?:completely nude|nude|naked)\b/.test(t)) ? 'nude' : all.some((t) => /\btopless\b/.test(t)) ? 'topless'
+    : all.some((t) => /\bbottomless\b/.test(t)) ? 'bottomless' : all.some((t) => /\b(?:lingerie|underwear|panties|bra)\b/.test(t)) ? 'underwear' : '';
+  const sexual = position.length > 0 || act.some((t) => !/\b(?:kiss\w*|grop\w*|hug|grab\w*|neck|ear|breast press|hand on|french kiss)\b/.test(t));
+  const want = tags.dress || fromTags || (sexual ? 'nude' : act.length ? 'partly' : '');
+  if (!want) return p;
+  const who = tags.dressWho?.length ? tags.dressWho : null;
+  // someone the player picked but the planner left out still gets drawn
+  if (who) for (const n of who) if (!p.people.some((x) => x.name === n) && p.people.length < 4) p.people.push({ name: n, position: 'center', pose: '', expression: '', action: null });
+  for (const x of p.people) {
+    if (!isAdultName(x.name) || (who && !who.includes(x.name))) continue;
+    if (tags.dress || (DRESS_RANK[want] ?? 0) > (DRESS_RANK[x.dress || 'dressed'] ?? 0)) x.dress = want;
   }
   return p;
 }
@@ -2681,7 +2714,7 @@ async function quickPicture(msg, desc, tags = null) {
     const heroLook = await ensureLook().catch(() => '');
     const text = msg ? `Where the story is now:\n${msg.text.length > 1500 ? '…' + msg.text.slice(-1500) : msg.text}` : '';
     const { plan } = await imageApi({ action: 'plan', text, character: heroInfo(), cast: castPayload(here.map((l) => l.name)),
-      moment: `The player asked for this picture — draw exactly this (it may differ from the passage; use the passage only for what isn't said: the place, clothes, who's around): ${desc}`,
+      moment: `The player asked for this picture — draw exactly this (it may differ from the passage; use the passage only for what isn't said: the place, clothes, who's around): ${desc}${tags ? ` ${tagsHint(tags)}` : ''}`,
       present: [S.char.name, ...here.map((l) => l.name)], looks: heroLook ? { [S.char.name]: heroLook } : {} });
     if (!plan.people.length) plan.people = [{ name: S.char.name, position: 'center', pose: '', expression: '', action: null }];
     const { saved } = await renderPlan(msg, withTags(plan, tags));
@@ -2705,7 +2738,7 @@ async function quickEdit(msg, pic, instruction, same = true, tags = null) {
         moment: 'the moment the passage ends on', present: [S.char.name, ...npcs().filter((l) => l.present).map((l) => l.name)], looks }));
     }
     const tagsOnly = !!tags && instruction === 'use the chosen pose and tags';
-    const { plan: changed } = tagsOnly ? { plan } : await imageApi({ action: 'revise', plan, instruction, character: heroInfo(), cast: castPayload(cast.map((l) => l.name)), looks });
+    const { plan: changed } = tagsOnly ? { plan } : await imageApi({ action: 'revise', plan, instruction: tags ? `${instruction}. ${tagsHint(tags)}` : instruction, character: heroInfo(), cast: castPayload(cast.map((l) => l.name)), looks });
     const old = { url: pic.url, memo };
     const { saved } = await renderPlan(msg, withTags(changed, tags), { replaceId: pic.id, seed: same && Number.isInteger(memo.seed) ? memo.seed : undefined });
     S.painting = null; S.paintingFor = null; S.notice = null;

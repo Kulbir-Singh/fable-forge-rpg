@@ -1123,7 +1123,7 @@ test('explicit pictures: sex acts in the scene become NovelAI tags — only know
     protagonist: 'Janice', cast: [{ name: 'Mindy Knowles', imagePrompt: looks['Mindy Knowles'] }, { name: 'Theo Park', imagePrompt: looks['Theo Park'] }] }))).json();
   globalThis.planJson = null;
   const adultInput = JSON.parse(calls.find((c) => /image\.novelai\.net/.test(c.url)).opts.body).input;
-  assert.match(adultInput, /^nsfw, 1girl, 1boy, hetero, sex, vaginal, missionary/);
+  assert.match(adultInput, /^nsfw, 1girl, 1boy, nude, hetero, sex, vaginal, missionary/);
 });
 
 test('picture prompts: chosen 🔞 tags and extra tags are used; the full prompt can be edited — still adults-only', async () => {
@@ -1137,7 +1137,7 @@ test('picture prompts: chosen 🔞 tags and extra tags are used; the full prompt
   // build: returns the prompt without painting
   calls = [];
   let j = await (await image(req('/api/image', 'good', { ...base, ages: { 'Mindy Knowles': 21, 'Theo Park': 24 } }))).json();
-  assert.match(j.prompt, /^nsfw, 1girl, 1boy, hetero, sex, cowgirl position, uncensored, penis, pussy, motion lines, candlelight, from below/);
+  assert.match(j.prompt, /^nsfw, 1girl, 1boy, nude, hetero, sex, cowgirl position, uncensored, penis, pussy, motion lines, candlelight, from below/);
   assert.ok(!calls.some((c) => /image\.novelai\.net/.test(c.url)), 'build does not paint');
   // with a minor in the shot: no explicit tags, even typed ones
   j = await (await image(req('/api/image', 'good', { ...base, ages: { 'Mindy Knowles': 21, 'Theo Park': 16 }, plan: { ...plan, extra: 'nude, candlelight' } }))).json();
@@ -1176,7 +1176,7 @@ test('explicit pictures in an intimate moment: the planner is pushed to draw it,
   calls = [];
   const j = await (await image(req('/api/image', 'good', { action: 'build', kind: 'scene', character: { name: 'Janice' }, nsfw: true, spicy: true, intimate: true, stage: 'heated',
     ages: { 'Mindy Knowles': 21, 'Theo Park': 24 }, protagonist: 'Janice', cast, text: 'They fall into bed together.' }))).json();
-  assert.match(j.prompt, /^nsfw, 1girl, 1boy, hetero, sex/);
+  assert.match(j.prompt, /^nsfw, 1girl, 1boy, nude, hetero, sex/);
   assert.ok(j.characters.every((c) => /completely nude/.test(c.caption) && !/hoodie/.test(c.caption)), JSON.stringify(j.characters));
   const planCall = calls.filter((c) => c.url.includes('chat')).map((c) => JSON.parse(c.opts.body).messages.map((m) => m.content).join('\n')).find((m) => /storyboard/.test(m));
   assert.match(planCall, /do not tone them down/); assert.match(planCall, /draw it explicitly/);
@@ -1269,7 +1269,7 @@ test('other characters: judged when you only say "her", and on Continue passages
 
 test('naked stays naked: an undressed outfit note overrides a planner that forgot (adults only)', async () => {
   const { dressFromOutfit } = await import('../netlify/functions/image.mjs');
-  assert.equal(dressFromOutfit('nude'), 'nude'); assert.equal(dressFromOutfit('towel'), 'covered'); assert.equal(dressFromOutfit('lingerie'), 'underwear'); assert.equal(dressFromOutfit('red dress'), null);
+  assert.equal(dressFromOutfit('nude'), 'nude'); assert.equal(dressFromOutfit('towel'), 'towel'); assert.equal(dressFromOutfit('under the sheets'), 'covered'); assert.equal(dressFromOutfit('lingerie'), 'underwear'); assert.equal(dressFromOutfit('red dress'), null);
   globalThis.planJson = { moment: 'x', people: [{ name: 'Mindy Knowles', dress: 'dressed', clothing: 'pink hoodie' }, { name: 'Theo Park', dress: 'dressed' }] };
   try {
     const cast = [{ name: 'Mindy Knowles', imagePrompt: '1girl, blonde hair, pink hoodie', outfit: 'nude' }, { name: 'Theo Park', imagePrompt: '1boy, school uniform', outfit: 'nude' }];
@@ -1642,4 +1642,33 @@ test('continuity in a turn: the fix lands in the saved passage and is reported',
     assert.deepEqual(done.continuity, ['Bianca already left']);
     assert.match(globalThis.continuityAsked[1].content, /Bianca went home/);
   } finally { globalThis.continuityReply = null; }
+});
+
+test('nude is respected: synonyms, the wardrobe beats a half-dressed plan, the base says it, outfit-role tags go, and a held-back picture says why', async () => {
+  const { dressFromOutfit } = await import('../netlify/functions/image.mjs');
+  assert.equal(dressFromOutfit('off-shoulder dress, bare shoulders'), null);
+  assert.equal(dressFromOutfit('nothing but a towel'), 'towel');
+  assert.equal(dressFromOutfit('wearing nothing but lingerie'), 'underwear');
+  assert.equal(dressFromOutfit('shirtless, jeans'), 'topless');
+  assert.equal(dressFromOutfit('jeans and a bra'), null);
+  assert.equal(dressFromOutfit('nothing'), 'nude');
+  const cast = [{ name: 'Mindy Knowles', imagePrompt: 'girl, maid, maid headdress, pink hair, black dress, white apron' }];
+  const base = { action: 'render', kind: 'scene', character: { name: 'Jake' }, protagonist: 'Jake', looks: { Jake: 'boy, short black hair, white t-shirt, jeans' }, spicy: true, ages: { 'Mindy Knowles': 22 } };
+  const people = (dress) => [{ name: 'Mindy Knowles', position: 'left', dress, clothing: 'black dress', pose: 'kneeling on bed', expression: 'blush' }, { name: 'Jake', position: 'right', dress: 'dressed', pose: 'standing' }];
+  for (const [dress, outfit] of [['partly', 'nude'], ['naked', '']]) {
+    calls = [];
+    const j = await (await image(req('/api/image', 'good', { ...base, nsfw: true, cast: [{ ...cast[0], ...(outfit ? { outfit } : {}) }], plan: { setting: 'bedroom', people: people(dress) } }))).json();
+    const p = JSON.parse(calls.find((c) => c.url.includes('generate-image')).opts.body);
+    assert.match(p.input, /^nsfw, 1girl, 1boy, nude, bedroom/, dress);
+    assert.doesNotMatch(p.input, /official art/);
+    const mindy = p.parameters.characterPrompts[0];
+    assert.match(mindy.prompt, /completely nude/); assert.doesNotMatch(mindy.prompt, /maid|apron|black dress/);
+    assert.match(mindy.uc, /^clothes, clothing/);
+    assert.equal(j.plan.people[0].dress, 'nude');
+  }
+  calls = [];
+  const off = await (await image(req('/api/image', 'good', { ...base, nsfw: false, cast, plan: { setting: 'bedroom', people: people('nude') } }))).json();
+  assert.equal(off.heldBack, 'pictures-off');
+  assert.match(off.prompt, /official art/);
+  assert.doesNotMatch(JSON.parse(calls.find((c) => c.url.includes('generate-image')).opts.body).parameters.characterPrompts[0].prompt, /nude|nipples/);
 });

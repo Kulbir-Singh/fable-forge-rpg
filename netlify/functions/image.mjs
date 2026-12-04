@@ -6,7 +6,7 @@
 // actually interact. A precise reference (your portrait) is only used when you're the only person drawn.
 import { env, json, verifyUser, naiHeaders, firstFileFromZip, naiChat, replyText } from '../lib/common.mjs';
 import { stripThink, sceneLine } from '../lib/game.mjs';
-import { characterCaption, countTags, planToPrompt, cleanPlan, SEX_TAGS, cleanPromptText, undress, cleanTags, isClose, applyFigure } from '../lib/art.mjs';
+import { characterCaption, countTags, planToPrompt, cleanPlan, SEX_TAGS, cleanPromptText, undress, cleanTags, isClose, applyFigure, DRESS_RANK, undressClothing } from '../lib/art.mjs';
 
 // NovelAI's V4.5 Full "Human Focus" preset (the API doesn't add presets itself), plus hands/anatomy/text
 const NEGATIVE = 'lowres, artistic error, film grain, scan artifacts, worst quality, bad quality, jpeg artifacts, very displeasing, chromatic aberration, dithering, halftone, screentone, ' +
@@ -35,12 +35,20 @@ export function wearOutfit(look, outfit) {
 }
 // what an outfit note means for the picture
 export function dressFromOutfit(o) {
-  const t = String(o || '').toLowerCase();
+  const t = String(o || '').toLowerCase().replace(/\s+/g, ' ').trim();
   if (!t) return null;
-  if (/\b(nude|naked|nothing|undressed|bare)\b/.test(t)) return 'nude';
-  if (/\b(towel|sheet|blanket|covers)\b/.test(t)) return 'covered';
-  if (/\btopless\b/.test(t)) return 'topless';
-  if (/\b(underwear|lingerie|bra|panties|boxers|briefs)\b/.test(t)) return 'underwear';
+  const COVER = /\b(?:towel|bath towel|bedsheet|sheets?|blanket|covers)\b/, UND = /\b(?:underwear|lingerie|bra|panties|boxers|briefs|thong|undies)\b/;
+  // "nothing but a towel", "naked except for her panties": the exception decides
+  const but = t.match(/\b(?:nothing|naked|nude)\s+(?:but|except(?: for)?|apart from|save for|other than)\s+(.+)$/);
+  if (but) return /\btowel\b/.test(but[1]) ? 'towel' : COVER.test(but[1]) ? 'covered' : UND.test(but[1]) && !/\b(?:shirt|skirt|pants|jeans|dress)\b/.test(but[1]) ? 'underwear' : 'nude';
+  if (/^nothing$|\b(?:nude|naked|unclothed|undressed|in the nude|birthday suit|stripped|nothing on|wearing nothing|completely bare|bare skin)\b/.test(t)) return 'nude';
+  if (/\btowel\b/.test(t)) return 'towel';
+  if (COVER.test(t)) return 'covered';
+  if (/\b(?:bottomless|pants off|panties off|naked from the waist down)\b/.test(t)) return 'bottomless';
+  if (/\b(?:topless|shirtless|bare[- ]chested|bare[- ]breasted|top off|shirt off|naked from the waist up)\b/.test(t)) return 'topless';
+  // underwear only when that's all they have on ("jeans and a bra" is described by its own tags)
+  if (UND.test(t) && !/\b(?:shirt|t-shirt|blouse|sweater|hoodie|jacket|coat|skirt|pants|trousers|jeans|shorts|dress|gown|uniform|suit)\b/.test(t)) return 'underwear';
+  if (/\b(?:unbuttoned|half[- ]dressed|half[- ]undressed|disheveled|dishevelled|shirt open|open shirt|hiked up|pulled down|undone)\b/.test(t)) return 'partly';
   return null;
 }
 const styleOf = (k) => ART_STYLES[k] || ART_STYLES.anime;
@@ -107,7 +115,7 @@ async function planShot({ character, moment, passage, cast, only, present = null
     '{"summary": "step 1", "moment": "one sentence: exactly what is happening", "setting": "tags: place, time of day, weather, key props", "camera": "tags: shot type and angle (e.g. cowboy shot, from side, close-up)", ' +
     '"moved": false, "lighting": "tags", "mood": "tags", "motion": "tags: movement in the frame (e.g. wind, floating hair, flying sweatdrops, motion lines, falling petals, steam) or empty", "natural": "one plain sentence describing the composition and who does what", ' +
     '"lines": [{"who": "name from people", "text": "their exact words", "how": "talk|shout|whisper|thought|shaky"}], ' +
-    '"people": [{"name": "", "position": "far left|left|center|right|far right", "gaze": "tags: where they look (e.g. looking at another, looking at viewer, looking away, eyes closed)", "dress": "dressed|partly|underwear|topless|nude|covered", "clothing": "tags: what they are wearing right now (empty if nude)", "pose": "tags: body language — posture, what the hands are doing, movement", "expression": "tags: the face — emotion, eyes, eyebrows, mouth, cheeks", "action": {"tag": "hug", "role": "source|target|mutual", "with": "name"} or null}]}\n' +
+    '"people": [{"name": "", "position": "far left|left|center|right|far right", "gaze": "tags: where they look (e.g. looking at another, looking at viewer, looking away, eyes closed)", "dress": "dressed|partly|underwear|topless|bottomless|towel|nude|covered", "clothing": "tags: what they are wearing right now (empty if nude)", "pose": "tags: body language — posture, what the hands are doing, movement", "expression": "tags: the face — emotion, eyes, eyebrows, mouth, cheeks", "action": {"tag": "hug", "role": "source|target|mutual", "with": "name"} or null}]}\n' +
     'State of dress: read the passage carefully — if someone has taken clothes off, been undressed, is in the shower, in bed under the sheets, in a towel or only in underwear, say so ("dress"), and list only what they still wear ("clothing"). Otherwise "dressed", with their current outfit. Keep track of what came off earlier in the passage. ' +
     (spicy ? '' : '') + 'Rules: only people from the allowed list, max 4, only those actually visible in this moment. Interactions use one shared action tag (e.g. hug, holding hands, pointing at another, grabbing another\'s wrist, slapping, kissing cheek, looking at another): the one doing it is "source", the one receiving it is "target", both doing it is "mutual". Put characters who face each other on opposite sides. FACES AND LIFE — this matters most: give every person a specific, vivid face that matches exactly what they feel at this instant in the passage, never a neutral one. "expression" = 4-6 tags covering the emotion plus eyes, eyebrows, mouth and cheeks, e.g. happy: smile, :d, open mouth, sparkling eyes, laughing; shy: blush, averting eyes, embarrassed, closed-mouth smile, nose blush; angry: furrowed brow, glaring, clenched teeth, v-shaped eyebrows, angry; sad: frown, downturned eyes, teary eyes, tears, trembling lips; surprised: wide-eyed, open mouth, raised eyebrows, surprised, constricted pupils; smug: smirk, half-closed eyes, raised eyebrow; nervous: sweatdrop, nervous smile, wavy mouth, flustered; tender: gentle smile, soft eyes, light blush; determined: serious, narrowed eyes, determined; aroused: heavy breathing, half-closed eyes, parted lips, blush, drooling. "pose" = 3-5 tags of body language that shows the feeling and the action: what the hands do (hand on own chest, hand to mouth, hands clasped, clenched fist, pointing, waving, reaching out, arms crossed, hand on hip, hand in hair), posture (leaning forward, leaning back, head tilt, slouching, turning around, mid-stride, jumping, looking back), and contact with others. Prefer candid, mid-action moments and dynamic angles over people standing stiffly facing the camera. "lines": the last one or two things said out loud (or clearly thought) at this moment, in story order, each by someone in "people" — use the exact words from the passage (trim to under 90 characters), and work out carefully who actually said each one ("you"/"I" lines belong to the protagonist); "how" is shout for yelling, whisper for whispering or murmuring, thought for unspoken thoughts, shaky for gasping/stammering/sobbing, otherwise talk. Empty list if nobody speaks. No physical appearance details (hair, eyes, body) — those are added separately. Tags are danbooru-style: specific, concrete, no sentences (e.g. "sitting on bed", "hand on another\'s cheek", "holding umbrella", "rain", "classroom", "night", "window"). Every tag must match the summary. Before answering, check: the right people are in "people" (nobody who has left, nobody who is only mentioned or remembered, everyone who is visibly there doing something); each person\'s hands are doing only one or two things a body can do at once; "dress" and "clothing" agree with the summary; the setting is the place they are in NOW.',
     nsfwGuide.trim() + (nsfwGuide ? '\n' : '') + (outfits ? `What they were last wearing: ${outfits}\n` : '') +
@@ -246,7 +254,7 @@ export default async (req) => {
     }
     if (action === 'plan') return json({ plan: keepPlace(await planShot({ character, moment: b.moment || description, passage: text, cast, only, present, adults, explicit: !!b.nsfw, place: scene.setting, record, sexes }), scene) });
 
-    let input, chars = [], plan = null;
+    let input, chars = [], plan = null, heldBack = null;
     if (kind === 'portrait') {
       const t = given ? clip(given, 1200) : (b.looks?.[character.name] || await appearanceTags(character));
       const c = characterCaption(applyFigure(t, { figure: b.figure, text: `${character.appearance || ''}`, adult: Number(ages[character.name]) >= 18 }));
@@ -287,9 +295,11 @@ export default async (req) => {
       const outfitOf = (n) => n === character.name ? character.outfit : cast.find((c) => c.name === n)?.outfit;
       for (const p of plan.people) {
         const d = dressFromOutfit(outfitOf(p.name));
-        if (d && (!p.dress || p.dress === 'dressed')) { p.dress = d; if (d !== 'partly') p.clothing = ''; }
-        else if (!d && CLOTHES.test(outfitOf(p.name) || '') && (!p.dress || p.dress === 'dressed')) p.clothing = ''; // the wardrobe already says what they wear
+        const now = p.dress || 'dressed';
+        if (d && (DRESS_RANK[d] ?? 0) > (DRESS_RANK[now] ?? 0) && !(['covered', 'towel'].includes(now) && d === 'nude')) { p.dress = d; if (d !== 'partly') p.clothing = undressClothing(p.clothing, d); }
+        else if (!d && CLOTHES.test(outfitOf(p.name) || '') && now === 'dressed') p.clothing = ''; // the wardrobe already says what they wear
       }
+      const wantedBare = plan.people.filter((p) => p.dress && !['dressed', 'partly'].includes(p.dress)).map((p) => p.name);
       for (const p of plan.people) if (!(Number(ages[p.name]) >= 18)) p.dress = 'dressed'; // anyone not a confirmed adult is always fully dressed
       if (!explicitOk) for (const p of plan.people) { // keep it safe: no undressing or sexual poses (adults out of their clothes are shown covered)
         const safe = (t) => String(t || '').split(',').map((x) => x.trim()).filter((x) => x && !/\b(?:nude|naked|topless|bottomless|lingerie|underwear|panties|bra|nipples?|sex|straddl\w*|spread legs|undress\w*|towel)\b/i.test(x)).join(', ');
@@ -297,11 +307,19 @@ export default async (req) => {
         if (p.dress !== 'dressed' && !(b.spicy && Number(ages[p.name]) >= 18)) p.dress = 'dressed';
       }
       if (plan.extra) plan.extra = cleanPromptText(plan.extra, { explicit: explicitOk, max: 400 });
+      if (wantedBare.length && !explicitOk) heldBack = !b.nsfw ? (b.spicy ? 'pictures-off' : 'not-spicy') : 'age';
       const built = planToPrompt(plan, looks, { nsfw: explicitOk, protagonist: character.name });
       chars = built.chars;
       // rating first, then who/what, then quality (the order NovelAI responds to best)
       const quality = `${plan.setting ? 'location, ' : ''}${QUALITY}`;
-      input = fitBudget(explicitOk ? `nsfw, ${built.base}, ${styleOf(b.artStyle).tags}, ${quality}` : `${built.base}, ${styleOf(b.artStyle).tags}, ${quality}`, chars);
+      // explicit: the state of dress goes in the base prompt too (V4.5 weighs the base heavily), and "official art"
+      // — almost always clothed promo art in its training data — is left out
+      const bareTag = !explicitOk ? '' : plan.people.some((p) => p.dress === 'nude') ? 'nude' : plan.people.some((p) => p.dress === 'topless') ? 'topless'
+        : plan.people.some((p) => p.dress === 'bottomless') ? 'bottomless' : plan.people.some((p) => p.dress === 'underwear') ? 'underwear' : '';
+      const styleTags = explicitOk ? styleOf(b.artStyle).tags.replace(/,?\s*official art/g, '') : styleOf(b.artStyle).tags;
+      // after "1girl, 1boy" (who's in it comes first), before the rest
+      const withBare = bareTag ? built.base.replace(/^((?:(?:\d\+?(?:girls?|boys?|others?)|solo|no humans),\s*)*)/i, `$1${bareTag}, `) : built.base;
+      input = fitBudget(explicitOk ? `nsfw, ${withBare}, ${styleTags}, ${quality}` : `${built.base}, ${styleTags}, ${quality}`, chars);
       if (!(chars.length === 1 && chars[0].name === character.name)) ref = null; // references blend into everyone
       if (plan.people.some((p) => p.dress && p.dress !== 'dressed')) ref = null; // the portrait reference would paint their usual clothes back on
       // the player edited the full prompt: use their text (still adults-only, still no banned tags)
@@ -319,7 +337,7 @@ export default async (req) => {
     const nsfw = !!b.nsfw && kind !== 'portrait' && shown.length > 0 && shown.every((n) => Number(ages[n]) >= 18);
     const out = await render({ input, chars, kind, ref, model, positions: true, nsfw, style: b.artStyle, seed: kind === 'portrait' ? null : Number.isInteger(b.seed) && b.seed >= 0 && b.seed < 4294967295 ? b.seed : scene.seed, tall: kind !== 'portrait' && tallShot(plan) });
     const notAdult = b.nsfw && kind !== 'portrait' ? shown.filter((n) => !(Number(ages[n]) >= 18)) : [];
-    return json({ ...out, nsfw, ...(notAdult.length ? { notAdult } : {}), prompt: input, plan, characters: chars.map((c) => ({ name: c.name, caption: c.caption, x: c.x })),
+    return json({ ...out, nsfw, ...(notAdult.length ? { notAdult } : {}), ...(heldBack ? { heldBack } : {}), prompt: input, plan, characters: chars.map((c) => ({ name: c.name, caption: c.caption, x: c.x })),
       who: kind === 'portrait' ? [character.name] : chars.map((c) => c.name),
       referenceNote: out.notes.find((n) => n.startsWith('Reference')) || null, modelNote: out.notes.find((n) => n.startsWith('V5')) || null });
   } catch (e) {
