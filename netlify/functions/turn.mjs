@@ -6,7 +6,7 @@ import { env, json, verifyUser, rollSecret, naiHeaders, naiChat, replyText } fro
 import { readScene } from '../lib/scene.mjs';
 import { resolveRoll, signRoll, verifyRoll, maybeEvent, storyEvent, RANDOM_EVENT_CHANCE, buildSystem, instructionFor, buildMessages, chapterGuide, sceneGuide,
   parseSegment, keywordChanges, pickTrait, talkDifficulty, d, involvedCharacters, sanitizeJudgement, fallbackChanges,
-  judgeMessages, ledgerMessages, sanitizeLedger, optionsMessages, findTrait, actingCharacters, sceneCast, castMoves, resolveCast, presenceMessages, presenceNeeded, sanitizePresence, sceneStartCast, HEAT, PACE, momentInstruction, inferAge, momentEvent, intimateDifficulty, isAdult, STYLES, bonusEvent, easterEgg, BONUS_CHANCE, dreamInstruction, initiativeEvent } from '../lib/game.mjs';
+  judgeMessages, ledgerMessages, sanitizeLedger, optionsMessages, findTrait, actingCharacters, sceneCast, castMoves, resolveCast, presenceMessages, presenceNeeded, sanitizePresence, sceneStartCast, HEAT, PACE, momentInstruction, inferAge, momentEvent, intimateDifficulty, isAdult, STYLES, bonusEvent, easterEgg, BONUS_CHANCE, dreamInstruction, initiativeEvent , continuityMessages, applyFixes } from '../lib/game.mjs';
 
 // Cut a passage back to its last complete sentence (and drop a half-written [[tag]]).
 export function trimToSentence(text) {
@@ -35,6 +35,9 @@ export default async (req) => {
   const history = arr(b.history).filter((h) => h && typeof h === 'object' && (typeof h.text === 'string' || typeof h.text === 'number'))
     .map((h) => ({ ...h, role: h.role === 'user' || h.role === 'player' ? h.role : 'assistant', text: String(h.text) }));
   const authorsNote = typeof b.authorsNote === 'string' ? b.authorsNote : '';
+  const facts = arr(b.facts).map((f) => String(f).trim().slice(0, 200)).filter(Boolean).slice(0, 25);
+  // surprises and bonus events only at natural breaks (Continue, a scene change, a quiet moment) — never mid-conversation
+  const naturalBreak = mode === 'continue' || b.naturalBreak === true;
   const sceneState = b.sceneState && typeof b.sceneState === 'object' ? b.sceneState : null;
   // the chapter plan's events still to happen, for the bookkeeper to tick off
   const planBeats = mode !== 'dream' && b.chapterPlan && Array.isArray(b.chapterPlan.beats) && b.chapterPlan.beats.length
@@ -75,7 +78,7 @@ export default async (req) => {
     else if (partners.length && !pace && !['afterglow', 'end', 'fade'].includes(b.moment.step) && d(100) <= Math.max(0, Math.min(60, Number(b.moment.surprise ?? 25)))) {
       const ev = momentEvent({ partners, cast, stage: b.moment.stage }); // something happens in the moment
       if (ev) ({ label: event, detail: eventDetail } = ev);
-    } else if (d(100) <= Number(env('EVENT_CHANCE', String(RANDOM_EVENT_CHANCE)))) {
+    } else if (naturalBreak && !pace && d(100) <= Number(env('EVENT_CHANCE', String(RANDOM_EVENT_CHANCE)))) {
       const ev = storyEvent({ cast, lore, plan: b.chapterPlan && typeof b.chapterPlan === 'object' ? b.chapterPlan : null }); // a surprise that grows out of this story (and this chapter)
       if (ev) ({ label: event, detail: eventDetail } = ev);
     }
@@ -87,7 +90,7 @@ export default async (req) => {
     }
     // easter eggs (a hidden phrase, a special day) and, now and then, a small bonus
     const atClimax = Array.isArray(b.chapterPlan?.beats) && b.chapterPlan.beats.length && b.chapterPlan.beats.every((x) => x?.done);
-    if (!('event' in b) && !event && !b.resume && !partners.length && !atClimax) {
+    if (!('event' in b) && !event && !b.resume && !partners.length && !atClimax && naturalBreak) {
       if (d(100) <= Number(env('BONUS_CHANCE', String(BONUS_CHANCE)))) {
         const bonus = bonusEvent({ traits, cast });
         if (bonus) { ({ label: event, detail: eventDetail } = bonus); reward = bonus.reward; }
@@ -116,7 +119,7 @@ export default async (req) => {
     }
   }
 
-  const system = buildSystem({ character, traits, lore, spice });
+  const system = buildSystem({ character, traits, lore, spice, facts });
   const introduce = Array.isArray(b.introduce) ? b.introduce.map(String) : [];
   // every Do/Talk/roll that involves a character changes the protagonist AND that character
   const involved = mode === 'act' ? involvedCharacters(input, talkTo, lore)
@@ -157,7 +160,7 @@ export default async (req) => {
     body: JSON.stringify({
       model: env('NOVELAI_MODEL', 'glm-4-6'),
       messages, stream: true, max_tokens: maxTokens,
-      temperature: Number(env('NOVELAI_TEMPERATURE', '0.9')), top_p: 0.95,
+      temperature: Number(env('NOVELAI_TEMPERATURE', '0.75')), top_p: 0.95,
     }),
   }, { priority: 3, tag: 'narrate' });
   if (!ai.ok || !ai.body) {
@@ -247,6 +250,18 @@ export default async (req) => {
               ? ledgerMessages({ protagonist: character.name, heroOutfit: String(character.outfit || '').slice(0, 160), beats: planBeats, state: mode === 'dream' ? null : sceneState || {}, surprise: event && !/^\p{Extended_Pictographic}/u.test(event) ? event : '', cast, passage: seg.narrative, action: mode === 'roll' ? roll?.reason : input, judge: judging ? { traits: needTrait() ? traits : [], lore, names: needNpc(), optional: mode === 'continue' } : null })
               : judgeMessages({ input: mode === 'roll' ? roll?.reason : input, narrative: seg.narrative, roll, traits, lore, names: needNpc() }) }),
         }, { priority: 2, tag: 'ledger' }).catch((e) => ({ ok: false, error: e })) : null;
+        const continuityP = b.continuity !== false && seg.narrative && ['act', 'continue', 'roll'].includes(mode) ? (async () => {
+          try {
+            const r = await naiChat({ method: 'POST', headers: naiHeaders(), signal: deadline(22000),
+              body: JSON.stringify({ model: env('NOVELAI_MODEL', 'glm-4-6'), max_tokens: 700, temperature: 0.1,
+                messages: continuityMessages({ passage: seg.narrative, facts, memory: String(character.memory || ''), state: sceneState, protagonist: character.name,
+                  here: baseCast.filter((c) => c.present).map((c) => c.name), away: baseCast.filter((c) => !c.present).map((c) => c.name),
+                  previous: [...history].reverse().find((h) => h.role === 'assistant')?.text || '' }) }) }, { priority: 2, tag: 'continuity' });
+            if (!r.ok) return null;
+            const m = replyText(await r.json()).replace(/<think>[\s\S]*?<\/think>/gi, '').match(/\{[\s\S]*\}/);
+            return m ? JSON.parse(m[0]) : null;
+          } catch { return null; }
+        })() : null;
         const presenceP = trackCast && seg.narrative && baseCast.length
           && presenceNeeded({ cast: baseCast, passage: seg.narrative, action: actionText, scene: seg.scene, marks: seg.castMarks }) ? (async () => {
           try {
@@ -357,7 +372,10 @@ export default async (req) => {
         // arrived during it), or the one you spoke to directly — never someone merely mentioned or remembered
         const inScene = new Set([...cast.filter((c) => c.present).map((c) => c.name), ...(seg.scene?.present || []), ...(castUpdate.entered || []), ...(talkTo ? [talkTo] : [])]);
         for (const n of Object.keys(npcTraitChanges)) if (!inScene.has(n)) delete npcTraitChanges[n];
-        send({ type: 'done', narrative: seg.narrative, ...(cut ? { cut: true } : {}), ...(reward ? { reward } : {}), ...(roll?.luck ? { usedLuck: true } : {}), rollRequest: seg.rollRequest, traitChanges, npcChanges, ...(Object.keys(npcTraitChanges).length ? { npcTraitChanges } : {}), involved: affected, source,
+        // continuity: clear contradictions fixed sentence by sentence before the passage is saved
+        let continuityFixed = [];
+        if (continuityP) { const cj = await continuityP; if (cj) { const fx = applyFixes(seg.narrative, cj); if (fx.fixed.length) { seg.narrative = fx.text; continuityFixed = fx.fixed; } } }
+        send({ type: 'done', narrative: seg.narrative, ...(continuityFixed.length ? { continuity: continuityFixed } : {}), ...(cut ? { cut: true } : {}), ...(reward ? { reward } : {}), ...(roll?.luck ? { usedLuck: true } : {}), rollRequest: seg.rollRequest, traitChanges, npcChanges, ...(Object.keys(npcTraitChanges).length ? { npcTraitChanges } : {}), involved: affected, source,
           cast: castUpdate, scene, outfits: seg.outfits, ...(spice && spice.heat !== 'fade' && seg.moment ? { moment: seg.moment } : {}), ...(spice && spice.heat !== 'fade' && seg.actions?.length ? { actions: seg.actions } : {}) });
       } catch (e) {
         if (upstream.signal.aborted) return; // player cancelled

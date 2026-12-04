@@ -65,7 +65,9 @@ const settings = {
   set spacing(v) { try { localStorage.setItem('ff_spacing', v); } catch {} },
   get theme() { try { return localStorage.getItem('ff_theme') || 'dark'; } catch { return 'dark'; } },
   set theme(v) { try { localStorage.setItem('ff_theme', v); } catch {} },
-  get surprise() { try { const v = localStorage.getItem('ff_surprise'); return v == null ? 20 : Number(v); } catch { return 20; } },
+  get surprise() { try { const v = localStorage.getItem('ff_surprise'); return v == null ? 10 : Number(v); } catch { return 10; } },
+  get continuity() { try { return localStorage.getItem('ff_continuity') !== 'off'; } catch { return true; } },
+  set continuity(v) { try { localStorage.setItem('ff_continuity', v ? 'on' : 'off'); } catch {} },
   set surprise(v) { try { localStorage.setItem('ff_surprise', String(v)); } catch {} },
   get ttsEngine() { try { return localStorage.getItem('ff_tts') || 'novelai'; } catch { return 'novelai'; } },
   set ttsEngine(v) { try { localStorage.setItem('ff_tts', v); } catch {} },
@@ -1595,7 +1597,7 @@ async function runTurn(mode, opts = {}) {
         method: 'POST', headers: authHeaders(), signal: S.abort.signal,
         body: JSON.stringify({
           mode, input, request: opts.request, fixedRoll: opts.fixedRoll, talkTo: opts.talkTo,
-          surpriseChance: settings.surprise, noSurprise: !!opts.noSurprise,
+          surpriseChance: settings.surprise, noSurprise: !!opts.noSurprise, facts: storyFacts(), naturalBreak: naturalBreak(), continuity: settings.continuity,
           ...(settings.chapters && chronicle()?.plan && mode !== 'dream' ? { chapterPlan: chronicle().plan } : {}),
           trackCast: settings.trackCast, cast: npcs().map((l) => ({ name: l.name, present: !!l.present || (opts.introduce || []).includes(l.name) || opts.talkTo === l.name,
             sex: guessSex(l.imagePrompt, l.text), keys: (l.keys || []).filter((k) => k && k.toLowerCase() !== l.name.toLowerCase()).slice(0, 5), ...(sendOutfit(l.outfit) ? { outfit: l.outfit } : {}) })),
@@ -1698,6 +1700,7 @@ async function runTurn(mode, opts = {}) {
       .insert({ character_id: S.char.id, role: 'narrator', ciphertext: en.ct, iv: en.iv, roll: meta }).select().single();
     if (ne) throw ne;
     const narr = { ...nm, meta, text: done.narrative };
+    if (done.continuity?.length) S.notice = `🧩 Continuity fixed: ${done.continuity.join('; ')}`;
     S.messages.push(narr);
     // whoever you talked to or brought in joins first, so an exit in this same passage still sends them away
     if (!done.scene) await setPresent([...(opts.introduce || []), ...(opts.talkTo ? [opts.talkTo] : [])].filter((n) => !(done.cast?.left || []).includes(n)), true);
@@ -3700,6 +3703,7 @@ async function writeChapter({ manual = false } = {}) {
     }
     S.notice = `📖 Chapter ${next.length}: “${next.at(-1).title}” added to the Chronicle.`;
     achieve('chapter');
+    autoMemory(); // in the background: Memory catches up with the chapter that just closed
     if (settings.chapters) setTimeout(() => planNextChapter().catch(() => {}), 500); // therefore… the next chapter grows out of this one
   } catch (e) { if (manual) S.error = `Couldn’t write the chapter: ${e.message}`; }
   finally { chapterBusy = false; }
@@ -4014,6 +4018,20 @@ async function paintNpc(e) {
 // person present is doing, the open threads (kept in the Chronicle entry) — plus who is present and what everyone wears
 // (kept with each character). Every passage saves a snapshot of all of it first, so Undo and Retry roll the scene back too.
 const sceneState = () => chronicle()?.state || null;
+// 📌 Facts: canon the narrator must never contradict (kept, encrypted, in the Chronicle)
+const storyFacts = () => (chronicle()?.facts || []).filter(Boolean);
+async function setFacts(list) {
+  const ch = chronicle() || { name: 'Chronicle', kind: 'other', keys: [], enabled: true, alwaysOn: true, chronicle: true, chapters: [], text: chronicleText([]) };
+  await persistLore({ ...ch, facts: list.map((f) => String(f).trim().slice(0, 200)).filter(Boolean).slice(0, 25) });
+}
+// a quiet moment: the last passage didn't end mid-conversation (or the scene just changed)
+function naturalBreak() {
+  const last = [...S.messages].reverse().find((m) => m.role === 'narrator');
+  if (!last) return true;
+  if (last.meta?.scene) return true;
+  const tail = String(last.text || '').trim().split(/\n+/).filter(Boolean).at(-1) || '';
+  return !/["“”]/.test(tail) && !S.talkTo;
+}
 async function setSceneState(next) {
   const ch = chronicle() || { name: 'Chronicle', kind: 'other', keys: [], enabled: true, alwaysOn: true, chronicle: true, chapters: [], text: chronicleText([]) };
   await persistLore({ ...ch, state: next });
@@ -4483,6 +4501,13 @@ function drawWorld() {
         h('button', { class: 'ghost', onclick: () => saveField('authors_note', 'anote', "Author's note") }, 'Save'),
         h('button', { class: 'ghost', disabled: !!S.writingNote, onclick: writeAuthorsNote }, S.writingNote ? '✦ Writing…' : '✦ Write it for me')),
       h('p', { class: 'muted small' }, '✦ writes the story-wide note (tone, pacing, style). Check it, edit it, then Save.')),
+    fold('w_facts', 'card sect', `📌 Facts (${storyFacts().length})`, false,
+      h('p', { class: 'muted small' }, 'Things that are true in this story and must never be contradicted — the narrator always gets them, and each new passage is checked against them.'),
+      ...storyFacts().map((f, i) => h('div', { class: 'row factrow' }, h('span', { class: 'grow' }, `• ${f}`),
+        h('button', { class: 'ghost small', 'aria-label': 'Remove fact', onclick: async () => { try { await setFacts(storyFacts().filter((_, j) => j !== i)); draw(); } catch (e) { fail(e); } } }, '✕'))),
+      h('div', { class: 'row' }, h('input', { id: 'newfact', class: 'grow', placeholder: 'e.g. Mindy doesn’t know about the bet', maxlength: 200,
+        onkeydown: (e) => { if (e.key === 'Enter') document.getElementById('addfact')?.click(); } }),
+        h('button', { id: 'addfact', class: 'ghost', onclick: async () => { const v = val('newfact').trim(); if (!v) return; try { await setFacts([...storyFacts(), v]); const el = document.getElementById('newfact'); if (el) el.value = ''; S.notice = '📌 Fact added.'; draw(); } catch (e) { fail(e); } } }, '＋ Add'))),
     npcs().length ? fold('w_chars', 'card sect', `🎭 Character notes${castNoteOn() ? ` (${nNotes}/${npcs().length})` : ' — off'}`, false,
       h('label', { class: 'muted small block' }, h('input', { type: 'checkbox', checked: castNoteOn(), onchange: (e) => { try { localStorage.setItem('ff_castnote', e.target.checked ? 'on' : 'off'); } catch {} draw(); } }),
         ' Play each character from their own note (or, if empty, from their traits and how they talk)'),
@@ -4988,6 +5013,9 @@ function settingsSheet() {
     h('select', { id: 'surprise', onchange: (e) => { settings.surprise = Number(e.target.value); S.notice = 'Dice setting saved.'; draw(); } },
       ...[[0, 'Never — only when the narrator asks'], [10, 'Rarely (about 1 in 10)'], [20, 'Sometimes (about 1 in 5)'], [35, 'Often (about 1 in 3)'], [50, 'Very often (about 1 in 2)']]
         .map(([v, l]) => h('option', { value: v, selected: settings.surprise === v }, l))),
+    h('h3', {}, 'Consistency'),
+    h('label', { class: 'muted small block' }, h('input', { type: 'checkbox', checked: settings.continuity, onchange: (e) => { settings.continuity = e.target.checked; } }),
+      ' 🧩 Continuity check — each passage is checked against 📌 Facts, Memory and who’s here; clear contradictions are fixed before it’s saved'),
     h('h3', {}, 'Characters'),
     h('label', { class: 'muted small block' }, h('input', { type: 'checkbox', checked: settings.trackCast, onchange: (e) => { settings.trackCast = e.target.checked; } }),
       'Track the cast automatically — notice who enters and leaves, and create a profile (summary, stats, image prompt) for new named characters'),
@@ -5357,6 +5385,26 @@ function galleryCard() {
 }
 
 // ---------- memory auto-update ----------
+// 🧠 Memory keeps itself up to date at each chapter end. It starts from what's there (your own edits included)
+// and only changes what the story changed. Quiet: no draft to review, a short notice when done.
+async function autoMemory() {
+  if (S.memoryBusy || !S.char || !S.messages.length) return;
+  S.memoryBusy = true;
+  const charId = S.char.id;
+  try {
+    const res = await aiFetch('/api/summarize', { method: 'POST', headers: authHeaders(), body: JSON.stringify({
+      memory: S.char.memory || '', protagonist: S.char.name, cast: npcs().map((l) => l.name), facts: storyFacts(),
+      story: S.messages.slice(-80).map((m) => (m.role === 'player' && m.meta?.kind !== 'story' ? `[${S.char.name}] ${m.text}` : m.text)) }) });
+    const j = await res.json().catch(() => ({}));
+    if (!res.ok || !j.memory || S.char?.id !== charId) return;
+    const e = await encrypt(S.key, j.memory);
+    const { error } = await S.sb.from('characters').update({ memory_ct: e.ct, memory_iv: e.iv }).eq('id', charId);
+    if (error) throw error;
+    S.char.memory = j.memory;
+    if (!S.notice) { S.notice = '🧠 Memory updated from the last chapter.'; syncToast(); }
+  } catch { /* it tries again at the next chapter */ }
+  finally { S.memoryBusy = false; }
+}
 async function updateMemory(btn) {
   btn.disabled = true; const label = btn.textContent; btn.textContent = '✦ Summarizing…';
   try {

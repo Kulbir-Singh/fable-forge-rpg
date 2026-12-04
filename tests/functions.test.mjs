@@ -69,6 +69,10 @@ const mockFetch = async (url, opts = {}) => {
       if (globalThis.judgeFail) return new Response('busy', { status: 503 });
       return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify(globalThis.judgeReply || {}) } }] }));
     }
+    if (sys.startsWith('You are a continuity editor')) {
+      globalThis.continuityAsked = body.messages;
+      return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify(globalThis.continuityReply || { fixes: [] }) } }] }));
+    }
     if (sys.includes('You edit the shot plan') && globalThis.reviseJson) { globalThis.reviseSeen = body.messages.map((m) => m.content).join('\n');
       return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify(globalThis.reviseJson) } }] })); }
     if (sys.includes('storyboard artist') && globalThis.planJson)
@@ -376,7 +380,7 @@ test('cast tracking: entrances, exits and new characters with profiles — in th
     traits: tr, lore, cast, surpriseChance: 0, character: { name: 'Janice' } })));
   const done = ev.at(-1);
   globalThis.ledgerReply = null;
-  const chatCalls = calls.filter((c) => c.url.includes('chat') && !/^You are the narrator/.test(JSON.parse(c.opts.body).messages[0].content) && !JSON.parse(c.opts.body).messages[0].content.includes('scene continuity'));
+  const chatCalls = calls.filter((c) => c.url.includes('chat') && !/^You are the narrator/.test(JSON.parse(c.opts.body).messages[0].content) && !JSON.parse(c.opts.body).messages[0].content.includes('scene continuity') && !JSON.parse(c.opts.body).messages[0].content.startsWith('You are a continuity editor'));
   assert.equal(chatCalls.length, 1, 'one bookkeeping call does both jobs');
   assert.match(globalThis.ledgerAsked[0].content, /Also include "traits"/);
   assert.match(globalThis.ledgerAsked[1].content, /- Bianca Ruiz \(in the scene\)\n- Mindy Knowles\n- Captain Vale/);
@@ -1613,4 +1617,29 @@ test('brainstorm 🔞: adults-only spicy prompt, missing ages become adult, anyo
   ev = await readEvents(await brainstorm(req('/api/brainstorm', 'good', { idea: 'A steamy office story with my boss.', nsfw: true, count: 1 })));
   assert.ok(!ev.some((e) => e.type === 'done'));
   assert.match(ev.find((e) => e.type === 'error').error, /only include adults/);
+});
+
+test('continuity: a clear contradiction is fixed sentence by sentence; facts reach the narrator; surprises wait for a break', async () => {
+  const { applyFixes, continuityMessages, buildSystem } = await import('../netlify/lib/game.mjs');
+  const p = 'Mindy laughs. Bianca leans in and whispers, "Told you." The rain keeps falling.';
+  const r = applyFixes(p, { fixes: [{ find: 'Bianca leans in and whispers, "Told you."', replace: 'Mindy leans in and whispers, "Told you."', why: 'Bianca left earlier' },
+    { find: 'not in the passage', replace: 'x', why: 'ignored' }, { find: 'The rain keeps falling.', replace: 'The rain keeps falling.', why: 'no change' }] });
+  assert.equal(r.text, 'Mindy laughs. Mindy leans in and whispers, "Told you." The rain keeps falling.');
+  assert.deepEqual(r.fixed, ['Bianca left earlier']);
+  const m = continuityMessages({ passage: p, facts: ['Bianca went home at 9pm'], here: ['Mindy'], away: ['Bianca'], protagonist: 'Jake' });
+  assert.match(m[1].content, /Not here: Bianca/); assert.match(m[1].content, /Bianca went home/);
+  assert.match(buildSystem({ character: { name: 'Jake' }, facts: ['It is Friday night'] }), /FACTS — canon[\s\S]*It is Friday night/);
+});
+
+test('continuity in a turn: the fix lands in the saved passage and is reported', async () => {
+  scripted = 'Mindy laughs. Bianca leans in and whispers, "Told you." The rain keeps falling.'; calls = [];
+  globalThis.continuityReply = { fixes: [{ find: 'Bianca leans in and whispers, "Told you."', replace: 'Mindy leans in and whispers, "Told you."', why: 'Bianca already left' }] };
+  try {
+    const ev = await readEvents(await turn(req('/api/turn', 'good', { mode: 'continue', character: { name: 'Jake' }, surpriseChance: 0, event: null, facts: ['Bianca went home'],
+      lore: [{ npc: 'Mindy Lee', name: 'Mindy Lee', keys: ['Mindy'], present: true, text: 'x' }, { npc: 'Bianca Ruiz', name: 'Bianca Ruiz', keys: ['Bianca'], present: false, text: 'y' }] })));
+    const done = ev.at(-1);
+    assert.equal(done.narrative, 'Mindy laughs. Mindy leans in and whispers, "Told you." The rain keeps falling.');
+    assert.deepEqual(done.continuity, ['Bianca already left']);
+    assert.match(globalThis.continuityAsked[1].content, /Bianca went home/);
+  } finally { globalThis.continuityReply = null; }
 });

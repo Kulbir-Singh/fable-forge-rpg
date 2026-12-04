@@ -308,7 +308,7 @@ export function momentEvent({ partners = [], cast = [], stage = 'heated' } = {},
   return null;
 }
 
-export function buildSystem({ character = {}, traits = [], lore = [], spice = null }) {
+export function buildSystem({ character = {}, traits = [], lore = [], spice = null, facts = [] }) {
   const traitLines = traits.map((t) =>
     `- ${clip(t.name, 40)} (${t.value}/20)${t.description ? `: ${clip(t.description, 160)}` : ''}`).join('\n');
   const statLine = (st) => Object.entries(st || {}).slice(0, 30).map(([k, v]) => `${clip(k, 40)} ${Number(v)}`).join(', ');
@@ -322,6 +322,7 @@ export function buildSystem({ character = {}, traits = [], lore = [], spice = nu
     `Lines starting with ">" are the player's own words for what the protagonist does or says. In them "I", "me", "my" and "we" mean the protagonist (and companions) — narrate those as "you"/"your". But "you" inside the player's line means whoever the protagonist is speaking to, never the protagonist. Anything in quotes is said aloud exactly as written, first person kept ("I want you" stays "I want you").`,
     character.appearance ? `Appearance: ${clip(character.appearance, 800)}` : '',
     character.backstory ? `Backstory: ${clip(character.backstory, 2000)}` : '',
+    facts.length ? `📌 FACTS — canon set by the player. Never contradict them; the story must stay consistent with every one:\n${facts.map((f) => `- ${clip(f, 200)}`).join('\n')}` : '',
     character.memory ? `Memory (important facts so far):\n${clip(character.memory, 4000)}` : '',
     loreText ? `World lore relevant right now:\n${loreText}` : '',
     onStage.length ? `Characters currently in the scene with the protagonist: ${onStage.map((n) => clip(n, 60)).join(', ')}. Keep them involved — they act, react and speak according to their descriptions and stats.` : '',
@@ -961,4 +962,37 @@ export function sceneStartCast(cast = [], named = [], protagonist = '') {
   const here = new Set();
   for (const n of named) { if (norm2(n) === norm2(protagonist)) continue; const c = matchCast(n, cast); if (c) here.add(c.name); }
   return cast.map((c) => ({ ...c, present: here.has(c.name) }));
+}
+
+
+// ---------- continuity check ----------
+// Runs alongside the bookkeeper after each passage: compares it with the facts, Memory, the scene record and who is
+// (and isn't) here, and returns at most 3 sentence-level fixes for clear contradictions. Style and choices are never touched.
+export function continuityMessages({ passage, facts = [], memory = '', state = null, here = [], away = [], previous = '', protagonist = '' }) {
+  return [
+    { role: 'system', content: 'You are a continuity editor for an interactive story. Find only CLEAR contradictions between the NEW passage and the established record: ' +
+      'someone acting or speaking who is not in the scene (and does not arrive in the passage), a dead or absent person present, the wrong place or time of day, clothing that contradicts what they had on with no change shown, ' +
+      'a fact or Memory item contradicted, someone knowing something they could not know, a name mixed up. Ignore style, pacing, word choice and anything merely new (new events are fine). ' +
+      'For each problem give the EXACT sentence from the passage (copied character for character) and a corrected sentence that changes as little as possible. ' +
+      'Reply with JSON only: {"fixes": [{"find": "exact sentence", "replace": "corrected sentence", "why": "3-8 words"}]} — at most 3, or {"fixes": []} when it is consistent (the usual case).' },
+    { role: 'user', content: [
+      facts.length ? `Facts (canon):\n${facts.map((f) => `- ${clip(f, 200)}`).join('\n')}` : '',
+      memory ? `Memory:\n${clip(memory, 2500)}` : '',
+      state ? `Scene record before the passage: ${sceneLine(state)}` : '',
+      `In the scene before the passage: ${[protagonist, ...here].filter(Boolean).join(', ') || 'the protagonist'}.${away.length ? ` Not here: ${away.slice(0, 20).join(', ')}.` : ''}`,
+      previous ? `End of the previous passage:\n…${clip(previous, 1200)}` : '',
+      `NEW passage:\n${clip(passage, 6000)}`, 'Check it. /nothink'].filter(Boolean).join('\n\n') },
+  ];
+}
+export function applyFixes(passage, j) {
+  let text = String(passage || ''); const done = [];
+  for (const f of (Array.isArray(j?.fixes) ? j.fixes : []).slice(0, 3)) {
+    const find = String(f?.find || '').trim(), rep = String(f?.replace || '').trim();
+    if (find.length < 8 || !rep || find === rep || rep.length > find.length * 2 + 80) continue;
+    const at = text.indexOf(find);
+    if (at < 0 || text.indexOf(find, at + 1) >= 0) continue; // must match exactly once
+    text = text.slice(0, at) + rep + text.slice(at + find.length);
+    done.push(clip(f.why || 'continuity', 60));
+  }
+  return { text, fixed: done };
 }
