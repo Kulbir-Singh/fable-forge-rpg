@@ -3017,6 +3017,25 @@ async function kokoroReady() {
   catch (e) { S.kokoro = { state: 'error', error: e.message }; throw e; }
   finally { syncKokoro(); }
 }
+// 🔊 Voice clips are made once and kept: replaying a line or a voice message is instant, even after reopening the app.
+// In memory for this visit, and in the browser's cache on this device (the clips are only stored here, never uploaded).
+const voiceMem = new Map();
+async function voiceKeyHash(parts) {
+  const data = new TextEncoder().encode(JSON.stringify(parts));
+  return [...new Uint8Array(await crypto.subtle.digest('SHA-256', data))].slice(0, 16).map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+async function cachedVoice(parts, make) {
+  const key = await voiceKeyHash(parts);
+  if (voiceMem.has(key)) { const b = voiceMem.get(key); voiceMem.delete(key); voiceMem.set(key, b); return b; }
+  const url = `/__voice/${key}`;
+  let cache = null;
+  try { cache = await caches.open('ff-voice-v1'); const hit = await cache.match(url); if (hit) { const b = await hit.blob(); remember(key, b); return b; } } catch {}
+  const blob = await make();
+  remember(key, blob);
+  if (cache) cache.put(url, new Response(blob, { headers: { 'content-type': blob.type || 'audio/wav' } })).catch(() => {});
+  return blob;
+  function remember(k, b) { voiceMem.set(k, b); while (voiceMem.size > 80) voiceMem.delete(voiceMem.keys().next().value); }
+}
 async function kokoroBlob(text, voice, speed = 1) {
   await kokoroReady();
   const { buf } = await kCall({ op: 'speak', text, voice, speed });
@@ -3126,7 +3145,7 @@ async function readAloud(text, { only } = {}) {
   const voiceId = (who) => engine === 'kokoro' ? voiceKey(who).kokoro : voiceKey(who).seed;
   // Kokoro reads at most ~500 phonemes at a time; the very first piece is kept short so reading starts sooner
   const plan = speechPlan(segs, (who) => JSON.stringify([who, voiceId(who)]), engine === 'kokoro' ? 320 : 900);
-  if (plan[0] && plan[0].text.length > 170) {
+  if (!only && plan[0] && plan[0].text.length > 170) { // (a single character's message is made ahead and cached whole)
     const m = plan[0].text.slice(40).match(/[.!?…]["”’)]*\s/);
     if (m) { const at = 40 + m.index + m[0].length; plan.splice(0, 1, { ...plan[0], text: plan[0].text.slice(0, at).trim() }, { ...plan[0], text: plan[0].text.slice(at).trim() }); }
   }
@@ -3146,7 +3165,9 @@ async function readAloud(text, { only } = {}) {
     });
     const check = setInterval(() => { if (token !== speakToken) { clearInterval(check); resolve(); } }, 300);
   });
-  const blobOf = (p) => engine === 'kokoro' ? kokoroBlob(p.text, voiceId(p.who), tuneOf(p.who).speed) : fetchVoiceBlob(p.text, voiceId(p.who));
+  const blobOf = (p) => engine === 'kokoro'
+    ? cachedVoice(['kokoro', voiceId(p.who), tuneOf(p.who).speed, p.text], () => kokoroBlob(p.text, voiceId(p.who), tuneOf(p.who).speed))
+    : cachedVoice(['nai', voiceId(p.who), p.text], () => fetchVoiceBlob(p.text, voiceId(p.who)));
   try {
     if (engine === 'device') await onDevice(0);
     else {
@@ -4272,6 +4293,7 @@ async function sendText() {
         if (!open) S.notice = `📱 ${e.name.split(/\s+/)[0]} sent ${j.voice ? 'a voice message' : 'a photo'}`;
         draw(); scrollThread();
         if (j.photo) paintTextPhoto(e.name, item.t, j.photo); // in the background; the bubble shows "sending a photo…"
+        if (j.voice) prepareVoice(j.voice, e.name);
       }
     }
   } catch (err) { fail(err); }
@@ -4311,6 +4333,17 @@ async function syncStoryTexts(list) {
     const { id, ...rest } = e;
     await persistLore({ id, ...rest, texts: [...(e.texts || []), { from: x.from, text: x.text, t, n, story: true }].slice(-80), textsRead: Math.max(e.textsRead || 0, t) });
   }
+}
+// make a character's clip ahead of time (same cache readAloud uses), quietly
+function prepareVoice(text, who) {
+  try {
+    const engine = settings.ttsEngine; if (engine === 'device') return;
+    const k = voiceKey(who), id = engine === 'kokoro' ? k.kokoro : k.seed;
+    // the same pieces readAloud will ask for, so the cache matches
+    for (const p of speechPlan([{ text, who }], (w) => JSON.stringify([w, id]), engine === 'kokoro' ? 320 : 900))
+      (engine === 'kokoro' ? cachedVoice(['kokoro', id, tuneOf(who).speed, p.text], () => kokoroBlob(p.text, id, tuneOf(who).speed))
+        : cachedVoice(['nai', id, p.text], () => fetchVoiceBlob(p.text, id))).catch(() => {});
+  } catch {}
 }
 const voiceSecs = (t) => Math.max(2, Math.round(String(t).split(/\s+/).length / 2.6));
 function textBubble(m, e) {
