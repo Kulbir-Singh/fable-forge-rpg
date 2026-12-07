@@ -1745,3 +1745,21 @@ test('🚫 no "God": the narrator is told, and anything that slips through is re
   assert.deepEqual(j.replies, ['gosh i miss u', 'for crying out loud text back']);
   globalThis.textReply = null;
 });
+
+test('chapter wishes: the player says what they want and the plan is written around it (kept on the plan; off-page unless spicy)', async () => {
+  const { default: chapter } = await import('../netlify/functions/chapter.mjs');
+  globalThis.chapterPlanReply = { title: 'Storm at the Inn', goal: 'Get Mira to tell the truth', stakes: 'She leaves at dawn',
+    beats: [{ kind: 'setup', text: 'A storm closes the mountain pass and traps everyone at the inn.' }, { kind: 'turn', text: 'Mira\'s letter falls out of her coat.' }], climax: 'Alone by the fire, the question finally asked.' };
+  const r = await chapter(req('/api/chapter', 'good', { action: 'plan', number: 2, protagonist: 'Janice', genre: 'fantasy', wish: '  Mira admits she lied, a storm traps us at the inn  ' }));
+  const { plan } = await r.json();
+  assert.equal(plan.wish, 'Mira admits she lied, a storm traps us at the inn');
+  const asked = globalThis.planAsked.map((m) => m.content).join('\n');
+  assert.match(asked, /What the player wants from this chapter: Mira admits she lied/); assert.match(asked, /it comes FIRST/); assert.match(asked, /never decide the protagonist's choices/);
+  assert.match(asked, /stays off-page/);
+  await chapter(req('/api/chapter', 'good', { action: 'plan', number: 2, protagonist: 'Janice', genre: 'fantasy', wish: 'turn up the heat', racy: true }));
+  assert.doesNotMatch(globalThis.planAsked.map((m) => m.content).join('\n'), /off-page/);
+  // no wish: nothing extra in the prompt, nothing on the plan
+  const r3 = await chapter(req('/api/chapter', 'good', { action: 'plan', number: 2, protagonist: 'Janice', genre: 'fantasy' }));
+  assert.equal((await r3.json()).plan.wish, undefined);
+  assert.doesNotMatch(globalThis.planAsked.map((m) => m.content).join('\n'), /What the player wants/);
+});

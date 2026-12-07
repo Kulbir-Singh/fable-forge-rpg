@@ -3766,25 +3766,32 @@ async function maybeChapter() {
   await writeChapter();
 }
 // Plan the next chapter as a mini-arc that grows out of how the last one ended.
-async function planNextChapter({ manual = false } = {}) {
+async function planNextChapter({ manual = false, wish = null } = {}) {
   if (planBusy || !S.char) return;
-  planBusy = true; if (manual) { S.notice = '🗺 Planning the chapter…'; draw(); }
+  planBusy = true; if (manual) { S.notice = wish ? '🗺 Writing the plan around what you asked for…' : '🗺 Planning the chapter…'; draw(); }
   const charId = S.char.id;
   try {
     const ch = chronicle(), chapters = ch?.chapters || [];
+    // a wish saved earlier "for the next chapter" is used (and used up) when that chapter is planned
+    const fromNext = wish == null && !!ch?.nextWish;
+    wish = String(wish ?? ch?.nextWish ?? '').trim();
     const recent = S.messages.filter((m) => m.role === 'narrator' && m.text).slice(-4).map((m) => fillNames(m.text, S.char.name));
     const res = await aiFetch('/api/chapter', { method: 'POST', headers: authHeaders(), body: JSON.stringify({
       action: 'plan', number: chapters.length + 1, protagonist: S.char.name, genre: S.char.genre,
       premise: fillNames(S.char.backstory, S.char.name), memory: fillNames(S.char.memory, S.char.name), arc: ch?.arc || '',
       chapters: chapters.map((c) => ({ n: c.n, title: c.title, summary: c.summary })), lastOutcome: chapters.at(-1)?.summary || '',
-      cast: npcs().slice(0, 20).map((l) => ({ name: l.name, summary: fillNames(l.text, S.char.name, l.name).slice(0, 200) })), recent }) });
+      cast: npcs().slice(0, 20).map((l) => ({ name: l.name, summary: fillNames(l.text, S.char.name, l.name).slice(0, 200) })), recent,
+      ...(wish ? { wish, racy: spicy() } : {}) }) });
     const j = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(j.error || `Error ${res.status}`);
     if (S.char?.id !== charId) return;
     const { arc, ...plan } = j.plan;
     const base = ch || { name: 'Chronicle', kind: 'other', keys: [], enabled: true, alwaysOn: true, chronicle: true, chapters: [], text: chronicleText([]) };
-    await persistLore({ ...base, plan, arc: base.arc || arc || '' });
-    S.notice = `🗺 Chapter ${plan.n}: “${plan.title}” is planned. (See the Character tab → Chronicle; the plan stays hidden unless you peek.)`;
+    const { nextWish, ...rest } = base;
+    await persistLore({ ...rest, plan, arc: base.arc || arc || '', ...(nextWish && !fromNext ? { nextWish } : {}) });
+    if (wish) { S.peekPlan = true; S.chWish = ''; } // you asked for it, so it's written out for you
+    S.notice = wish ? `🗺 Chapter ${plan.n}: “${plan.title}” is planned around what you asked for.`
+      : `🗺 Chapter ${plan.n}: “${plan.title}” is planned. (See the Character tab → Chronicle; the plan stays hidden unless you peek.)`;
   } catch (e) { if (manual) S.error = `Couldn’t plan the chapter: ${e.message}`; }
   finally { planBusy = false; }
   draw();
@@ -3828,15 +3835,16 @@ function chapterPlanCard() {
   const ch = chronicle(), plan = ch?.plan;
   const toggle = h('label', { class: 'muted small block' }, h('input', { type: 'checkbox', checked: settings.chapters, onchange: (e) => { settings.chapters = e.target.checked; draw(); if (e.target.checked && !chronicle()?.plan) planNextChapter({ manual: true }); } }),
     'Planned chapters: each chapter is a mini-arc — a goal, a few events that build on each other, and a climax that leads into the next chapter');
-  if (!settings.chapters) return h('div', { class: 'chplan' }, toggle);
-  if (!plan) return h('div', { class: 'chplan' }, toggle,
-    h('button', { class: 'ghost', disabled: planBusy, onclick: () => planNextChapter({ manual: true }) }, planBusy ? '🗺 Planning…' : '🗺 Plan this chapter'));
+  if (!settings.chapters) return h('div', { class: 'chplan' }, wishBox(), toggle);
+  if (!plan) return h('div', { class: 'chplan' }, wishBox(),
+    h('button', { class: 'ghost small', disabled: planBusy, onclick: () => planNextChapter({ manual: true, wish: '' }) }, planBusy ? '🗺 Planning…' : '🎲 Surprise me — plan it without a note'), toggle);
   const doneN = plan.beats.filter((b) => b.done).length, peek = !!S.peekPlan;
   const save = (beats) => persistLore({ ...ch, plan: { ...plan, beats } }).then(draw).catch(fail);
   return h('div', { class: 'chplan' },
     h('h3', {}, `🗺 Chapter ${plan.n}: ${plan.title}`),
     plan.goal ? h('p', { class: 'small' }, h('strong', {}, 'Your goal: '), plan.goal) : null,
     ch.arc ? h('p', { class: 'muted small' }, h('strong', {}, 'The story’s main goal: '), ch.arc) : null,
+    plan.wish ? h('p', { class: 'muted small' }, h('strong', {}, 'You asked for: '), plan.wish) : null,
     h('div', { class: 'chprog', 'aria-label': `${doneN} of ${plan.beats.length} events` }, ...plan.beats.map((b) => h('span', { class: b.done ? 'on' : '' })),
       h('span', { class: `climax${plan.climaxed ? ' on' : ''}`, title: 'Climax' })),
     h('button', { class: 'ghost small', onclick: () => { S.peekPlan = !peek; draw(); } }, peek ? '🙈 Hide the plan' : '👁 Peek at the plan (spoilers)'),
@@ -3848,7 +3856,38 @@ function chapterPlanCard() {
     h('div', { class: 'row' },
       h('button', { class: 'ghost small', disabled: planBusy, onclick: () => { if (confirm('Throw this plan away and plan the chapter again?')) planNextChapter({ manual: true }); } }, planBusy ? '🗺 Planning…' : '↻ Re-plan'),
       h('button', { class: 'ghost small', disabled: chapterBusy, onclick: () => writeChapter({ manual: true }) }, '✍ End this chapter now')),
+    fold('chwish', 'more', '✍ Change what happens', !!(S.chWish || '').trim(), wishBox()),
     toggle);
+}
+// ✍ What do you want from this chapter? A quick note, and the plan is written around it.
+const WISH_IDEAS = [['💞', 'More romance'], ['⚔', 'A fight'], ['🌀', 'A twist I won’t see coming'], ['🕵', 'A mystery to solve'], ['☕', 'Slow and cozy'],
+  ['😂', 'Something funny'], ['💔', 'Drama between characters'], ['🗺', 'Somewhere new'], ['👤', 'Bring someone back']];
+function wishBox() {
+  const ch = chronicle(), plan = ch?.plan, wish = S.chWish ?? '';
+  const ideas = [...WISH_IDEAS, ...(spicy() ? [['🔥', 'Turn up the heat']] : [])];
+  const add = (t) => { const cur = (S.chWish || '').trim(); S.chWish = cur ? (cur.toLowerCase().includes(t.toLowerCase()) ? cur : `${cur.replace(/[.,;]$/, '')}, ${t.toLowerCase()}`) : t; draw(); setTimeout(() => document.querySelector('.wishbox textarea')?.focus(), 30); };
+  const go = (next) => async () => {
+    const w = (S.chWish || '').trim(); if (!w) return;
+    if (next) { try { await persistLore({ ...ch, nextWish: w }); S.chWish = ''; S.notice = '⏭ Saved — the next chapter will be planned around it.'; draw(); } catch (e) { fail(e); } return; }
+    if (plan && plan.beats.some((b) => b.done) && !confirm('Some of this chapter has already happened. Rewrite the rest of its plan around this?')) return;
+    if (!settings.chapters) settings.chapters = true;
+    planNextChapter({ manual: true, wish: w });
+  };
+  return h('div', { class: 'wishbox' },
+    h('label', { class: 'small block' }, h('strong', {}, '✍ What do you want from this chapter?'),
+      h('textarea', { rows: 2, maxlength: 600, value: wish, placeholder: 'e.g. Mira finally admits she lied, a storm traps us at the inn, end on a cliffhanger',
+        oninput: (e) => { S.chWish = e.target.value; }, onchange: (e) => { S.chWish = e.target.value; draw(); } })),
+    h('div', { class: 'wishideas' }, ...ideas.map(([i, t]) => h('button', { class: 'chip', type: 'button', onclick: () => add(t) }, `${i} ${t}`))),
+    h('div', { class: 'row' },
+      h('button', { class: plan ? 'ghost' : '', disabled: planBusy || !wish.trim(), onclick: go(false) },
+        planBusy ? '🗺 Writing the plan…' : plan ? '🗺 Rewrite this chapter’s plan' : '🗺 Write the plan'),
+      plan ? h('button', { class: 'ghost', disabled: !wish.trim(), onclick: go(true) }, '⏭ Save for the next chapter') : null),
+    ch?.nextWish ? h('p', { class: 'muted small' }, h('strong', {}, 'Next chapter: '), ch.nextWish, ' ',
+      h('button', { class: 'x', 'aria-label': 'Forget the wish for the next chapter', onclick: async () => { const { nextWish, ...rest } = ch; try { await persistLore(rest); draw(); } catch (e) { fail(e); } } }, '×')) : null);
+}
+function chapterSheet() {
+  return sheet('🗺 This chapter', chapterPlanCard(),
+    S.messages.length ? h('button', { class: 'ghost full', onclick: () => { S.sheet = null; setReading(false); S.tab = 'character'; draw(); } }, '📖 The whole Chronicle') : null);
 }
 function chronicleCard() {
   const ch = chronicle(), chapters = ch?.chapters || [];
@@ -5148,6 +5187,7 @@ function overlays() {
   if (S.sheet?.type === 'wardrobe') return wardrobeSheet();
   if (S.sheet?.type === 'inbox') return inboxSheet();
   if (S.sheet?.type === 'phone') return phoneSheet();
+  if (S.sheet?.type === 'chapter') return chapterSheet();
   if (S.sheet?.type === 'passwords') return passwordsSheet();
   if (S.sheet?.type === 'shot') return shotSheet();
   if (S.sheet?.type === 'quickpic') return quickPicSheet();
@@ -5495,6 +5535,7 @@ function storyBar() {
       tool('🖼', 'Describe a picture', () => openQuickPic('describe', lastNarrator()), !!S.painting),
       S.messages.length ? tool('🎬', 'Visual-novel mode', () => { settings.vn = true; S.vn = null; draw(); }) : null,
       tool('📱', `Phone${phoneUnreadAll() ? ` (${phoneUnreadAll()} new)` : ''}`, () => openPhone()),
+      tool('🗺', 'This chapter (plan it)', () => { S.sheet = { type: 'chapter' }; draw(); }),
       tool('📊', S.barOpen ? 'Hide traits' : 'Traits & who’s here', () => { S.barOpen = !S.barOpen; draw(); }),
       tool('＋', 'Add a character', () => openAddCharacter())) : null,
     S.barOpen ? h('div', { class: 'sbpanel' },

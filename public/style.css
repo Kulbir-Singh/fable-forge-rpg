@@ -721,3 +721,10 @@ details.qptags { margin: 4px 0; } details.qptags > summary { font-size: .9rem; c
 .txt.fromstory::after { content: ' 📖'; font-size: .7em; opacity: .6; }
 
 .newfaces { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 6px 0 2px; }
+/* ✍ chapter wishes */
+.wishbox { display: grid; gap: .45em; margin: .2em 0 .6em; }
+.wishbox textarea { width: 100%; margin-top: .3em; }
+.wishideas { display: flex; gap: .35em; overflow-x: auto; padding-bottom: .15em; scrollbar-width: none; }
+.wishideas::-webkit-scrollbar { display: none; }
+.wishideas .chip { white-space: nowrap; flex: 0 0 auto; font-size: .85em; }
+.wishbox > label { display: flex; flex-direction: column; align-items: stretch; gap: .3em; }

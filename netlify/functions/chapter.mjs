@@ -18,7 +18,8 @@ export function cleanChapter(j = {}, cast = []) {
 // push and complicate it, and a mini-climax where it's won, lost or knocked sideways. Each chapter grows out of the last
 // ("therefore… / because of this…") and is a little bigger than the one before, all heading for the story's main goal.
 const KINDS = ['setup', 'complication', 'turn', 'climax'];
-export function cleanPlan(j = {}, { number = 1 } = {}) {
+export function cleanPlan(j = {}, { number = 1, wish = '' } = {}) {
+  wish = clip(String(wish || '').trim(), 600);
   const beats = (Array.isArray(j.beats) ? j.beats : []).map((x) => ({
     text: clip(typeof x === 'string' ? x : x?.text || x?.event, 240),
     kind: KINDS.includes(x?.kind) ? x.kind : 'complication',
@@ -31,6 +32,7 @@ export function cleanPlan(j = {}, { number = 1 } = {}) {
     beats: beats.map((x) => ({ ...x, done: false })),
     climax: clip(j.climax, 300),
     ...(j.arc ? { arc: clip(j.arc, 300) } : {}),
+    ...(wish ? { wish } : {}),
   };
 }
 async function planChapter(b) {
@@ -39,6 +41,9 @@ async function planChapter(b) {
   const cast = (Array.isArray(b.cast) ? b.cast : []).slice(0, 20).map((c) => typeof c === 'string' ? clip(c, 60) : `${clip(c?.name, 60)}${c?.summary ? ` — ${clip(c.summary, 160)}` : ''}`).filter(Boolean);
   const chapters = (Array.isArray(b.chapters) ? b.chapters : []).slice(-8).map((c, i) => `${c?.n || i + 1}. ${clip(c?.title, 80)} — ${clip(c?.summary, 500)}`);
   const recent = (Array.isArray(b.recent) ? b.recent : []).slice(-6).map((p) => clip(p, 1500)).join('\n\n');
+  const wish = clip(String(b.wish || '').trim(), 600);
+  // the player's own wishes for the chapter come first; the plan is built around them
+  const wishRule = wish ? `\nThe player has said what they want from this chapter. Build the plan around it: it comes FIRST, ahead of your own ideas — the goal, the events and the climax should deliver it. Work it in so it still follows from where the story is (find the "because of this…"), keep every established fact, and still never decide the protagonist's choices.${b.racy ? '' : ' Anything sexual stays off-page: plan the tension and the build-up, and leave the rest implied.'}` : '';
   return naiJson({
     tag: 'chapter-plan', maxTokens: 1200, temperature: 0.8, parse: looseJson,
     system: `You plan the next chapter of a long interactive story, like a novelist plotting their next mini-arc. The protagonist is ${you} (the player controls them; written as "you").\n` +
@@ -52,12 +57,13 @@ async function planChapter(b) {
       '"beats": [{"kind": "setup|complication|turn", "text": "one planned event, 1-2 sentences, concrete: who does what, and what it changes"}], ' +
       '"climax": "the mini-climax: the moment the chapter goal is won, lost or knocked sideways — the situation, not the result"}\n' +
       'Give 3-4 beats in order: one setup that launches the goal, one or two complications that make it harder, one turn (a reveal, betrayal, reversal or new pressure) that raises the stakes right before the climax. ' +
-      'Use the existing characters where it fits (their wants create conflict); at most one new character. Keep the genre, tone and every established fact.',
+      'Use the existing characters where it fits (their wants create conflict); at most one new character. Keep the genre, tone and every established fact.' + wishRule,
     user: `Story: ${clip(b.genre, 100)}\n${b.premise ? `Premise: ${clip(b.premise, 1500)}\n` : ''}${b.memory ? `What matters so far: ${clip(b.memory, 1500)}\n` : ''}` +
       `${b.arc ? `The story's main goal: ${clip(b.arc, 300)}\n` : ''}Characters:\n${cast.join('\n') || '(none yet)'}\n` +
       `${chapters.length ? `Chapters so far:\n${chapters.join('\n')}\n` : 'This is the first chapter.\n'}` +
       `${b.lastOutcome ? `How the last chapter ended: ${clip(b.lastOutcome, 600)} — this chapter grows out of that.\n` : ''}` +
-      `${recent ? `Where the story is right now (latest passages):\n${recent}\n` : ''}\nPlan chapter ${number}. JSON: /nothink`,
+      `${recent ? `Where the story is right now (latest passages):\n${recent}\n` : ''}` +
+      `${wish ? `\nWhat the player wants from this chapter: ${wish}\n` : ''}\nPlan chapter ${number}. JSON: /nothink`,
   });
 }
 
@@ -194,7 +200,7 @@ export default async (req) => {
     const r = await planChapter(b);
     if (r.error === 'garbled') return json({ error: 'The chapter plan came back garbled. Try again.' }, 502);
     if (r.error) return json({ error: r.error, detail: r.detail }, 502);
-    const plan = cleanPlan(r.value, { number: b.number });
+    const plan = cleanPlan(r.value, { number: b.number, wish: b.wish });
     return plan ? json({ plan }) : json({ error: 'The chapter plan came back empty. Try again.' }, 502);
   }
   const passages = (Array.isArray(b.passages) ? b.passages : []).map((p) => clip(p, 4000)).filter(Boolean);
