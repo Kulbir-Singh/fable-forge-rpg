@@ -1785,3 +1785,26 @@ test('phone: you can send a photo (with or without a caption); they react to wha
   const { revealing } = await import('../public/wordfilter.js');
   assert.ok(revealing('me in lingerie')); assert.ok(!revealing('me at the beach at sunset')); assert.ok(!revealing('my new class schedule'));
 });
+
+test('phone: the character remembers (moments, facts, chapters, traits, feelings, limits) and texting leaves a moment + a small feelings nudge', async () => {
+  const { default: chapter, cleanTextMemory } = await import('../netlify/functions/chapter.mjs');
+  globalThis.textReply = { replies: ['…you actually sent it 😳'], moment: 'Jake sent Mindy a selfie in the red dress; she got flustered and saved it.', shift: { attraction: 2, trust: 1, bogus: 1 } };
+  const r = await chapter(req('/api/chapter', 'good', { action: 'text', protagonist: 'Jake', message: '', photo: 'a mirror selfie in a red dress', adult: true,
+    facts: ['Mindy is afraid of storms'], chapters: ['1. The Library — they met over a lost book.'],
+    character: { name: 'Mindy Lee', stats: { trust: 4, attraction: 6 }, traits: { Charm: 6, Courage: 4 }, turnOns: 'confidence', turnOffs: 'being rushed', limits: 'nothing public',
+      moments: ['Jake promised to walk Mindy home after the party'] } }));
+  const j = await r.json();
+  assert.equal(j.moment, 'Jake sent Mindy a selfie in the red dress; she got flustered and saved it.');
+  assert.deepEqual(j.shift, { attraction: 1, trust: 1 }); // clamped to ±1, unknown stats dropped
+  const sys = globalThis.textAsked[0].content, user = globalThis.textAsked[1].content;
+  assert.match(sys, /Photos follow who Mindy Lee is/); assert.match(sys, /shy or reserved gets flustered/); assert.match(sys, /can refuse, bargain, tease/);
+  assert.match(sys, /turn-offs or limits/); assert.match(sys, /remembers/); assert.match(sys, /"moment"/);
+  assert.match(user, /right now \(0-10\): trust 4, attraction 6/); assert.match(user, /Their traits .*Charm 6, Courage 4/);
+  assert.match(user, /Turn-offs: being rushed/); assert.match(user, /Hard limits: nothing public/);
+  assert.match(user, /Key moments between you so far: Jake promised to walk Mindy home/);
+  assert.match(user, /The story so far: 1\. The Library/); assert.match(user, /Established facts: Mindy is afraid of storms/);
+  // not cleared for spice: limits/turn-ons stay out
+  await chapter(req('/api/chapter', 'good', { action: 'text', protagonist: 'Jake', message: 'hey', adult: false, character: { name: 'Mindy Lee', turnOns: 'confidence' } }));
+  assert.doesNotMatch(globalThis.textAsked[1].content, /Into: confidence/);
+  assert.deepEqual(cleanTextMemory({ moment: 'null', shift: { trust: 0 } }, { stats: { trust: 5 } }), {});
+});

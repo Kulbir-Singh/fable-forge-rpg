@@ -1915,7 +1915,7 @@ async function rewindChapter(msgId) {
     beats: (plan.beats || []).map((b) => (b.by === msgId ? { ...b, done: false, by: undefined } : b)) } : plan;
   if (last && last.upto === msgId) {
     const rest = chapters.slice(0, -1);
-    for (const e of npcs()) if ((e.moments || []).some((x) => x.ch === last.n)) { const { id, ...r } = e; await persistLore({ id, ...r, moments: e.moments.filter((x) => x.ch !== last.n) }).catch(() => {}); }
+    for (const e of npcs()) if ((e.moments || []).some((x) => x.ch === last.n && x.src !== 'text')) { const { id, ...r } = e; await persistLore({ id, ...r, moments: e.moments.filter((x) => x.ch !== last.n || x.src === 'text') }).catch(() => {}); }
     await persistLore({ ...ch, chapters: rest, text: chronicleText(rest), plan: untick(last.plan) || null });
     S.notice = `📖 Chapter ${last.n} is open again (it ended on the passage you undid).`;
     return;
@@ -3822,7 +3822,7 @@ async function writeChapter({ manual = false } = {}) {
       const e = S.lore.find((l) => l.name === m.name);
       if (!e) continue;
       const { id, ...rest } = e;
-      const moments = [...(e.moments || []), { ch: next.length, text: m.text }].slice(-12);
+      const moments = [...(e.moments || []), { ch: next.length, text: m.text }].slice(-16);
       await persistLore({ id, ...rest, moments }).catch(() => {});
     }
     S.notice = `📖 Chapter ${next.length}: “${next.at(-1).title}” added to the Chronicle.`;
@@ -4280,7 +4280,7 @@ function worldNotes() {
   const got = inbox().filter((m) => n - (m.at || 0) <= 8).slice(-4).map((m) => `${m.kind === 'text' ? `a text from ${m.from}` : m.kind === 'call' ? `a call from ${m.from}` : m.kind === 'rumor' ? `word about ${m.from}` : `${m.from} is on the way here`}: "${fillNames(m.text, S.char.name, m.from)}"`);
   // 📱 recent texting (both sides), so the story remembers what was said
   for (const e of npcs()) {
-    const recent = (e.texts || []).filter((m) => n - (m.n ?? -99) <= 8).slice(-4);
+    const recent = (e.texts || []).filter((m) => n - (m.n ?? -99) <= 12).slice(-6);
     if (recent.length) got.push(`texting with ${e.name}: ${recent.map((m) => `${m.from === 'you' ? 'you' : e.name.split(/\s+/)[0]}: ${m.photo ? `[sent a photo: ${m.photo}]` : m.voice ? `[voice message] "${fillNames(m.voice, S.char.name, e.name)}"` : `"${fillNames(m.text, S.char.name, e.name)}"`}`).join(' · ')}`);
   }
   return { ...(meanwhile.length ? { meanwhile } : {}), ...(got.length ? { inbox: got.slice(-6) } : {}) };
@@ -4350,6 +4350,7 @@ async function sendText(pic = null) {
   const sh = S.sheet, e = npcs().find((x) => x.name === sh?.with);
   const text = (val('phonemsg') || '').trim(); if (!e || (!text && !pic) || sh.typing) return;
   const charId = S.char.id, n = narratorCount();
+  if (pic && typeof pic.desc !== 'string') pic = null; // only a real picture, never a stray event
   const mine = { from: 'you', text: text.slice(0, 600), t: Date.now(), n, ...(pic ? { photo: pic.desc.slice(0, 400), image: pic.image } : {}) };
   try {
     { const { id, ...rest } = e; await persistLore({ id, ...rest, texts: [...(e.texts || []), mine].slice(-80), textsRead: Date.now() }); }
@@ -4359,12 +4360,16 @@ async function sendText(pic = null) {
     const res = await aiFetch('/api/chapter', { method: 'POST', headers: authHeaders(), body: JSON.stringify({ action: 'text', protagonist: S.char.name, genre: S.char.genre,
       message: mine.text, ...(pic ? { photo: mine.photo } : {}), avoid: avoidOpts(), present: !!fresh.present, adult: spicy() && isAdult(fresh) && youAdult(), racy: explicitPics() && isAdult(fresh) && youAdult(),
       story: [st.place && `at ${st.place}`, st.time, ...S.messages.filter((m) => m.role === 'narrator' && m.text).slice(-1).map((m) => fillNames(m.text, S.char.name).slice(-900))].filter(Boolean).join('. '),
-      thread: phoneThread(fresh).filter((m) => m.t !== mine.t).slice(-24).map((m) => ({ from: m.from, text: [m.photo ? `[sent a photo: ${m.photo}]` : m.voice ? `[voice message] ${m.voice}` : '', m.text || ''].filter(Boolean).join(' ') })),
+      facts: storyFacts().slice(0, 15), chapters: (chronicle()?.chapters || []).slice(-3).map((c) => `${c.n}. ${c.title} — ${fillNames(c.summary || '', S.char.name)}`),
+      thread: phoneThread(fresh).filter((m) => m.t !== mine.t).slice(-40).map((m) => ({ from: m.from, text: [m.photo ? `[sent a photo: ${m.photo}]` : m.voice ? `[voice message] ${m.voice}` : '', m.text || ''].filter(Boolean).join(' ') })),
       character: { name: fresh.name, about: firstSentences(fillNames(fresh.text, S.char.name, fresh.name), 4), note: fresh.note ? fillNames(fresh.note, S.char.name, fresh.name) : '',
         speech: fresh.speech ? fillNames(fresh.speech, S.char.name, fresh.name).slice(0, 600) : '',
         feelings: Object.entries(npcStats(fresh) || {}).filter(([, v]) => v >= 7 || v <= 2).map(([k, v]) => `${v >= 7 ? 'high' : 'little'} ${k.replace(/_/g, ' ')}`).join(', '),
         lately: (fresh.offlog || []).slice(-2).map((x) => fillNames(x.did, S.char.name, fresh.name)).join('; '),
-        where: fresh.present ? 'right here with them' : (fresh.agenda || '') } }) });
+        where: fresh.present ? 'right here with them' : (fresh.agenda || ''),
+        stats: npcStats(fresh) || {}, ...(S.traits.length && fresh.traits ? { traits: npcTraits(fresh) } : {}),
+        ...(spicy() && isAdult(fresh) && youAdult() ? { turnOns: fresh.turnOns || '', turnOffs: fresh.turnOffs || '', limits: fresh.limits || '' } : {}),
+        moments: (fresh.moments || []).slice(-10).map((m) => fillNames(m.text, S.char.name, fresh.name)) } }) });
     const j = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(j.error || `Error ${res.status}`);
     if (S.char?.id !== charId) return;
@@ -4377,6 +4382,20 @@ async function sendText(pic = null) {
       await persistLore({ id, ...rest, texts: [...(cur.texts || []), { from: 'them', text: r, t: Date.now(), n }].slice(-80), ...(open ? { textsRead: Date.now() + 1 } : {}) });
       if (!open) S.notice = `📱 ${e.name.split(/\s+/)[0]}: “${r.slice(0, 80)}”`;
       draw(); scrollThread();
+    }
+    // what this exchange leaves behind: a moment the story remembers, and a small change in how they feel
+    if (j.moment || j.shift) {
+      const cur = npcs().find((x) => x.name === e.name);
+      if (cur) {
+        const { id, ...rest } = cur, patch = {};
+        if (j.moment) patch.moments = [...(cur.moments || []), { ch: (chronicle()?.chapters || []).length + 1, text: `📱 ${j.moment}`, src: 'text' }].slice(-16);
+        if (j.shift && npcStats(cur)) {
+          const st = { ...npcStats(cur) }; let moved = false;
+          for (const [k, v] of Object.entries(j.shift)) if (k in st) { st[k] = Math.max(0, Math.min(10, Number(st[k]) + Math.sign(v))); moved = true; }
+          if (moved) patch.stats = st;
+        }
+        await persistLore({ id, ...rest, ...patch }).catch(() => {});
+      }
     }
     if (j.voice || j.photo) {
       await new Promise((ok) => setTimeout(ok, 600));
@@ -4595,7 +4614,7 @@ function phoneSheet() {
       h('button', { class: 'ghost attachbtn', disabled: !!sh.typing, 'aria-label': 'Send a picture', onclick: () => { sh.attach = sh.attach ? null : { mode: 'menu' }; draw(); } }, '📎'),
       h('textarea', { id: 'phonemsg', rows: 1, value: sh.draft || '', placeholder: `Text ${first}…`, oninput: (ev) => { sh.draft = ev.target.value; },
         onkeydown: (ev) => { if (ev.key === 'Enter' && !ev.shiftKey) { ev.preventDefault(); sendText(); } } }),
-      h('button', { disabled: !!sh.typing, onclick: sendText, 'aria-label': 'Send text' }, '➤')),
+      h('button', { disabled: !!sh.typing, onclick: () => sendText(), 'aria-label': 'Send text' }, '➤')),
     h('p', { class: 'muted small' }, 'The narrator knows what you text. Texting doesn’t move the story on by itself.'));
 }
 function inboxSheet() {
