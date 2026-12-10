@@ -1,7 +1,7 @@
 // POST /api/chapter — closes a chapter of a long story: a title, a short summary the narrator keeps for good,
 // and the key moments between the protagonist and each character (for their shared timeline).
 import { json, verifyUser, naiJson, looseJson, env } from '../lib/common.mjs';
-import { scrubWords, avoidInstruction } from '../../public/wordfilter.js';
+import { scrubWords, avoidInstruction, revealing } from '../../public/wordfilter.js';
 
 const clip = (s, n) => String(s ?? '').trim().slice(0, n);
 
@@ -138,6 +138,8 @@ async function texting(b) {
   const you = clip(b.protagonist, 60) || 'the protagonist', c = b.character || {};
   const name = clip(c.name, 60) || 'them';
   const thread = (Array.isArray(b.thread) ? b.thread : []).slice(-24).map((m) => `${m.from === 'you' ? you : name}: ${clip(m.text, 400)}`).join('\n');
+  const sent = clip(String(b.photo || '').trim(), 400); // a photo the protagonist just sent
+  const said = String(b.message || '').trim();
   return naiJson({ tag: 'text', maxTokens: 400, temperature: 0.85, parse: looseJson,
     system: `You are ${name}, texting ${you} on your phone in an interactive story (${clip(b.genre, 60) || 'modern'}). Write ${name}'s reply exactly like a real text thread: ` +
       'short messages (usually 1-2, at most 3, each one line or two), casual, in their own voice and vocabulary — slang, lowercase, emoji or typos only if it suits them. ' +
@@ -146,6 +148,7 @@ async function texting(b) {
       (b.adult ? 'Both of you are adults; if the mood is flirty they can flirt, tease and be suggestive in text in their own way. ' : 'Keep it non-romantic and non-sexual. ') +
       `${avoidInstruction({ god: b.avoid?.god !== false, words: Array.isArray(b.avoid?.words) ? b.avoid.words : [] })} ` +
       'Never narrate, never describe actions in asterisks, never speak for ' + you + '. ' +
+      (sent ? `${you} just sent you a photo — you can see it (it's described in [brackets]). React to what's actually in it, the way ${name} would: notice details, tease, compliment, ask about it, or play it cool${b.adult ? '' : ', and keep it friendly and non-romantic'}. ` : '') +
       `They can also send ONE photo or ONE voice message with the reply — a photo when ${you} asks for one or it naturally fits (a selfie, where they are, what they're wearing, something they want to show), a voice message when they'd rather talk (teasing, emotional, a long story, they're busy) — but most replies are just text. ` +
       `Photos are taken by ${name} themselves${b.racy ? ' and can be as flirty or revealing as the thread has become (both adults)' : ', and stay tasteful — nothing sexual or revealing'}. ` +
       'Reply with JSON only: {"replies": ["message", "message"], "photo": null or "what the photo shows, 8-25 words, who is in it and how they pose", "voice": null or "the exact words of the voice message, 1-3 sentences"}. "replies" may be empty if a photo or voice message says it all.',
@@ -153,7 +156,7 @@ async function texting(b) {
       `${c.note ? `\nHow to play them: ${clip(c.note, 700)}` : ''}${c.speech ? `\nHow they talk: ${clip(c.speech, 600)}` : ''}` +
       `${c.feelings ? `\nToward ${you}: ${clip(c.feelings, 200)}` : ''}${c.lately ? `\nLately: ${clip(c.lately, 300)}` : ''}${c.where ? `\nRight now they're: ${clip(c.where, 200)}` : ''}` +
       `${b.story ? `\n\nWhat's happening in the story (${you}'s side): ${clip(b.story, 1500)}` : ''}` +
-      `${thread ? `\n\nThe thread so far:\n${thread}` : ''}\n\n${you}: ${clip(b.message, 600)}\n\nJSON: /nothink` });
+      `${thread ? `\n\nThe thread so far:\n${thread}` : ''}\n\n${sent ? `${you}: [sends a photo: ${sent}]\n` : ''}${said ? `${you}: ${clip(said, 600)}\n` : ''}\nJSON: /nothink` });
 }
 
 // ---------- "Previously on…" ----------
@@ -179,7 +182,9 @@ export default async (req) => {
     return json(cleanOffscreen(r.value, (b.characters || []).map((c) => String(c?.name || '')).filter(Boolean), { allowContact: !b.noContact }));
   }
   if (b.action === 'text') {
-    if (!String(b.message || '').trim()) return json({ error: 'Write a message first.' }, 400);
+    if (!String(b.message || '').trim() && !String(b.photo || '').trim()) return json({ error: 'Write a message first.' }, 400);
+    // a revealing photo only ever goes to an adult, with spicy on
+    if (b.photo && !b.adult && revealing(b.photo)) return json({ error: `That photo can’t be sent to ${clip(b.character?.name, 60) || 'them'} — keep it fully clothed.` }, 400);
     const r = await texting(b);
     if (r.error) return json({ error: r.error === 'garbled' ? 'No reply came through — try again.' : r.error }, 502);
     const av = { god: b.avoid?.god !== false, words: Array.isArray(b.avoid?.words) ? b.avoid.words.slice(0, 20) : [] };

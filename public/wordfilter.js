@@ -31,3 +31,7 @@ export function avoidInstruction({ god = true, words = [] } = {}) {
   const list = [...(god ? ['God (including "oh God", "my God", "thank God", "goddamn", "God knows")'] : []), ...words.filter((w) => String(w).trim().length > 1).map((w) => `"${String(w).trim()}"`)];
   return list.length ? `Words never to use, in narration or dialogue — rephrase instead (e.g. "oh gosh", "thank goodness", "damn"): ${list.join(', ')}.` : '';
 }
+
+// A photo described as revealing or sexual. Photos sent to someone who isn't an adult (or with spice off) must not be.
+export const REVEALING = /\b(nudes?|naked|topless|bottomless|lingerie|underwear|bra|panties|thong|bikini|nsfw|explicit|sexy|lewd|boobs?|tits?|breasts?|nipples?|cleavage|ass|butt|pussy|dick|cock|penis|undress\w*|strip(?:ped|ping|tease|s)?|seductive|sensual|erotic|in the shower|in bed|towel)\b/i;
+export const revealing = (t) => REVEALING.test(String(t || ''));

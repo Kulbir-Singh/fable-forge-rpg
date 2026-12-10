@@ -2,7 +2,7 @@ import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import { deriveKey, encrypt, decrypt, newSalt, makeKeyCheck, verifyKeyCheck, openDataKey, rewrapForPassphrase, encryptBytes, decryptBytes, toB64, fromB64 } from './crypto.js';
 import { normalizeImport, summarize, EXAMPLE, fillNames, lenientParse } from './importer.js';
 import { mountBubbles } from './bubbles.js';
-import { scrubWords } from './wordfilter.js';
+import { scrubWords, revealing } from './wordfilter.js';
 import { segmentSpeech, speechPlan, pickSeed, guessSex, SEED_POOLS, KOKORO, KOKORO_NARRATOR, kokoroLabel, pickKokoro, wav16 } from './voices.js';
 
 // ---------- backend: the Netlify copy sends its /api calls to Render (no 30-second limit) when it's awake ----------
@@ -4343,20 +4343,20 @@ async function markThreadRead(name) {
     if (ch && (ch.inbox || []).some((m) => m.from === name && !m.read)) await persistLore({ ...ch, inbox: ch.inbox.map((m) => (m.from === name ? { ...m, read: true } : m)) });
   } catch {}
 }
-async function sendText() {
+async function sendText(pic = null) {
   const sh = S.sheet, e = npcs().find((x) => x.name === sh?.with);
-  const text = val('phonemsg').trim(); if (!e || !text || sh.typing) return;
+  const text = (val('phonemsg') || '').trim(); if (!e || (!text && !pic) || sh.typing) return;
   const charId = S.char.id, n = narratorCount();
-  const mine = { from: 'you', text: text.slice(0, 600), t: Date.now(), n };
+  const mine = { from: 'you', text: text.slice(0, 600), t: Date.now(), n, ...(pic ? { photo: pic.desc.slice(0, 400), image: pic.image } : {}) };
   try {
     { const { id, ...rest } = e; await persistLore({ id, ...rest, texts: [...(e.texts || []), mine].slice(-80), textsRead: Date.now() }); }
     sh.typing = true; sh.draft = ''; draw(); scrollThread();
     const st = sceneState() || {};
     const fresh = npcs().find((x) => x.name === e.name);
     const res = await aiFetch('/api/chapter', { method: 'POST', headers: authHeaders(), body: JSON.stringify({ action: 'text', protagonist: S.char.name, genre: S.char.genre,
-      message: mine.text, avoid: avoidOpts(), present: !!fresh.present, adult: spicy() && isAdult(fresh) && youAdult(), racy: explicitPics() && isAdult(fresh) && youAdult(),
+      message: mine.text, ...(pic ? { photo: mine.photo } : {}), avoid: avoidOpts(), present: !!fresh.present, adult: spicy() && isAdult(fresh) && youAdult(), racy: explicitPics() && isAdult(fresh) && youAdult(),
       story: [st.place && `at ${st.place}`, st.time, ...S.messages.filter((m) => m.role === 'narrator' && m.text).slice(-1).map((m) => fillNames(m.text, S.char.name).slice(-900))].filter(Boolean).join('. '),
-      thread: phoneThread(fresh).slice(-24).map((m) => ({ from: m.from, text: m.text || (m.photo ? `[sent a photo: ${m.photo}]` : m.voice ? `[voice message] ${m.voice}` : '') })),
+      thread: phoneThread(fresh).filter((m) => m.t !== mine.t).slice(-24).map((m) => ({ from: m.from, text: [m.photo ? `[sent a photo: ${m.photo}]` : m.voice ? `[voice message] ${m.voice}` : '', m.text || ''].filter(Boolean).join(' ') })),
       character: { name: fresh.name, about: firstSentences(fillNames(fresh.text, S.char.name, fresh.name), 4), note: fresh.note ? fillNames(fresh.note, S.char.name, fresh.name) : '',
         speech: fresh.speech ? fillNames(fresh.speech, S.char.name, fresh.name).slice(0, 600) : '',
         feelings: Object.entries(npcStats(fresh) || {}).filter(([, v]) => v >= 7 || v <= 2).map(([k, v]) => `${v >= 7 ? 'high' : 'little'} ${k.replace(/_/g, ' ')}`).join(', '),
@@ -4445,13 +4445,106 @@ function textBubble(m, e) {
     h('span', { class: 'vwave' }, '▁▃▅▂▆▃▁▄▂▅'), h('span', { class: 'small muted' }, `0:${String(voiceSecs(m.voice)).padStart(2, '0')}`),
     h('details', { class: 'vtext' }, h('summary', { class: 'small muted' }, 'Show text'), h('div', { class: 'small' }, m.voice)));
   if (m.photo) {
-    const img = m.image ? S.images.find((i) => i.id === m.image) : null;
+    const img = m.image ? S.images.find((i) => i.id === m.image) : null, me = m.from === 'you';
     if (img && !img.url) ensureImage(img).then(() => { draw(); scrollThread(); }).catch(() => {});
-    return h('div', { class: 'txt them photomsg' },
-      img?.url ? h('img', { src: img.url, alt: m.photo, onclick: () => { S.lightbox = { url: img.url, caption: `📷 ${e.name.split(/\s+/)[0]}` }; draw(); } })
-        : h('div', { class: 'photowait small muted' }, m.pending ? '📷 Sending a photo…' : m.failed ? '📷 Photo didn’t load' : '📷 Photo'));
+    return h('div', { class: `txt ${me ? 'me' : 'them'} photomsg` },
+      img?.url ? h('img', { src: img.url, alt: m.photo, onclick: () => { S.lightbox = { url: img.url, caption: me ? `📷 You → ${e.name.split(/\s+/)[0]}` : `📷 ${e.name.split(/\s+/)[0]}` }; draw(); } })
+        : h('div', { class: 'photowait small muted' }, m.pending ? '📷 Sending a photo…' : m.failed ? '📷 Photo didn’t load' : '📷 Photo'),
+      m.text ? h('div', { class: 'pcap' }, me ? m.text : scrub(m.text)) : null);
   }
   return h('div', { class: `txt ${m.from === 'you' ? 'me' : 'them'}${m.story ? ' fromstory' : ''}`, title: m.story ? 'Sent in the story' : '' }, m.from === 'you' ? m.text : scrub(m.text));
+}
+// 📎 Sending a picture: take one of yourself (painted like your story's pictures), pick one from the story, or upload one.
+// The character can't see pixels, so every picture goes with a short description of what's in it — that's what they react to.
+const photoOk = (e) => spicy() && isAdult(e) && youAdult(); // revealing photos only between adults, with spicy on
+function storyPicDesc(img) {
+  const p = bubbleStore()[img.id]?.plan;
+  return String(p?.summary || p?.moment || '').replace(/\s+/g, ' ').trim().slice(0, 300);
+}
+function pickablePics(e) {
+  return S.images.filter((i) => i.kind !== 'portrait').slice().reverse().filter((i) => {
+    if (photoOk(e)) return true;
+    // for anyone else, only pictures known to be fully clothed
+    const p = bubbleStore()[i.id]?.plan;
+    return !!p && !p.sex && (p.people || []).every((x) => !x.dress || x.dress === 'dressed') && !revealing(storyPicDesc(i));
+  }).slice(0, 30);
+}
+async function takePhoto() {
+  const sh = S.sheet, at = sh?.attach, e = npcs().find((x) => x.name === sh?.with);
+  const desc = String(at?.desc || '').trim(); if (!e || !desc || at.busy) return;
+  if (!photoOk(e) && revealing(desc)) { at.err = `Pictures to ${e.name.split(/\s+/)[0]} stay fully clothed.`; return draw(); }
+  at.busy = true; at.err = ''; draw();
+  try {
+    const selfie = !/\b(view|sunset|sky|street|food|meal|screenshot|sign|note|letter|my (cat|dog))\b/i.test(desc) || /\bselfie|mirror|me\b/i.test(desc);
+    const safe = photoOk(e) ? {} : { nsfw: false, spicy: false };
+    const { plan } = await imageApi({ action: 'plan', text: '', character: heroInfo(), cast: [], only: [S.char.name], ...safe,
+      moment: `${S.char.name} takes a photo on their phone to send to ${e.name}: ${desc}${photoOk(e) ? '' : ' (fully clothed, nothing revealing)'}` });
+    if (selfie && plan.people?.length && !plan.camera) plan.camera = 'selfie, upper body, looking at viewer';
+    const j = await imageApi({ action: 'render', kind: 'scene', plan, character: heroInfo(), cast: [], ...safe });
+    const saved = await saveImage('scene', null, j.image);
+    picSpots(saved?.id, j.characters, [], { plan: j.plan || plan, seed: j.seed });
+    at.preview = { image: saved.id, url: saved.url, desc };
+  } catch (err) { at.err = `The picture didn’t come out: ${String(err.message || err).slice(0, 100)}`; }
+  finally { at.busy = false; draw(); }
+}
+async function uploadPhoto(input) {
+  const f = input.files?.[0], at = S.sheet?.attach; if (!f || !at) return;
+  try {
+    const url = await new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(r.result); r.onerror = no; r.readAsDataURL(f); });
+    at.device = await toJpegDataUrl(url, 1024); at.err = '';
+  } catch { at.err = 'That file isn’t a picture I can open.'; }
+  input.value = ''; draw();
+}
+async function sendPhoto() {
+  const sh = S.sheet, at = sh?.attach, e = npcs().find((x) => x.name === sh?.with); if (!at || !e) return;
+  const desc = String(val('photodesc') || at.desc || '').trim(); at.desc = desc;
+  if (!desc) { at.err = `Say what’s in it — ${e.name.split(/\s+/)[0]} reacts to that.`; return draw(); }
+  if (!photoOk(e) && revealing(desc)) { at.err = `Pictures to ${e.name.split(/\s+/)[0]} stay fully clothed.`; return draw(); }
+  try {
+    let image = at.preview?.image || at.pick;
+    if (at.mode === 'device') { at.busy = true; draw(); image = (await saveImage('scene', null, at.device)).id; }
+    sh.attach = null; draw();
+    await sendText({ desc, image });
+  } catch (err) { at.busy = false; fail(err); }
+}
+function attachPanel(e) {
+  const sh = S.sheet, at = sh.attach, first = e.name.split(/\s+/)[0];
+  const close = h('button', { class: 'x', 'aria-label': 'Close', onclick: () => { sh.attach = null; draw(); } }, '×');
+  if (at.mode === 'menu') return h('div', { class: 'attach' }, h('div', { class: 'row' }, h('strong', { class: 'grow small' }, `Send ${first} a picture`), close),
+    h('div', { class: 'attachopts' },
+      h('button', { class: 'ghost', onclick: () => { sh.attach = { mode: 'take', desc: '' }; draw(); setTimeout(() => document.getElementById('photodesc')?.focus(), 40); } }, '📸 Take one of me'),
+      h('button', { class: 'ghost', disabled: !pickablePics(e).length, onclick: () => { sh.attach = { mode: 'story', desc: '' }; draw(); } }, '🖼 From the story'),
+      h('label', { class: 'btn ghost filebtn' }, '📁 From my phone',
+        h('input', { type: 'file', accept: 'image/*', hidden: true, onchange: (ev) => { sh.attach = { mode: 'device', desc: '' }; uploadPhoto(ev.target); } }))));
+  const descBox = (ph) => h('textarea', { id: 'photodesc', rows: 2, maxlength: 400, value: at.desc || '', placeholder: ph,
+    oninput: (ev) => { at.desc = ev.target.value; }, onchange: (ev) => { at.desc = ev.target.value; } });
+  const err = at.err ? h('p', { class: 'small err' }, at.err) : null;
+  const hint = photoOk(e) ? null : h('p', { class: 'muted small' }, `Pictures to ${first} stay fully clothed.`);
+  const caption = h('p', { class: 'muted small' }, 'Anything you type in the message box goes with it as a caption.');
+  const sendBtn = (label = '➤ Send') => h('button', { disabled: !!at.busy || sh.typing, onclick: sendPhoto }, at.busy ? '⏳ Sending…' : label);
+  const back = h('button', { class: 'ghost small', onclick: () => { sh.attach = { mode: 'menu' }; draw(); } }, '‹ Back');
+  if (at.mode === 'take') {
+    if (at.preview) return h('div', { class: 'attach' }, h('div', { class: 'row' }, h('strong', { class: 'grow small' }, '📸 Your picture'), close),
+      h('img', { class: 'attachprev', src: at.preview.url, alt: at.preview.desc }), err, caption,
+      h('div', { class: 'row' }, h('button', { class: 'ghost small', disabled: !!at.busy, onclick: () => { at.preview = null; takePhoto(); } }, at.busy ? '⏳ Taking…' : '↻ Take another'), sendBtn()));
+    return h('div', { class: 'attach' }, h('div', { class: 'row' }, back, h('strong', { class: 'grow small' }, '📸 What’s in the picture?'), close),
+      descBox('e.g. a mirror selfie in my new red dress, wink'), hint, err,
+      h('button', { disabled: !!at.busy, onclick: () => { at.desc = val('photodesc') || at.desc; if (!String(at.desc || '').trim()) { at.err = 'Say what’s in the picture first.'; return draw(); } takePhoto(); } }, at.busy ? '⏳ Taking the picture…' : '📸 Take it'));
+  }
+  if (at.mode === 'story') {
+    const pics = pickablePics(e);
+    for (const i of pics) if (!i.url) ensureImage(i).then(draw).catch(() => {});
+    return h('div', { class: 'attach' }, h('div', { class: 'row' }, back, h('strong', { class: 'grow small' }, '🖼 Pick a picture'), close),
+      h('div', { class: 'attachgrid' }, ...pics.map((i) => h('button', { class: `pickpic${at.pick === i.id ? ' on' : ''}`, 'aria-label': 'Pick this picture',
+        onclick: () => { at.pick = i.id; if (!at.descEdited) at.desc = storyPicDesc(i); draw(); } }, i.url ? h('img', { src: i.url, alt: '' }) : h('span', { class: 'muted small' }, '…')))),
+      hint, at.pick ? h('div', {}, h('label', { class: 'small block' }, 'What’s in it (what they’ll see)',
+        h('textarea', { id: 'photodesc', rows: 2, maxlength: 400, value: at.desc || '', oninput: (ev) => { at.desc = ev.target.value; at.descEdited = true; } })), err, caption, sendBtn()) : null);
+  }
+  // from your phone
+  return h('div', { class: 'attach' }, h('div', { class: 'row' }, back, h('strong', { class: 'grow small' }, '📁 Your picture'), close),
+    at.device ? h('img', { class: 'attachprev', src: at.device, alt: '' }) : h('p', { class: 'muted small' }, 'Opening…'),
+    h('label', { class: 'small block' }, `What’s in it? ${first} can’t see the picture itself — they react to this.`, descBox('e.g. me at the beach at sunset, squinting into the sun')),
+    hint, err, caption, at.device ? sendBtn() : null);
 }
 function scrollThread() { setTimeout(() => { const t = document.querySelector('.phonethread'); if (t) t.scrollTop = t.scrollHeight; }, 30); }
 function phoneSheet() {
@@ -4474,9 +4567,11 @@ function phoneSheet() {
       thread.length ? thread.map((m) => textBubble(m, e))
         : h('p', { class: 'muted small center' }, `Say hi to ${first}.`),
       sh.typing ? h('div', { class: 'txt them typing' }, h('span', {}), h('span', {}), h('span', {})) : null),
-    h('div', { class: 'chips phoneasks' }, ...['📸 Send me a pic?', '🎤 Send a voice message?', 'What are you up to?'].map((q) =>
+    sh.attach ? null : h('div', { class: 'chips phoneasks' }, ...['📸 Send me a pic?', '🎤 Send a voice message?', 'What are you up to?'].map((q) =>
       h('button', { class: 'chip pick', disabled: !!sh.typing, onclick: () => { const t = document.getElementById('phonemsg'); if (t) { t.value = q.replace(/^\S+\s/, ''); sh.draft = t.value; } sendText(); } }, q))),
+    sh.attach ? attachPanel(e) : null,
     h('div', { class: 'row phonecompose' },
+      h('button', { class: 'ghost attachbtn', disabled: !!sh.typing, 'aria-label': 'Send a picture', onclick: () => { sh.attach = sh.attach ? null : { mode: 'menu' }; draw(); } }, '📎'),
       h('textarea', { id: 'phonemsg', rows: 1, value: sh.draft || '', placeholder: `Text ${first}…`, oninput: (ev) => { sh.draft = ev.target.value; },
         onkeydown: (ev) => { if (ev.key === 'Enter' && !ev.shiftKey) { ev.preventDefault(); sendText(); } } }),
       h('button', { disabled: !!sh.typing, onclick: sendText, 'aria-label': 'Send text' }, '➤')),

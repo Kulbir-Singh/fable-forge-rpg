@@ -1763,3 +1763,25 @@ test('chapter wishes: the player says what they want and the plan is written aro
   assert.equal((await r3.json()).plan.wish, undefined);
   assert.doesNotMatch(globalThis.planAsked.map((m) => m.content).join('\n'), /What the player wants/);
 });
+
+test('phone: you can send a photo (with or without a caption); they react to what is in it; revealing photos only go to adults with spice on', async () => {
+  const { default: chapter } = await import('../netlify/functions/chapter.mjs');
+  globalThis.textReply = { replies: ['wait is that the red dress?? 😳'] };
+  const r = await chapter(req('/api/chapter', 'good', { action: 'text', protagonist: 'Jake', message: '', photo: 'a mirror selfie in a red dress, wink', adult: true, character: { name: 'Mindy Lee' } }));
+  assert.equal(r.status, 200);
+  assert.deepEqual((await r.json()).replies, ['wait is that the red dress?? 😳']);
+  const sys = globalThis.textAsked[0].content, user = globalThis.textAsked[1].content;
+  assert.match(sys, /just sent you a photo/); assert.match(user, /Jake: \[sends a photo: a mirror selfie in a red dress, wink\]/);
+  assert.doesNotMatch(user, /Jake: \n/); // no empty message line
+  // with a caption
+  await chapter(req('/api/chapter', 'good', { action: 'text', protagonist: 'Jake', message: 'thoughts?', photo: 'me at the beach', character: { name: 'Mindy Lee' } }));
+  assert.match(globalThis.textAsked[1].content, /\[sends a photo: me at the beach\]\nJake: thoughts\?/);
+  assert.match(globalThis.textAsked[0].content, /keep it friendly and non-romantic/);
+  // revealing photo to someone who isn't cleared for it: refused
+  const no = await chapter(req('/api/chapter', 'good', { action: 'text', protagonist: 'Jake', message: '', photo: 'a topless mirror selfie', adult: false, character: { name: 'Mindy Lee' } }));
+  assert.equal(no.status, 400); assert.match((await no.json()).error, /fully clothed/);
+  const ok = await chapter(req('/api/chapter', 'good', { action: 'text', protagonist: 'Jake', message: '', photo: 'a topless mirror selfie', adult: true, character: { name: 'Mindy Lee' } }));
+  assert.equal(ok.status, 200);
+  const { revealing } = await import('../public/wordfilter.js');
+  assert.ok(revealing('me in lingerie')); assert.ok(!revealing('me at the beach at sunset')); assert.ok(!revealing('my new class schedule'));
+});
