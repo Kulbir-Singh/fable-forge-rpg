@@ -909,7 +909,7 @@ async function openCharacter(c) {
     S.lore = (await Promise.all(l.data.map(async (r) => ({ id: r.id, ...(await unseal(r.data_ct, r.data_iv)) })))).filter((x) => x.name !== undefined);
     S.images = im.data.map((r) => ({ id: r.id, kind: r.kind, message_id: r.message_id, url: null }));
     const first = [...S.images.filter((i) => i.kind === 'portrait'), ...S.images.filter((i) => i.kind === 'scene').slice(-4)];
-    await Promise.all(first.map(ensureImage));
+    await Promise.all(first.map((p) => ensureImage(p).catch(() => null))); // one unreadable picture never stops the story opening
   } catch (e) { S.char = null; return fail(e); }
   S.busy = false; S.scrollEnd = true; S.recap = null; draw();
   { const last = S.messages.filter((m) => m.role === 'narrator').at(-1); if (last && Date.now() - new Date(last.created_at).getTime() > 6 * 3600e3) recapNow().catch(() => {}); }
@@ -1360,7 +1360,7 @@ function vnView() {
   const b = beats[v.beat] || { text: '' };
   const atEnd = i === list.length - 1 && v.beat >= beats.length - 1;
   const { p, own } = vnPicture(i, list);
-  if (p && !p.url) ensureImage(p).then(() => draw()).catch(() => {});
+  if (p && !p.url && !p.broken && !imageLoads.has(p.id)) ensureImage(p).then(() => draw()).catch(() => {});
   const who = b.who && !b.you ? b.who : b.you && b.who ? b.who : null;
   const pr = pendingRoll();
   const tapZone = (ev) => {
@@ -2245,10 +2245,13 @@ async function ensureLook() {
 const imageLoads = new Map();
 function ensureImage(p) {
   if (!p || p.url) return Promise.resolve(p?.url);
+  if (p.broken) return Promise.reject(new Error('This picture can’t be opened.'));
   if (!imageLoads.has(p.id)) imageLoads.set(p.id, (async () => {
     const { data, error } = await S.sb.from('images').select('data_ct,data_iv').eq('id', p.id).single();
     if (error) throw error;
     p.url = await openPicture(data.data_ct, data.data_iv);
+    // unreadable (e.g. saved under another passphrase): remember that, so nothing keeps retrying it in a loop
+    if (!p.url) { p.broken = true; throw new Error('This picture can’t be opened.'); }
     return p.url;
   })().finally(() => imageLoads.delete(p.id)));
   return imageLoads.get(p.id);
@@ -4446,7 +4449,7 @@ function textBubble(m, e) {
     h('details', { class: 'vtext' }, h('summary', { class: 'small muted' }, 'Show text'), h('div', { class: 'small' }, m.voice)));
   if (m.photo) {
     const img = m.image ? S.images.find((i) => i.id === m.image) : null, me = m.from === 'you';
-    if (img && !img.url) ensureImage(img).then(() => { draw(); scrollThread(); }).catch(() => {});
+    if (img && !img.url && !img.broken && !imageLoads.has(img.id)) ensureImage(img).then(() => { draw(); scrollThread(); }).catch(() => draw());
     return h('div', { class: `txt ${me ? 'me' : 'them'} photomsg` },
       img?.url ? h('img', { src: img.url, alt: m.photo, onclick: () => { S.lightbox = { url: img.url, caption: me ? `📷 You → ${e.name.split(/\s+/)[0]}` : `📷 ${e.name.split(/\s+/)[0]}` }; draw(); } })
         : h('div', { class: 'photowait small muted' }, m.pending ? '📷 Sending a photo…' : m.failed ? '📷 Photo didn’t load' : '📷 Photo'),
@@ -4507,6 +4510,25 @@ async function sendPhoto() {
     await sendText({ desc, image });
   } catch (err) { at.busy = false; fail(err); }
 }
+// a grid thumbnail: shown at once if the picture is open, otherwise loaded in the background (2 at a time) and dropped
+// straight into its <img> — no redraw, so taps and typing aren't interrupted while the grid fills in
+const thumbQueue = []; let thumbBusy = 0;
+function pumpThumbs() {
+  while (thumbBusy < 2 && thumbQueue.length) {
+    const [i, el] = thumbQueue.shift(); thumbBusy++;
+    ensureImage(i).then((url) => { document.querySelectorAll(`img[data-thumb="${i.id}"]`).forEach((x) => { x.src = url; x.classList.add('in'); }); el.src = url; })
+      .catch(() => { document.querySelectorAll(`img[data-thumb="${i.id}"]`).forEach((x) => x.parentElement?.classList.add('broken')); })
+      .finally(() => { thumbBusy--; pumpThumbs(); });
+  }
+}
+function thumbOf(i) {
+  if (i.url) return h('img', { src: i.url, alt: '', class: 'in' });
+  if (i.broken) return h('span', { class: 'muted small' }, '✕');
+  const el = h('img', { alt: '', 'data-thumb': i.id });
+  if (!thumbQueue.some(([x]) => x.id === i.id) && !imageLoads.has(i.id)) { thumbQueue.push([i, el]); setTimeout(pumpThumbs, 0); }
+  else if (imageLoads.has(i.id)) imageLoads.get(i.id).then((url) => { el.src = url; el.classList.add('in'); }).catch(() => {});
+  return el;
+}
 function attachPanel(e) {
   const sh = S.sheet, at = sh.attach, first = e.name.split(/\s+/)[0];
   const close = h('button', { class: 'x', 'aria-label': 'Close', onclick: () => { sh.attach = null; draw(); } }, '×');
@@ -4533,10 +4555,9 @@ function attachPanel(e) {
   }
   if (at.mode === 'story') {
     const pics = pickablePics(e);
-    for (const i of pics) if (!i.url) ensureImage(i).then(draw).catch(() => {});
     return h('div', { class: 'attach' }, h('div', { class: 'row' }, back, h('strong', { class: 'grow small' }, '🖼 Pick a picture'), close),
       h('div', { class: 'attachgrid' }, ...pics.map((i) => h('button', { class: `pickpic${at.pick === i.id ? ' on' : ''}`, 'aria-label': 'Pick this picture',
-        onclick: () => { at.pick = i.id; if (!at.descEdited) at.desc = storyPicDesc(i); draw(); } }, i.url ? h('img', { src: i.url, alt: '' }) : h('span', { class: 'muted small' }, '…')))),
+        onclick: () => { if (i.broken) return; at.desc = val('photodesc') || at.desc; at.pick = i.id; if (!at.descEdited) at.desc = storyPicDesc(i); draw(); } }, thumbOf(i)))),
       hint, at.pick ? h('div', {}, h('label', { class: 'small block' }, 'What’s in it (what they’ll see)',
         h('textarea', { id: 'photodesc', rows: 2, maxlength: 400, value: at.desc || '', oninput: (ev) => { at.desc = ev.target.value; at.descEdited = true; } })), err, caption, sendBtn()) : null);
   }
@@ -5722,8 +5743,8 @@ async function branchFrom(m) {
         random_event: d.random_event, trait_changes: d.trait_changes, created_at: d.created_at })));
       if (de) throw de;
     }
-    const pics = S.images.filter((i) => i.kind === 'portrait' || keepIds.has(i.message_id));
-    for (const p of pics) await ensureImage(p);
+    const pics = [];
+    for (const p of S.images.filter((i) => i.kind === 'portrait' || keepIds.has(i.message_id))) if (await ensureImage(p).catch(() => null)) pics.push(p);
     for (const p of pics) {
       const { error: ie } = await S.sb.from('images').insert({ character_id: ch.id, kind: p.kind, message_id: p.message_id ? idMap.get(p.message_id) : null, ...(await sealPicture(p.url)) });
       if (ie) throw ie;

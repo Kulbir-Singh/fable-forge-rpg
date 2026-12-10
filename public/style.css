@@ -742,3 +742,5 @@ details.qptags { margin: 4px 0; } details.qptags > summary { font-size: .9rem; c
 .photomsg .pcap { padding: 4px 8px 2px; }
 .txt.me.photomsg { background: #3b6fd6; }
 .attach .err { color: #f19a8f; margin: 0; }
+.pickpic img:not(.in) { opacity: 0; } .pickpic img.in { opacity: 1; transition: opacity .2s; }
+.pickpic.broken { opacity: .35; }
