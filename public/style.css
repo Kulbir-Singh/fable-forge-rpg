@@ -744,3 +744,16 @@ details.qptags { margin: 4px 0; } details.qptags > summary { font-size: .9rem; c
 .attach .err { color: #f19a8f; margin: 0; }
 .pickpic img:not(.in) { opacity: 0; } .pickpic img.in { opacity: 1; transition: opacity .2s; }
 .pickpic.broken { opacity: .35; }
+/* 🎬 clips */
+.clipstage { position: relative; display: grid; place-items: center; background: #000; border-radius: 14px; overflow: hidden; }
+.clipstage .clipcanvas, .clipstage .clipvideo, .clipstage .clipstill { display: block; max-width: 100%; max-height: 40vh; }
+.clipbar { position: absolute; left: 0; right: 0; bottom: 0; height: 4px; background: rgba(255,255,255,.15); }
+.clipbar i { display: block; height: 100%; background: #d9a84e; transition: width .1s linear; }
+.clipchips { display: flex; flex-wrap: nowrap; overflow-x: auto; gap: .35em; scrollbar-width: none; }
+.clipchips .chip { white-space: nowrap; flex: 0 0 auto; }
+.clipopts { gap: 1.2em; }
+.clipsave { gap: .5em; justify-content: center; }
+.center { text-align: center; }
+.clipchips .chip:not(.on) { background: transparent; color: inherit; border: 1px solid rgba(255,255,255,.22); }
+.sheet label.block:has(#clipline) { display: flex; flex-direction: column; gap: .3em; }
+.sheet #clipline { width: 100%; }

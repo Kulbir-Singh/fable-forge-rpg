@@ -2,6 +2,7 @@ import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import { deriveKey, encrypt, decrypt, newSalt, makeKeyCheck, verifyKeyCheck, openDataKey, rewrapForPassphrase, encryptBytes, decryptBytes, toB64, fromB64 } from './crypto.js';
 import { normalizeImport, summarize, EXAMPLE, fillNames, lenientParse } from './importer.js';
 import { mountBubbles } from './bubbles.js';
+import { MOVES, EFFECTS, effectFor, pickLine, autoMove, recordClip, pickMime, extFor } from './clip.js';
 import { scrubWords, revealing } from './wordfilter.js';
 import { segmentSpeech, speechPlan, pickSeed, guessSex, SEED_POOLS, KOKORO, KOKORO_NARRATOR, kokoroLabel, pickKokoro, wav16 } from './voices.js';
 
@@ -1189,6 +1190,8 @@ function drawStory() {
             onclick: (ev) => { ev.stopPropagation(); pictureScene(m, { replaceId: p.id, quiet: true }); } }, S.paintingFor === m.id ? '🎨 Painting…' : '↻ Redo'),
           h('button', { class: 'tool', disabled: !!S.painting, title: 'Say what to change — “make it night”, “she’s laughing”, “closer”',
             onclick: (ev) => { ev.stopPropagation(); openQuickPic('edit', m, p); } }, '✏️ Edit'),
+          h('button', { class: `tool${hasClip(p.id) ? ' on' : ''}`, title: 'Make a 5-second clip of this picture',
+            onclick: (ev) => { ev.stopPropagation(); if (ev.currentTarget.closest('.veiled')) return; openClip(m, p); } }, '🎬 Clip'),
           hasSpeech(m) ? h('button', { class: `tool${bubblesOff(p.id) ? '' : ' on'}`, title: 'Show or hide speech bubbles on this picture',
             onclick: (ev) => { ev.stopPropagation(); toggleBubbles(p.id); } }, bubblesOff(p.id) ? '💬 Bubbles' : '💬 Hide bubbles') : null,
           h('button', { class: 'tool', 'aria-label': 'Full size', onclick: (ev) => { ev.stopPropagation(); if (ev.currentTarget.closest('.veiled')) return; S.lightbox = { url: p.url, caption: 'Scene',
@@ -4529,6 +4532,111 @@ async function sendPhoto() {
     await sendText({ desc, image });
   } catch (err) { at.busy = false; fail(err); }
 }
+// 🎬 Clips: a few seconds of a story picture with a slow camera move, weather from the scene, the line read aloud and a
+// caption — recorded on this phone. Kept on this device only, encrypted with your passphrase (not synced, not in backups).
+const clipKey = () => `ff_clips_${S.session?.user?.id || 'me'}`;
+const clipIds = () => { try { return new Set(JSON.parse(localStorage.getItem(clipKey()) || '[]')); } catch { return new Set(); } };
+const hasClip = (id) => clipIds().has(id);
+function markClip(id, on) { const s = clipIds(); on ? s.add(id) : s.delete(id); try { localStorage.setItem(clipKey(), JSON.stringify([...s].slice(-300))); } catch {} }
+async function storeClip(id, blob) {
+  const e = await encryptBytes(S.key, new Uint8Array(await blob.arrayBuffer()));
+  const c = await caches.open('ff-clips-v1');
+  await c.put(`/__clip/${id}`, new Response(JSON.stringify({ mime: blob.type, ct: e.ct, iv: e.iv }), { headers: { 'content-type': 'application/json' } }));
+  markClip(id, true);
+}
+async function loadClip(id) {
+  try {
+    const hit = await (await caches.open('ff-clips-v1')).match(`/__clip/${id}`); if (!hit) { markClip(id, false); return null; }
+    const j = await hit.json();
+    return new Blob([await decryptBytes(S.key, j.ct, j.iv)], { type: j.mime || 'video/webm' });
+  } catch { return null; }
+}
+async function dropClip(id) { try { await (await caches.open('ff-clips-v1')).delete(`/__clip/${id}`); } catch {} markClip(id, false); }
+
+let clipCanvas = null;
+function openClip(m, p) {
+  const segs = segmentSpeech(scrub(m.text || ''), npcs().map((l) => ({ name: l.name, keys: l.keys })), S.char?.name);
+  const line = pickLine(segs);
+  const spots = Object.values(bubbleStore()[p.id]?.spots || {}).filter(Number.isFinite);
+  S.sheet = { type: 'clip', mid: m.id, pid: p.id, line: line.text, who: line.who, spots, move: 'auto', effect: effectFor(m.text), voice: true, caption: true, state: 'idle' };
+  if (!pickMime() || typeof MediaRecorder === 'undefined' || !HTMLCanvasElement.prototype.captureStream) S.sheet.unsupported = true;
+  if (hasClip(p.id)) loadClip(p.id).then((b) => { if (b && S.sheet?.pid === p.id && S.sheet.state === 'idle') { S.sheet.blob = b; S.sheet.url = URL.createObjectURL(b); S.sheet.state = 'ready'; draw(); } });
+  draw();
+}
+async function clipVoice(text, who) {
+  const k = voiceKey(who), t = tuneOf(who);
+  const blob = settings.ttsEngine === 'kokoro'
+    ? await cachedVoice(['kokoro', k.kokoro, t.speed, text], () => kokoroBlob(text, k.kokoro, t.speed))
+    : await cachedVoice(['nai', k.seed, text], () => fetchVoiceBlob(text, k.seed)); // the phone's own voices can't be recorded, so clips use NovelAI's
+  const ctx = audioCtx(); if (!ctx) return null;
+  if (ctx.state !== 'running') await ctx.resume().catch(() => {});
+  return { ctx, buffer: trimSilence(await ctx.decodeAudioData(await blob.arrayBuffer()), ctx) };
+}
+async function makeClip() {
+  const sh = S.sheet; if (!sh || sh.state === 'making') return;
+  const pic = S.images.find((i) => i.id === sh.pid); if (!pic?.url) return;
+  sh.line = (val('clipline') ?? sh.line ?? '').trim();
+  unlockAudio(true);
+  sh.state = 'voice'; sh.err = ''; if (sh.url) { URL.revokeObjectURL(sh.url); sh.url = null; sh.blob = null; } draw();
+  try {
+    const img = new Image(); img.src = pic.url; await img.decode();
+    let audio = null;
+    if (sh.voice && sh.line) {
+      try { audio = await clipVoice(sh.line, sh.who); }
+      catch (err) { sh.err = `No voice this time (${String(err.message || err).slice(0, 80)}) — the clip is silent.`; }
+    }
+    const dur = Math.max(5, Math.min(9, audio ? audio.buffer.duration + 1.4 : 5));
+    const spots = sh.spots || [], focus = { x: spots.length ? spots.reduce((a, b) => a + b, 0) / spots.length : 0.5, y: 0.33 };
+    const move = sh.move === 'auto' ? autoMove(spots, [...sh.pid].reduce((a, c) => a + c.charCodeAt(0), 0)) : sh.move;
+    clipCanvas = document.createElement('canvas'); clipCanvas.className = 'clipcanvas';
+    sh.state = 'making'; draw();
+    const bar = () => document.querySelector('.clipbar i');
+    const who = sh.who === '__you__' ? S.char.name : sh.who;
+    const blob = await recordClip({ img, dur, audio: audio ? { ...audio, hear: true } : null, canvas: clipCanvas, move, focus, spots, effect: sh.effect,
+      caption: sh.caption && sh.line ? sh.line : '', who: who || null, whoLabel: who ? who.split(/\s+/)[0] : '', seed: [...sh.pid].reduce((a, c) => (a * 31 + c.charCodeAt(0)) >>> 0, 7),
+      onFrame: (p) => { const b = bar(); if (b) b.style.width = `${Math.round(p * 100)}%`; } });
+    if (S.sheet !== sh) return;
+    sh.blob = blob; sh.url = URL.createObjectURL(blob); sh.state = 'ready';
+    storeClip(sh.pid, blob).then(draw).catch(() => {});
+  } catch (err) { sh.state = 'idle'; sh.err = `The clip didn’t work: ${String(err.message || err).slice(0, 120)}`; }
+  finally { clipCanvas = null; draw(); }
+}
+async function shareClip(save = false) {
+  const sh = S.sheet; if (!sh?.blob) return;
+  const name = `${(S.char?.name || 'story').replace(/[^\w-]+/g, '-')}-clip.${extFor(sh.blob.type)}`;
+  const file = new File([sh.blob], name, { type: sh.blob.type });
+  if (!save && navigator.canShare?.({ files: [file] })) { try { await navigator.share({ files: [file], title: 'Story clip' }); return; } catch (e) { if (e?.name === 'AbortError') return; } }
+  const a = document.createElement('a'); a.href = sh.url; a.download = name; document.body.append(a); a.click(); a.remove();
+}
+function clipSheet() {
+  const sh = S.sheet, pic = S.images.find((i) => i.id === sh.pid);
+  const chips = (list, key) => h('div', { class: 'chips clipchips' }, ...list.map(([v, label]) => h('button', { class: `chip${sh[key] === v ? ' on' : ''}`, disabled: sh.state === 'making' || sh.state === 'voice',
+    onclick: () => { sh.line = val('clipline') ?? sh.line; sh[key] = v; draw(); } }, label)));
+  const busy = sh.state === 'making' || sh.state === 'voice';
+  const who = sh.who === '__you__' ? S.char.name : sh.who;
+  if (sh.unsupported) return sheet('🎬 Clip', h('p', {}, 'This browser can’t record video. Try Chrome, or Safari on a recent iPhone.'));
+  return sheet('🎬 Clip',
+    h('div', { class: 'clipstage' },
+      sh.state === 'making' && clipCanvas ? clipCanvas
+        : sh.state === 'ready' && sh.url ? h('video', { src: sh.url, controls: true, playsinline: true, autoplay: true, loop: true, class: 'clipvideo' })
+        : pic?.url ? h('img', { src: pic.url, alt: '', class: 'clipstill' }) : null,
+      busy ? h('div', { class: 'clipbar' }, h('i', { style: 'width:0%' })) : null),
+    sh.state === 'voice' ? h('p', { class: 'muted small center' }, '🔊 Getting the voice ready…') : sh.state === 'making' ? h('p', { class: 'muted small center' }, '🎬 Recording…') : null,
+    sh.err ? h('p', { class: 'small err' }, sh.err) : null,
+    sh.state === 'ready' ? h('div', { class: 'row clipsave' },
+      h('button', { onclick: () => shareClip(true) }, '💾 Save'),
+      navigator.canShare ? h('button', { class: 'ghost', onclick: () => shareClip(false) }, '↗ Share') : null,
+      h('button', { class: 'ghost small', onclick: async () => { await dropClip(sh.pid); if (sh.url) URL.revokeObjectURL(sh.url); sh.url = null; sh.blob = null; sh.state = 'idle'; draw(); } }, '🗑')) : null,
+    h('label', { class: 'small block' }, who ? `🗣 ${who.split(/\s+/)[0]} says` : '🗣 Narrator',
+      h('textarea', { id: 'clipline', rows: 2, maxlength: 200, value: sh.line || '', disabled: busy, placeholder: 'A line to read and caption (optional)' })),
+    h('div', { class: 'small muted' }, 'Camera'), chips(MOVES, 'move'),
+    h('div', { class: 'small muted' }, 'Effect'), chips(EFFECTS, 'effect'),
+    h('div', { class: 'row clipopts' },
+      h('label', { class: 'small' }, h('input', { type: 'checkbox', checked: sh.voice, disabled: busy, onchange: (e) => { sh.voice = e.target.checked; } }), ' 🔊 Voice'),
+      h('label', { class: 'small' }, h('input', { type: 'checkbox', checked: sh.caption, disabled: busy, onchange: (e) => { sh.caption = e.target.checked; } }), ' 💬 Caption')),
+    h('button', { class: 'full', disabled: busy || !pic?.url, onclick: makeClip }, busy ? '🎬 Making…' : sh.state === 'ready' ? '↻ Make it again' : '🎬 Make the clip'),
+    h('p', { class: 'muted small' }, 'About 5 seconds (a little longer if the line needs it). Made on this phone and kept here, encrypted.'));
+}
 // a grid thumbnail: shown at once if the picture is open, otherwise loaded in the background (2 at a time) and dropped
 // straight into its <img> — no redraw, so taps and typing aren't interrupted while the grid fills in
 const thumbQueue = []; let thumbBusy = 0;
@@ -5323,6 +5431,7 @@ function overlays() {
   if (S.sheet?.type === 'inbox') return inboxSheet();
   if (S.sheet?.type === 'phone') return phoneSheet();
   if (S.sheet?.type === 'chapter') return chapterSheet();
+  if (S.sheet?.type === 'clip') return clipSheet();
   if (S.sheet?.type === 'passwords') return passwordsSheet();
   if (S.sheet?.type === 'shot') return shotSheet();
   if (S.sheet?.type === 'quickpic') return quickPicSheet();
