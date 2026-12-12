@@ -87,6 +87,8 @@ const settings = {
   set deviceNarrator(v) { try { localStorage.setItem('ff_devnarr', v); } catch {} },
   get newChars() { try { return localStorage.getItem('ff_newchars') || 'auto'; } catch { return 'auto'; } },
   set newChars(v) { try { localStorage.setItem('ff_newchars', v); } catch {} },
+  get companion() { try { return localStorage.getItem('ff_companion') !== '0'; } catch { return true; } },
+  set companion(v) { try { localStorage.setItem('ff_companion', v ? '1' : '0'); } catch {} },
   get avoidGod() { try { return localStorage.getItem('ff_avoidgod') !== '0'; } catch { return true; } },
   set avoidGod(v) { try { localStorage.setItem('ff_avoidgod', v ? '1' : '0'); } catch {} },
   get avoidWords() { try { return JSON.parse(localStorage.getItem('ff_avoidwords') || '[]'); } catch { return []; } },
@@ -1477,6 +1479,7 @@ function composerBox() {
   const short = S.inputMode === 'say' ? (S.talkTo ? `💬 Say something to ${S.talkTo.split(/\s+/)[0]}…` : '💬 Say something…')
     : S.inputMode === 'story' ? '✍ Write the next lines…' : (S.talkTo ? `✋ What do you do with ${S.talkTo.split(/\s+/)[0]}?` : '✍ What do you do?');
   return h('div', { class: 'composer' },
+    irisPopup(),
     momentPanel(),
     h('div', { class: 'compact' },
       h('button', { class: 'writebtn', onclick: expandComposer }, short),
@@ -1832,6 +1835,7 @@ async function runTurn(mode, opts = {}) {
       S.notice = 'Long story! World → Memory → “Update from story” keeps the narrator consistent.';
     if (cancelled) S.notice = 'Stopped — kept what was written. Use ↻ Retry or ➜ Continue.';
     draw();
+    if (!cancelled && !done.cut && mode !== 'begin' && mode !== 'dream') companionAfterTurn(mode, done);
     if ((settings.autoRead || S.moment?.read) && done.narrative && !cancelled && !done.cut) readAloud(done.narrative);
     // ran out of room or time: carry straight on from where it stopped (up to twice)
     if (done.cut && !cancelled && !opts.resumed) {
@@ -3836,6 +3840,7 @@ async function writeChapter({ manual = false } = {}) {
     achieve('chapter');
     autoMemory(); // in the background: Memory catches up with the chapter that just closed
     if (settings.chapters) setTimeout(() => planNextChapter().catch(() => {}), 500); // therefore… the next chapter grows out of this one
+    setTimeout(() => companionSpeak('chapter', '', { chapter: next.length }), 1500); // ✦ Judgement Day
   } catch (e) { if (manual) S.error = `Couldn’t write the chapter: ${e.message}`; }
   finally { chapterBusy = false; }
   draw();
@@ -4680,6 +4685,121 @@ function animateSheet() {
     h('div', { class: 'row animcheck' }, h('button', { class: 'ghost small', onclick: checkAnimSetup }, '🔑 Check setup'), sh.check ? h('span', { class: 'small' }, sh.check) : null),
     h('p', { class: 'muted small' }, `${sh.racy ? '🔞 Adults-only model (everyone here is confirmed 18+). ' : ''}Made by WaveSpeedAI and charged to your WaveSpeed account (about 15¢ for 5 sec at 480p, up to ~50¢ for 8 sec at 720p). The picture is sent to WaveSpeed to animate; the clip comes back and is kept on this phone, encrypted.`));
 }
+// ✦ Iris — the companion who rides along in your story and judges your choices. She's one fixed character (no setup):
+// proud and encouraging when you do right, guilt-trips when you lie, cheat, break promises or hurt people, and a grade at
+// each chapter's end. She never changes the story. Her notes live in their own (encrypted) record, never sent to the narrator.
+const COMPANION_NAME = 'Iris';
+const MOOD_FACE = { proud: '🥹', impressed: '🤩', amused: '😏', teasing: '😜', worried: '😟', disappointed: '😞', hurt: '💔', angry: '😠', shocked: '😳', neutral: '🙂' };
+const SCORE_LABELS = [['kindness', '💗 Kindness'], ['honesty', '🤞 Honesty'], ['loyalty', '🤝 Loyalty'], ['courage', '🔥 Courage']];
+const freshCompanion = () => ({ scores: { kindness: 50, honesty: 50, loyalty: 50, courage: 50 }, log: [], last: 0, seen: 0 });
+const companionEntry = () => S.lore.find((l) => l.companion);
+function companionData() { const e = companionEntry(); return e?.data ? { ...freshCompanion(), ...e.data } : freshCompanion(); }
+const companionUnread = () => { const d = companionData(); return d.log.length > (d.seen || 0); };
+async function saveCompanion(data) {
+  const e = companionEntry() || { name: '✦ Companion', kind: 'other', keys: [], enabled: false, companion: true, text: '' };
+  await persistLore({ ...e, data: { ...data, log: data.log.slice(-40) } });
+}
+let companionBusy = false;
+function companionPayload(kind, said, extra = {}) {
+  const d = companionData(), you = S.char.name;
+  const texts = npcs().flatMap((e) => (e.texts || []).slice(-3).map((t) => ({ t: t.t || 0, line: `${t.from === 'you' ? `${you} → ${e.name}` : `${e.name} → ${you}`}: ${t.text || (t.photo ? `[photo: ${t.photo}]` : t.voice ? `[voice: ${t.voice}]` : '')}` })))
+    .sort((a, b) => a.t - b.t).slice(-8).map((x) => x.line);
+  return {
+    action: 'companion', kind, said, protagonist: you, ...extra,
+    recent: S.messages.filter((m) => (m.role === 'narrator' || m.role === 'player') && m.text).slice(-10).map((m) => ({ who: m.role === 'player' ? 'you' : 'story', text: m.text.slice(0, 700) })),
+    decisions: S.decisions.filter((x) => x.summary && x.outcome !== 'continue').slice(-12).map((x) => `${x.summary}${x.d20 != null ? ` (dice: ${x.outcome})` : ''}`),
+    chapters: (chronicle()?.chapters || []).slice(-3).map((c) => `${c.n}. ${c.title} — ${fillNames(c.summary || '', you)}`),
+    moments: npcs().flatMap((e) => (e.moments || []).slice(-4).map((m) => `${e.name}: ${fillNames(m.text, you, e.name)}`)).slice(-16),
+    people: npcs().filter((e) => npcStats(e)).slice(0, 10).map((e) => ({ name: e.name, present: !!e.present, stats: npcStats(e) })),
+    texts, facts: storyFacts().slice(0, 10),
+    history: d.log.slice(-6).map((x) => ({ mood: x.mood, line: x.line, you: x.you || '' })),
+    scores: d.scores, adult: spicy() && youAdult(), avoid: avoidOpts(),
+  };
+}
+async function companionSpeak(kind, said = '', extra = {}) {
+  if (!settings.companion || !S.char || companionBusy) return null;
+  const charId = S.char.id;
+  companionBusy = true; draw();
+  try {
+    const res = await fetch('/api/chapter', { method: 'POST', headers: authHeaders(), body: JSON.stringify(companionPayload(kind, said, extra)) });
+    const j = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(j.error || `Iris error ${res.status}`);
+    if (S.char?.id !== charId) return null;
+    const d = companionData();
+    d.last = S.decisions.length;
+    if (!j.speak) { await saveCompanion(d).catch(() => {}); return null; }
+    for (const [k, v] of Object.entries(j.scores || {})) d.scores[k] = Math.max(0, Math.min(100, Math.round((d.scores[k] ?? 50) + v)));
+    const entry = { t: Date.now(), kind, mood: j.mood, line: j.line, ...(j.about ? { about: j.about } : {}), ...(said ? { you: said.slice(0, 400) } : {}),
+      ...(j.grade ? { grade: j.grade } : {}), ...(j.verdict ? { verdict: j.verdict } : {}), ...(extra.chapter ? { ch: extra.chapter } : {}), ...(Object.keys(j.scores || {}).length ? { delta: j.scores } : {}) };
+    d.log.push(entry);
+    const open = S.sheet?.type === 'companion';
+    if (open) d.seen = d.log.length;
+    await saveCompanion(d);
+    if (!open) { S.irisPop = entry; clearTimeout(companionSpeak.t); companionSpeak.t = setTimeout(() => { if (S.irisPop === entry) { S.irisPop = null; draw(); } }, 14000); }
+    return entry;
+  } catch (e) {
+    if (kind !== 'turn' && kind !== 'chapter') fail(e); // quiet when she was only checking in on her own
+    return null;
+  } finally { companionBusy = false; draw(); }
+}
+// after a turn: she speaks up after something big (a crucial roll, a big swing in how someone feels), or every few choices
+function companionAfterTurn(mode, done) {
+  if (!settings.companion) return;
+  const since = S.decisions.length - (companionData().last || 0);
+  const big = mode === 'roll' || Object.values(done?.npcChanges || {}).some((st) => Object.values(st || {}).some((v) => Math.abs(Number(v)) >= 2));
+  if ((big && since >= 1) || since >= 5) setTimeout(() => companionSpeak('turn'), 2500);
+}
+function openCompanion() {
+  S.irisPop = null; S.sheet = { type: 'companion', reply: '' };
+  const d = companionData();
+  if (d.log.length > (d.seen || 0)) { d.seen = d.log.length; saveCompanion(d).catch(() => {}); }
+  draw();
+}
+const scoreTitle = (s) => {
+  const avg = SCORE_LABELS.reduce((a, [k]) => a + (s[k] ?? 50), 0) / SCORE_LABELS.length;
+  return avg >= 80 ? '😇 A genuinely good person' : avg >= 65 ? '🌟 Good egg' : avg >= 52 ? '🙂 Decent, mostly' : avg >= 42 ? '🤨 It’s complicated' : avg >= 28 ? '😬 Trouble' : '😈 Absolute menace';
+};
+function irisPopup() {
+  const e = S.irisPop; if (!e || S.sheet) return null;
+  return h('div', { class: 'irispop', role: 'status', onclick: () => openCompanion() },
+    h('div', { class: 'irisface' }, MOOD_FACE[e.mood] || '✦'),
+    h('div', { class: 'grow' },
+      h('div', { class: 'irisname small' }, `✦ ${COMPANION_NAME}`, e.grade ? h('span', { class: 'irisgrade' }, e.grade) : null),
+      h('div', { class: 'irisline' }, e.line)),
+    h('button', { class: 'x', 'aria-label': 'Dismiss', onclick: (ev) => { ev.stopPropagation(); S.irisPop = null; draw(); } }, '×'));
+}
+function companionSheet() {
+  const sh = S.sheet, d = companionData(), last = d.log.at(-1);
+  const meters = SCORE_LABELS.map(([k, label]) => {
+    const v = d.scores[k] ?? 50;
+    return h('div', { class: 'irismeter' }, h('span', { class: 'small' }, label), h('div', { class: 'irisbar' }, h('i', { style: `width:${v}%`, class: v >= 60 ? 'good' : v <= 40 ? 'bad' : '' })), h('span', { class: 'small muted' }, String(v)));
+  });
+  const send = async () => {
+    const said = (val('irisreply') || '').trim(); if (!said) return;
+    sh.reply = ''; const el = document.getElementById('irisreply'); if (el) el.value = '';
+    await companionSpeak('reply', said);
+  };
+  return sheet(`✦ ${COMPANION_NAME}`,
+    h('div', { class: 'irishead' },
+      h('div', { class: 'irisface big' }, companionBusy ? '…' : MOOD_FACE[last?.mood] || '✦'),
+      h('div', { class: 'grow' },
+        h('div', { class: 'irisline big' }, companionBusy ? 'Thinking about you…' : last ? last.line : 'I’ve been watching since page one. Do something interesting and I’ll tell you what I think. Or ask me.'),
+        last?.about ? h('div', { class: 'small muted' }, `About: ${last.about}`) : null)),
+    h('div', { class: 'irisreport' }, h('div', { class: 'small' }, h('strong', {}, scoreTitle(d.scores))), ...meters),
+    h('div', { class: 'row irisactions' },
+      h('button', { disabled: companionBusy, onclick: () => companionSpeak('ask') }, '🤔 What do you think of me?')),
+    h('div', { class: 'row phonecompose iriscompose' },
+      h('textarea', { id: 'irisreply', rows: 1, maxlength: 400, placeholder: 'Talk back to her…', value: sh.reply || '', disabled: companionBusy,
+        oninput: (e) => { sh.reply = e.target.value; }, onkeydown: (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } } }),
+      h('button', { disabled: companionBusy, 'aria-label': 'Send to Iris', onclick: send }, '➤')),
+    d.log.length ? h('div', { class: 'irislog' }, h('div', { class: 'small muted' }, 'What she’s said'),
+      ...d.log.slice().reverse().map((x) => h('div', { class: `irisitem${x.verdict ? ' verdict' : ''}` },
+        x.you ? h('div', { class: 'small muted' }, `You: “${x.you}”`) : null,
+        h('div', {}, h('span', { class: 'irisemo' }, MOOD_FACE[x.mood] || '✦'), ' ', x.grade ? h('span', { class: 'irisgrade' }, `Ch ${x.ch || ''} · ${x.grade}`) : null, ' ', x.line),
+        x.verdict ? h('p', { class: 'small' }, x.verdict) : null,
+        x.delta ? h('div', { class: 'small muted' }, Object.entries(x.delta).map(([k, v]) => `${v > 0 ? '▲' : '▼'} ${k} ${v > 0 ? '+' : ''}${v}`).join(' · ')) : null))) : null,
+    h('p', { class: 'muted small' }, 'Iris never changes the story — she just has opinions. Turn her off in ⚙ Settings → ✦ Story & AI.'));
+}
 // 🎬 Make a video (from the bottom bar): pick any picture from the story, or describe a new idea — it's painted first,
 // then opens in ✨ Animate with the idea as the motion, so you see the picture before anything is charged.
 const msgOfPic = (pic) => S.messages.find((m) => m.id === pic.message_id) || lastNarrator() || null;
@@ -5211,9 +5331,9 @@ function drawWorld() {
         h('button', { class: 'ghost', onclick: () => saveField('memory', 'memory', 'Memory') }, 'Save'),
         S.messages.length ? h('button', { class: 'ghost', onclick: (e) => updateMemory(e.currentTarget) }, '✦ Update from story') : null),
       S.messages.length ? h('p', { class: 'muted small' }, '“Update from story” writes a new draft from what has happened. Nothing is saved until you tap Save.') : null),
-    fold('w_lore', 'card sect', `📚 Lorebook (${S.lore.length})`, false,
+    fold('w_lore', 'card sect', `📚 Lorebook (${S.lore.filter((e) => !e.companion).length})`, false,
       h('p', { class: 'muted small' }, 'Entries reach the narrator only when their name or trigger words come up (or when you talk to that character), so a big world costs nothing until it matters. Fully encrypted.'),
-      ...S.lore.map((e) => h('details', { class: 'lore', open: S.openLore === e.id || undefined },
+      ...S.lore.filter((e) => !e.companion).map((e) => h('details', { class: 'lore', open: S.openLore === e.id || undefined },
         h('summary', {}, h('span', { class: 'chip' }, e.kind || 'other'), e.name,
           active.has(e.kind && e.kind !== 'other' ? `${e.name} (${e.kind})` : e.name) ? h('span', { class: 'chip up' }, 'active') : null,
           e.alwaysOn ? h('span', { class: 'chip' }, 'always') : null, e.enabled === false ? h('span', { class: 'chip down' }, 'off') : null),
@@ -5517,6 +5637,7 @@ function overlays() {
   if (S.sheet?.type === 'chapter') return chapterSheet();
   if (S.sheet?.type === 'animate') return animateSheet();
   if (S.sheet?.type === 'video') return videoSheet();
+  if (S.sheet?.type === 'companion') return companionSheet();
   if (S.sheet?.type === 'passwords') return passwordsSheet();
   if (S.sheet?.type === 'shot') return shotSheet();
   if (S.sheet?.type === 'quickpic') return quickPicSheet();
@@ -5711,6 +5832,9 @@ function settingsSheet() {
     h('select', { id: 'surprise', onchange: (e) => { settings.surprise = Number(e.target.value); S.notice = 'Dice setting saved.'; draw(); } },
       ...[[0, 'Never — only when the narrator asks'], [10, 'Rarely (about 1 in 10)'], [20, 'Sometimes (about 1 in 5)'], [35, 'Often (about 1 in 3)'], [50, 'Very often (about 1 in 2)']]
         .map(([v, l]) => h('option', { value: v, selected: settings.surprise === v }, l))),
+    h('h3', {}, '✦ Iris'),
+    h('label', { class: 'muted small block' }, h('input', { type: 'checkbox', checked: settings.companion, onchange: (e) => { settings.companion = e.target.checked; draw(); } }),
+      ' ✦ Iris, your companion — she watches your choices and tells you what she thinks: proud when you do right, guilt-trips when you don’t, a grade at each chapter’s end'),
     h('h3', {}, 'Consistency'),
     h('label', { class: 'muted small block' }, h('input', { type: 'checkbox', checked: settings.continuity, onchange: (e) => { settings.continuity = e.target.checked; } }),
       ' 🧩 Continuity check — each passage is checked against 📌 Facts, Memory and who’s here; clear contradictions are fixed before it’s saved'),
@@ -5856,6 +5980,8 @@ function storyBar() {
           face(l.name), h('span', {}, l.name.split(/\s+/)[0])))
           : h('span', { class: 'muted small nowrap' }, npcs().length ? 'No one else here' : S.char.genre),
         npcs().length ? h('button', { class: 'castpill edit', 'aria-label': 'Who’s here? — edit', onclick: () => { S.sheet = { type: 'who' }; draw(); } }, '✎') : null),
+      settings.companion ? h('button', { class: `irisorb${companionUnread() ? ' new' : ''}${companionBusy ? ' busy' : ''}`, 'aria-label': 'Iris, your companion', title: 'Iris — what she thinks of you', onclick: () => openCompanion() },
+        companionBusy ? '…' : MOOD_FACE[companionData().log.at(-1)?.mood] || '✦') : null,
       S.painting === 'scene' ? h('span', { class: 'sbbusy', title: 'Painting…' }, '🎨') : null,
       h('button', { class: `tool sbtools${S.toolsOpen ? ' on' : ''}`, 'aria-label': 'Story tools', 'aria-expanded': String(!!S.toolsOpen), onclick: () => { S.toolsOpen = !S.toolsOpen; S.barOpen = false; draw(); } }, '⋯'),
       h('button', { class: 'tool sbmenu', 'aria-label': 'Show menu and tabs', onclick: () => setReading(false) }, '☰')),
@@ -5864,6 +5990,7 @@ function storyBar() {
       tool('🖼', 'Describe a picture', () => openQuickPic('describe', lastNarrator()), !!S.painting),
       S.messages.length ? tool('🎬', 'Visual-novel mode', () => { settings.vn = true; S.vn = null; draw(); }) : null,
       tool('📱', `Phone${phoneUnreadAll() ? ` (${phoneUnreadAll()} new)` : ''}`, () => openPhone()),
+      settings.companion ? tool('✦', `Iris — what she thinks of you${companionUnread() ? ' (new)' : ''}`, () => openCompanion()) : null,
       tool('🗺', 'This chapter (plan it)', () => { S.sheet = { type: 'chapter' }; draw(); }),
       tool('📊', S.barOpen ? 'Hide traits' : 'Traits & who’s here', () => { S.barOpen = !S.barOpen; draw(); }),
       tool('＋', 'Add a character', () => openAddCharacter())) : null,

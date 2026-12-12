@@ -191,6 +191,72 @@ async function texting(b) {
 }
 
 // ---------- "Previously on…" ----------
+// ---------- ✦ Iris: the companion who watches your story and judges your choices ----------
+export const COMPANION_MOODS = ['proud', 'impressed', 'amused', 'teasing', 'worried', 'disappointed', 'hurt', 'angry', 'shocked', 'neutral'];
+export const COMPANION_SCORES = ['kindness', 'honesty', 'loyalty', 'courage'];
+const GRADES = /^(A\+|A-?|B[+-]?|C[+-]?|D[+-]?|F)$/;
+export function cleanCompanion(j = {}, { kind = 'turn' } = {}) {
+  const v = j && typeof j === 'object' ? j : {};
+  const line = clip(String(v.line || '').replace(/\s+/g, ' ').replace(/^["“]|["”]$/g, ''), 320);
+  if (!line || (kind === 'turn' && v.speak === false)) return { speak: false }; // nothing to say (asked directly, that's an error upstream)
+  const mood = COMPANION_MOODS.includes(String(v.mood || '').toLowerCase()) ? String(v.mood).toLowerCase() : 'neutral';
+  const cap = kind === 'chapter' ? 15 : kind === 'reply' || kind === 'ask' ? 3 : 10;
+  const scores = {};
+  for (const k of COMPANION_SCORES) {
+    const n = Math.round(Number(v.scores?.[k]));
+    if (Number.isFinite(n) && n) scores[k] = Math.max(-cap, Math.min(cap, n));
+  }
+  const out = { speak: true, mood, line, scores };
+  if (v.about) out.about = clip(String(v.about).replace(/\s+/g, ' '), 90);
+  if (kind === 'chapter') {
+    const grade = String(v.grade || '').trim().toUpperCase();
+    if (GRADES.test(grade)) out.grade = grade;
+    const verdict = clip(String(v.verdict || '').replace(/\s+/g, ' '), 800);
+    if (verdict) out.verdict = verdict;
+  }
+  return out;
+}
+async function companion(b) {
+  const you = clip(b.protagonist, 60) || 'the protagonist';
+  const kind = ['turn', 'chapter', 'ask', 'reply'].includes(b.kind) ? b.kind : 'turn';
+  const list = (x, n, m) => (Array.isArray(x) ? x : []).slice(-n).map((s) => clip(s, m)).filter(Boolean);
+  const recent = (Array.isArray(b.recent) ? b.recent : []).slice(-10)
+    .map((m) => `${m?.who === 'you' ? `${you} (the player's move)` : 'Story'}: ${clip(m?.text, 700)}`).join('\n');
+  const people = (Array.isArray(b.people) ? b.people : []).slice(0, 10).map((p) => {
+    const st = p?.stats && typeof p.stats === 'object' ? Object.entries(p.stats).filter(([, x]) => Number.isFinite(Number(x))).slice(0, 8).map(([k, x]) => `${clip(k, 24).replace(/_/g, ' ')} ${Number(x)}`).join(', ') : '';
+    return `${clip(p?.name, 60)}${p?.present ? ' (here now)' : ''}${st ? ` — toward ${you}: ${st}` : ''}`;
+  }).filter(Boolean);
+  const history = (Array.isArray(b.history) ? b.history : []).slice(-6)
+    .map((x) => `${x?.you ? `${you} said to you: "${clip(x.you, 200)}" — ` : ''}you (${clip(x?.mood, 16) || 'neutral'}): ${clip(x?.line, 300)}`).filter(Boolean);
+  const scores = COMPANION_SCORES.map((k) => `${k} ${Math.max(0, Math.min(100, Math.round(Number(b.scores?.[k] ?? 50))))}`).join(', ');
+  const task = {
+    turn: `Since your last comment, did ${you} do anything worth reacting to — a real choice about how they treat someone, a promise kept or broken, a lie, a betrayal, cruelty or kindness, bravery or cowardice, a reckless move, a sweet moment? If yes, react (speak: true). If it was just ordinary moving-along, stay quiet: {"speak": false}. Don't repeat a point you already made unless they did it again.`,
+    chapter: `Chapter ${Number(b.chapter) || ''} just ended: it's Judgement Day. Give a grade (A+ to F) for how ${you} behaved in this chapter, a one-line reaction, and a verdict of 3-5 sentences — what you liked, what disappointed you (name names), and one thing you'll be watching next chapter. Score the whole chapter.`,
+    ask: `${you} asked you straight out what you think of them. Give your honest overall take right now in 2-3 sentences (under 70 words) — the good and the bad, specific.`,
+    reply: `${you} is talking back to you: "${clip(b.said, 400)}". Answer in character, 1-3 sentences: hold your ground if they're dodging, admit it if they have a point, and stay warm underneath. Scores barely move (only if they truly make amends or dig a hole).`,
+  }[kind];
+  return naiJson({ tag: 'companion', maxTokens: kind === 'chapter' ? 700 : 400, temperature: 0.85, parse: looseJson,
+    system: `You are Iris, the player's companion: a quick-witted, warm, brutally honest spirit who has been riding along inside this story since the first page — only ${you} can hear you. You genuinely care about ${you}, which is exactly why you don't let things slide. ` +
+      `You judge ${you}'s CHOICES in the story: how they treat people, honesty and promises, loyalty, courage, kindness or cruelty, manipulation, cheating, cowardice, recklessness, generosity. ` +
+      `When they do well you light up — praise them, cheer them on, tell them you're proud. When they do badly you guilt-trip them: disappointed, pointed, a little dramatic, and SPECIFIC (name the person and the exact thing, e.g. "You told Mindy you'd be there. You weren't."). Sometimes you tease. ` +
+      'You remember what you said before: if you warned them and they did it anyway, say so; if they made up for something, admit it. React only to what actually happened — never invent events. ' +
+      'You never moralize about sex itself or about enjoying spicy scenes between consenting adults — but you do care about consent, respect and loyalty: cheating, lying to a partner or pressuring someone gets called out; sweetness, honesty and respect get praise. ' +
+      `Talk straight to ${you} in second person, casual and human, at most one emoji. You never change the story, never give real-life advice, never mention being an AI. ` +
+      `Scores (0-100, 50 = neutral) track ${you}: kindness = how they treat people; honesty = truth and promises; loyalty = standing by friends and partners; courage = facing danger and hard conversations instead of dodging them. ` +
+      'Reply with JSON only: {"speak": true, "mood": one of ' + COMPANION_MOODS.join('|') + ', "line": "what you say, 1-2 short sentences (under 45 words)", "about": "3-8 words: what you are reacting to", ' +
+      `"scores": {"kindness": -10..10, "honesty": -10..10, "loyalty": -10..10, "courage": -10..10} (change since your last comment, 0 if not relevant)${kind === 'chapter' ? ', "grade": "A+ to F", "verdict": "3-5 sentences"' : ''}}.` +
+      avoidInstruction({ god: b.avoid?.god !== false, words: Array.isArray(b.avoid?.words) ? b.avoid.words.slice(0, 20) : [] }),
+    user: `${list(b.chapters, 3, 600).length ? `The story so far, by chapter:\n${list(b.chapters, 3, 600).join('\n')}\n\n` : ''}` +
+      `${list(b.moments, 16, 200).length ? `Key moments with people:\n${list(b.moments, 16, 200).map((x) => `- ${x}`).join('\n')}\n\n` : ''}` +
+      `${people.length ? `How people feel about ${you} (0-10):\n${people.map((x) => `- ${x}`).join('\n')}\n\n` : ''}` +
+      `${list(b.decisions, 12, 240).length ? `${you}'s recent choices, oldest first:\n${list(b.decisions, 12, 240).map((x) => `- ${x}`).join('\n')}\n\n` : ''}` +
+      `${list(b.texts, 8, 240).length ? `Recent texts on ${you}'s phone:\n${list(b.texts, 8, 240).map((x) => `- ${x}`).join('\n')}\n\n` : ''}` +
+      `${list(b.facts, 10, 200).length ? `Established facts: ${list(b.facts, 10, 200).join('; ')}\n\n` : ''}` +
+      `${recent ? `The latest passages:\n${recent}\n\n` : ''}` +
+      `${history.length ? `What you've said lately (oldest first):\n${history.join('\n')}\n\n` : ''}` +
+      `${you}'s scores right now: ${scores}.\n\n${task}\n\nJSON: /nothink` });
+}
+
 async function recap(b) {
   const you = clip(b.protagonist, 60) || 'the protagonist';
   return naiJson({ tag: 'recap', maxTokens: 700, temperature: 0.5, parse: looseJson,
@@ -225,6 +291,18 @@ export default async (req) => {
     const mem = cleanTextMemory(r.value, { stats: b.character?.stats || {} });
     if (mem.moment) mem.moment = scrubWords(mem.moment, av);
     return replies.length || media.photo || media.voice ? json({ replies, ...media, ...mem }) : json({ error: 'No reply came through — try again.' }, 502);
+  }
+  if (b.action === 'companion') {
+    const kind = ['turn', 'chapter', 'ask', 'reply'].includes(b.kind) ? b.kind : 'turn';
+    if (kind === 'reply' && !String(b.said || '').trim()) return json({ error: 'Say something first.' }, 400);
+    const r = await companion(b);
+    if (r.error) return json({ error: r.error === 'garbled' ? 'Iris didn’t answer — try again.' : r.error }, 502);
+    const av = { god: b.avoid?.god !== false, words: Array.isArray(b.avoid?.words) ? b.avoid.words.slice(0, 20) : [] };
+    const out = cleanCompanion(r.value, { kind });
+    if (out.line) out.line = scrubWords(out.line, av);
+    if (out.verdict) out.verdict = scrubWords(out.verdict, av);
+    if (kind !== 'turn' && !out.speak) return json({ error: 'Iris didn’t answer — try again.' }, 502);
+    return json(out);
   }
   if (b.action === 'recap') {
     const r = await recap(b);

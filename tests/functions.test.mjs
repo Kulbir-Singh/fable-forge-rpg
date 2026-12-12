@@ -58,6 +58,10 @@ const mockFetch = async (url, opts = {}) => {
       globalThis.worldAsked = body.messages;
       return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify(globalThis.worldReply || {}) } }] }));
     }
+    if (sys.startsWith('You are Iris')) {
+      globalThis.irisAsked = body.messages;
+      return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify(globalThis.irisReply || { speak: false }) } }] }));
+    }
     if (sys.includes('You plan the next chapter')) {
       globalThis.planAsked = body.messages;
       return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify(globalThis.chapterPlanReply || {}) } }] }));
@@ -1840,4 +1844,42 @@ test('animate: needs your WaveSpeed key; uploads the picture, starts the clip wi
     const out = await animate(req('/api/animate', 'bad', { action: 'poll', id: 'pred_1' }));
     assert.equal(out.status, 401);
   } finally { delete globalThis.extraEnv; delete globalThis.waveMock; }
+});
+
+test('✦ Iris: judges your choices from the story so far — praise or guilt, scores, a grade at chapter end; quiet when nothing happened', async () => {
+  const { default: chapter, cleanCompanion } = await import('../netlify/functions/chapter.mjs');
+  const story = { protagonist: 'Jake', recent: [{ who: 'you', text: 'I skip the party and go to Bianca\'s room instead.' }, { who: 'story', text: 'Mindy waits alone on the steps.' }],
+    decisions: ['I promise Mindy I will walk her home', 'I skip the party and go to Bianca\'s room instead.'], moments: ['Mindy Lee: Jake promised to walk her home after the party'],
+    people: [{ name: 'Mindy Lee', present: false, stats: { trust: 6, affection: 7 } }], chapters: ['1. The Party — Jake met Mindy and Bianca.'], texts: ['Mindy Lee → Jake: where are you??'],
+    history: [{ mood: 'worried', line: 'Don\'t you dare forget that promise.' }], scores: { kindness: 55, honesty: 60, loyalty: 50, courage: 48 } };
+  globalThis.irisReply = { speak: true, mood: 'disappointed', line: 'You told Mindy you\'d walk her home. She\'s still on those steps, Jake. 😞', about: 'broke his promise to Mindy', scores: { loyalty: -25, honesty: -6, kindness: 0, charm: 4 } };
+  let r = await chapter(req('/api/chapter', 'good', { action: 'companion', kind: 'turn', ...story }));
+  let j = await r.json();
+  assert.equal(j.speak, true); assert.equal(j.mood, 'disappointed'); assert.match(j.line, /walk her home/);
+  assert.deepEqual(j.scores, { loyalty: -10, honesty: -6 }); // clamped, zero and unknown dropped
+  const sys = globalThis.irisAsked[0].content, user = globalThis.irisAsked[1].content;
+  assert.match(sys, /You are Iris/); assert.match(sys, /guilt-trip/); assert.match(sys, /never moralize about sex itself/); assert.match(sys, /never invent events/);
+  assert.match(user, /Jake \(the player's move\): I skip the party/); assert.match(user, /Key moments with people:\n- Mindy Lee: Jake promised/);
+  assert.match(user, /Mindy Lee — toward Jake: trust 6, affection 7/); assert.match(user, /you \(worried\): Don't you dare forget/);
+  assert.match(user, /scores right now: kindness 55, honesty 60, loyalty 50, courage 48/); assert.match(user, /stay quiet/);
+  // nothing worth saying: she stays quiet
+  globalThis.irisReply = { speak: false };
+  j = await (await chapter(req('/api/chapter', 'good', { action: 'companion', kind: 'turn', ...story }))).json();
+  assert.deepEqual(j, { speak: false });
+  // Judgement Day
+  globalThis.irisReply = { speak: true, mood: 'hurt', line: 'C-. You were brave, but you broke her heart.', grade: 'c-', verdict: 'You stood up to the guard. Then you left Mindy waiting. Watch your promises next chapter.', scores: { courage: 30, loyalty: -12 } };
+  j = await (await chapter(req('/api/chapter', 'good', { action: 'companion', kind: 'chapter', chapter: 2, ...story }))).json();
+  assert.equal(j.grade, 'C-'); assert.match(j.verdict, /Watch your promises/); assert.deepEqual(j.scores, { courage: 15, loyalty: -12 });
+  assert.match(globalThis.irisAsked[1].content, /Chapter 2 just ended: it's Judgement Day/);
+  // talking back
+  globalThis.irisReply = { speak: true, mood: 'amused', line: 'Nice try. Apologize to her, then we\'ll talk.', scores: { honesty: 9 } };
+  j = await (await chapter(req('/api/chapter', 'good', { action: 'companion', kind: 'reply', said: 'it wasn\'t my fault', ...story }))).json();
+  assert.deepEqual(j.scores, { honesty: 3 }); assert.match(globalThis.irisAsked[1].content, /talking back to you: "it wasn't my fault"/);
+  assert.equal((await chapter(req('/api/chapter', 'good', { action: 'companion', kind: 'reply', said: '  ', ...story }))).status, 400);
+  // asked directly but she garbles: an error, not silence
+  globalThis.irisReply = { speak: false };
+  assert.equal((await chapter(req('/api/chapter', 'good', { action: 'companion', kind: 'ask', ...story }))).status, 502);
+  globalThis.irisReply = null;
+  assert.equal(cleanCompanion({ mood: 'furious', line: 'Hm.' }, { kind: 'ask' }).mood, 'neutral');
+  assert.equal(cleanCompanion({ grade: 'Z', line: 'x' }, { kind: 'chapter' }).grade, undefined);
 });

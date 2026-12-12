@@ -765,3 +765,37 @@ details.qptags { margin: 4px 0; } details.qptags > summary { font-size: .9rem; c
 .videoidea { display: grid; gap: .5em; }
 .attach .x { background: none; color: var(--muted); min-height: 0; padding: 4px 8px; font-size: 1.1rem; }
 .animcheck { gap: .5em; align-items: center; flex-wrap: wrap; }
+/* ✦ Iris, the companion */
+.irisorb { flex: 0 0 auto; width: 34px; height: 34px; min-height: 0; padding: 0; border-radius: 50%; display: grid; place-items: center; font-size: 17px;
+  background: radial-gradient(circle at 35% 30%, #f6e3ff, #b98cf0 45%, #6c3fb4); color: #fff; border: 1px solid rgba(255,255,255,.35);
+  box-shadow: 0 0 12px rgba(185,140,240,.45); position: relative; }
+.irisorb.new::after { content: ''; position: absolute; top: 1px; right: 1px; width: 9px; height: 9px; border-radius: 50%; background: #ff5d73; border: 2px solid var(--bg, #14121a); }
+.irisorb.busy { animation: irispulse 1.2s ease-in-out infinite; }
+@keyframes irispulse { 50% { box-shadow: 0 0 22px rgba(185,140,240,.9); } }
+.irispop { display: flex; gap: .6em; align-items: flex-start; margin: 0 0 .5em; padding: .6em .7em; border-radius: 14px; cursor: pointer;
+  background: linear-gradient(135deg, rgba(150,100,220,.28), rgba(40,30,70,.85)); border: 1px solid rgba(200,160,255,.35); box-shadow: 0 6px 22px rgba(0,0,0,.35);
+  animation: irisin .35s ease-out; }
+@keyframes irisin { from { transform: translateY(8px); opacity: 0; } }
+.irisface { width: 34px; height: 34px; flex: 0 0 auto; border-radius: 50%; display: grid; place-items: center; font-size: 19px;
+  background: radial-gradient(circle at 35% 30%, #f6e3ff, #b98cf0 45%, #6c3fb4); }
+.irisface.big { width: 56px; height: 56px; font-size: 30px; }
+.irisname { color: #d9b8ff; font-weight: 700; display: flex; gap: .5em; align-items: center; }
+.irisline { line-height: 1.35; }
+.irisline.big { font-size: 1.05em; }
+.irisgrade { display: inline-block; padding: 0 .45em; border-radius: 6px; background: #d9a84e; color: #1a1408; font-weight: 800; font-size: .85em; }
+.irispop .x { background: none; color: var(--muted); min-height: 0; padding: 2px 6px; }
+.irishead { display: flex; gap: .8em; align-items: flex-start; margin-bottom: .7em; }
+.irisreport { display: grid; gap: .35em; padding: .6em .7em; border-radius: 12px; background: rgba(255,255,255,.04); border: 1px solid rgba(255,255,255,.08); margin-bottom: .6em; }
+.irismeter { display: grid; grid-template-columns: 7.2em 1fr 2em; gap: .5em; align-items: center; }
+.irisbar { height: 8px; border-radius: 99px; background: rgba(255,255,255,.1); overflow: hidden; }
+.irisbar i { display: block; height: 100%; background: #b98cf0; border-radius: 99px; transition: width .4s; }
+.irisbar i.good { background: #6fcf97; } .irisbar i.bad { background: #ef6f6c; }
+.irisactions { margin-bottom: .5em; }
+.irislog { display: grid; gap: .5em; margin-top: .8em; }
+.irisitem { padding: .5em .6em; border-radius: 10px; background: rgba(255,255,255,.035); }
+.irisitem.verdict { border: 1px solid rgba(217,168,78,.45); background: rgba(217,168,78,.07); }
+.irisitem p { margin: .35em 0 0; }
+/* her bubble sits under the top bar, clear of the notices at the bottom */
+.irispop { position: fixed; z-index: 60; top: calc(env(safe-area-inset-top, 0px) + 62px); left: 10px; right: 10px; max-width: 560px; margin: 0 auto; }
+@keyframes irisin { from { transform: translateY(-8px); opacity: 0; } }
+.irispop { background: linear-gradient(135deg, rgba(86,56,138,.97), rgba(30,22,54,.97)); -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px); color: #fff; }
