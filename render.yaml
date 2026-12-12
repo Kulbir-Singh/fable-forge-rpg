@@ -22,3 +22,5 @@ services:
         sync: false
       - key: SUPABASE_ANON_KEY
         sync: false
+      - key: WAVESPEED_API_KEY # optional: only if you open the app on its onrender.com address and want ✨ Animate there
+        sync: false

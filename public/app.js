@@ -22,7 +22,8 @@ async function probeRender() {
 }
 const origFetch = window.fetch.bind(window);
 window.fetch = async (url, opts) => {
-  if (typeof url === 'string' && url.startsWith('/api/') && backend.base) {
+  // ✨ animate calls are quick and need this site's WaveSpeed key, so they always stay on this site
+  if (typeof url === 'string' && url.startsWith('/api/') && backend.base && !url.startsWith('/api/animate')) {
     try { return await origFetch(backend.base + url, opts); }
     catch (e) {
       if (opts?.signal?.aborted) throw e;
