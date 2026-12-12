@@ -1481,6 +1481,7 @@ function composerBox() {
       h('button', { class: 'writebtn', onclick: expandComposer }, short),
       S.messages.length ? h('button', { class: 'ghost contbtn', 'aria-label': 'Undo', title: 'Undo the last step', onclick: undoLast }, '↶') : null,
       redoTop() ? h('button', { class: 'ghost contbtn', 'aria-label': 'Redo', title: 'Bring back what you just undid', onclick: redoLast }, '↷') : null,
+      h('button', { class: `ghost contbtn${Object.keys(animJobs).length ? ' busy' : ''}`, 'aria-label': 'Make a video', title: 'Make a video from a picture, or a new idea', onclick: openVideo }, Object.keys(animJobs).length ? '⏳' : '🎬'),
       S.messages.length ? h('button', { class: 'ghost contbtn', 'aria-label': 'Continue the story', onclick: () => runTurn('continue') }, '➜') : null),
     h('div', { class: 'full' },
     h('div', { class: 'modes' },
@@ -2772,7 +2773,7 @@ async function renderPlan(msg, plan, { replaceId = null, seed } = {}) {
   if (j.notAdult?.length) S.notice = `🔞 Kept clothed: ${j.notAdult.join(', ')} — no confirmed adult age on their card.`;
   return { saved, j };
 }
-async function quickPicture(msg, desc, tags = null) {
+async function quickPicture(msg, desc, tags = null, { after } = {}) {
   if (S.painting) return fail('A picture is already being painted — one moment.');
   S.painting = 'scene'; S.paintingFor = msg?.id ?? null; S.notice = '🖼 Painting your picture… (about 20–40 seconds)'; draw();
   try {
@@ -2786,6 +2787,7 @@ async function quickPicture(msg, desc, tags = null) {
     if (!plan.people.length) plan.people = [{ name: S.char.name, position: 'center', pose: '', expression: '', action: null }];
     const { saved } = await renderPlan(msg, withTags(plan, tags));
     S.painting = null; S.paintingFor = null; S.notice = null;
+    if (after) { after(saved); draw(); return saved; }
     S.lightbox = { url: saved.url, caption: desc, actions: [['✏️ Quick edit', () => openQuickPic('edit', msg, saved)], ['✨ Animate', () => { S.lightbox = null; openAnimate(msg, saved); }], ['↻ Another take', () => quickPicture(msg, desc, tags)]] };
   } catch (e) { S.painting = null; S.paintingFor = null; S.notice = null; fail(e); return; }
   draw();
@@ -4661,6 +4663,45 @@ function animateSheet() {
     h('button', { class: 'full', disabled: busy || !pic?.url, onclick: startAnimate }, busy ? '✨ Working…' : sh.state === 'ready' ? '↻ Animate again' : '✨ Animate'),
     h('p', { class: 'muted small' }, `${sh.racy ? '🔞 Adults-only model (everyone here is confirmed 18+). ' : ''}Made by WaveSpeedAI and charged to your WaveSpeed account (about 15¢ for 5 sec at 480p, up to ~50¢ for 8 sec at 720p). The picture is sent to WaveSpeed to animate; the clip comes back and is kept on this phone, encrypted.`));
 }
+// 🎬 Make a video (from the bottom bar): pick any picture from the story, or describe a new idea — it's painted first,
+// then opens in ✨ Animate with the idea as the motion, so you see the picture before anything is charged.
+const msgOfPic = (pic) => S.messages.find((m) => m.id === pic.message_id) || lastNarrator() || null;
+function openVideo() {
+  const pics = S.images.filter((i) => i.kind !== 'portrait');
+  S.sheet = { type: 'video', tab: pics.length ? 'pick' : 'idea', idea: '' };
+  draw();
+}
+function videoSheet() {
+  const sh = S.sheet;
+  const pics = S.images.filter((i) => i.kind !== 'portrait').slice().reverse().slice(0, 60);
+  const tab = (k, label) => h('button', { class: `chip pick${sh.tab === k ? ' on' : ''}`, onclick: () => { sh.idea = val('videoidea') ?? sh.idea; sh.tab = k; draw(); } }, label);
+  const working = Object.keys(animJobs).length;
+  return sheet('🎬 Make a video',
+    h('div', { class: 'chips videotabs' }, tab('pick', `🖼 From a picture${pics.length ? ` (${pics.length})` : ''}`), tab('idea', '💡 New idea')),
+    working ? h('p', { class: 'muted small' }, `⏳ ${working} video${working > 1 ? 's are' : ' is'} being made — you’ll get a note when ${working > 1 ? 'they’re' : 'it’s'} ready.`) : null,
+    sh.tab === 'pick'
+      ? (pics.length
+        ? h('div', {},
+          h('p', { class: 'muted small' }, 'Tap a picture to animate it. ▶ = already animated.'),
+          h('div', { class: 'attachgrid videogrid' }, ...pics.map((i) => h('button', { class: `pickpic${i.broken ? ' broken' : ''}`, 'aria-label': hasAnim(i.id) ? 'Animated picture' : 'Animate this picture',
+            onclick: () => { if (i.broken) return; const m = msgOfPic(i); if (!i.url) return ensureImage(i).then(() => openAnimate(m, i)).catch(() => {}); openAnimate(m, i); } },
+            thumbOf(i), hasAnim(i.id) ? h('span', { class: 'picbadge' }, '▶') : animJobs[i.id] ? h('span', { class: 'picbadge' }, '⏳') : null))))
+        : h('p', { class: 'muted' }, 'No pictures yet — try 💡 New idea.'))
+      : h('div', { class: 'videoidea' },
+        h('label', { class: 'small block animlabel' }, 'What happens in the video?',
+          h('textarea', { id: 'videoidea', rows: 3, maxlength: 400, value: sh.idea || '', placeholder: 'e.g. Mindy dancing in the rain on the rooftop, laughing, spinning around' })),
+        h('p', { class: 'muted small' }, 'First a picture is painted from your idea (about 20–40 seconds). You’ll see it before animating, so nothing is charged until you tap ✨ Animate.'),
+        h('button', { class: 'full', disabled: !!S.painting, onclick: () => {
+          const idea = (val('videoidea') || '').trim();
+          if (!idea) { sh.idea = ''; return fail('Describe what happens first.'); }
+          const m = lastNarrator() || null;
+          S.sheet = null;
+          quickPicture(m, idea, null, { after: (saved) => {
+            openAnimate(m, saved);
+            if (S.sheet?.type === 'animate') S.sheet.prompt = `${idea}. Natural, fluid motion; hair and clothes moving. Slow camera push-in.`;
+          } });
+        } }, S.painting ? '🎨 Painting…' : '🎨 Paint it, then animate')));
+}
 // (the old 🎬 clip maker was removed: clear any clips it left on this device)
 try { caches.delete('ff-clips-v1').catch(() => {}); for (const k of Object.keys(localStorage)) if (k.startsWith('ff_clips_')) localStorage.removeItem(k); } catch {}
 // a grid thumbnail: shown at once if the picture is open, otherwise loaded in the background (2 at a time) and dropped
@@ -5458,6 +5499,7 @@ function overlays() {
   if (S.sheet?.type === 'phone') return phoneSheet();
   if (S.sheet?.type === 'chapter') return chapterSheet();
   if (S.sheet?.type === 'animate') return animateSheet();
+  if (S.sheet?.type === 'video') return videoSheet();
   if (S.sheet?.type === 'passwords') return passwordsSheet();
   if (S.sheet?.type === 'shot') return shotSheet();
   if (S.sheet?.type === 'quickpic') return quickPicSheet();
