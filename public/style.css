@@ -764,3 +764,4 @@ details.qptags { margin: 4px 0; } details.qptags > summary { font-size: .9rem; c
 .picbadge { position: absolute; z-index: 1; right: 4px; bottom: 4px; background: rgba(0,0,0,.65); color: #fff; border-radius: 999px; font-size: 11px; padding: 1px 6px; }
 .videoidea { display: grid; gap: .5em; }
 .attach .x { background: none; color: var(--muted); min-height: 0; padding: 4px 8px; font-size: 1.1rem; }
+.animcheck { gap: .5em; align-items: center; flex-wrap: wrap; }

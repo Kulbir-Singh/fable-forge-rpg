@@ -4558,7 +4558,10 @@ async function loadAnim(id) {
 }
 async function dropAnim(id) { try { await (await caches.open('ff-anim-v1')).delete(`/__anim/${id}`); } catch {} markAnim(id, false); }
 async function animApi(body) {
-  const res = await fetch('/api/animate', { method: 'POST', headers: authHeaders(), body: JSON.stringify(body) });
+  let res;
+  try { res = await fetch('/api/animate', { method: 'POST', headers: authHeaders(), body: JSON.stringify(body) }); }
+  catch { throw new Error('Couldn’t reach the app’s server — check your connection and try again.'); }
+  if (res.status === 404) throw new Error('The animate feature isn’t on the server yet — refresh the app (✨ Update ready → Refresh), or redeploy.');
   const j = await res.json().catch(() => ({}));
   if (!res.ok) { const e = new Error(j.error || `Animate error ${res.status}`); e.setup = !!j.setup; throw e; }
   return j;
@@ -4583,6 +4586,15 @@ function openAnimate(m, p) {
   if (hasAnim(p.id)) loadAnim(p.id).then((b) => { if (b && S.sheet?.pid === p.id && S.sheet.state === 'idle') { S.sheet.blob = b; S.sheet.url = URL.createObjectURL(b); S.sheet.state = 'ready'; draw(); } });
   draw();
 }
+async function checkAnimSetup() {
+  const sh = S.sheet; if (!sh) return;
+  sh.check = '⏳ Checking…'; draw();
+  try {
+    const r = await animApi({ action: 'check' });
+    sh.check = r.ok ? `✅ WaveSpeed key works${r.balance != null ? ` — balance $${r.balance.toFixed(2)}` : ''}.${r.balance != null && r.balance < 0.15 ? ' Top up to make videos (about $0.15 each).' : ''}` : `❌ ${r.error}`;
+  } catch (e) { sh.check = `❌ ${e.message}`; }
+  draw();
+}
 async function startAnimate() {
   const sh = S.sheet; if (!sh || sh.state === 'sending' || sh.state === 'working') return;
   const pic = S.images.find((i) => i.id === sh.pid); if (!pic?.url) return;
@@ -4590,9 +4602,12 @@ async function startAnimate() {
   sh.state = 'sending'; sh.err = ''; draw();
   try {
     // send a JPEG, at most 1024px wide
-    const img = await loadImg(pic.url), k = Math.min(1, 1024 / img.width), c = document.createElement('canvas');
-    c.width = Math.round(img.width * k); c.height = Math.round(img.height * k); c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
-    const image = c.toDataURL('image/jpeg', 0.9);
+    let image;
+    try {
+      const img = await loadImg(pic.url), k = Math.min(1, 1024 / img.width), c = document.createElement('canvas');
+      c.width = Math.round(img.width * k); c.height = Math.round(img.height * k); c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+      image = c.toDataURL('image/jpeg', 0.9);
+    } catch (e) { throw new Error(`Couldn’t prepare the picture on this phone (${String(e?.message || e).slice(0, 80)}).`); }
     const { id } = await animApi({ action: 'start', image, prompt: sh.prompt, racy: sh.racy, duration: sh.duration, resolution: sh.resolution });
     animJobs[sh.pid] = { id, t: Date.now(), charId: S.char.id }; saveJobs();
     if (S.sheet === sh) sh.state = 'working';
@@ -4661,6 +4676,7 @@ function animateSheet() {
       h('div', { class: 'chips' }, opt('duration', 5, '5 sec'), opt('duration', 8, '8 sec')),
       h('div', { class: 'chips' }, opt('resolution', '480p', '480p'), opt('resolution', '720p', '720p HD'))),
     h('button', { class: 'full', disabled: busy || !pic?.url, onclick: startAnimate }, busy ? '✨ Working…' : sh.state === 'ready' ? '↻ Animate again' : '✨ Animate'),
+    h('div', { class: 'row animcheck' }, h('button', { class: 'ghost small', onclick: checkAnimSetup }, '🔑 Check setup'), sh.check ? h('span', { class: 'small' }, sh.check) : null),
     h('p', { class: 'muted small' }, `${sh.racy ? '🔞 Adults-only model (everyone here is confirmed 18+). ' : ''}Made by WaveSpeedAI and charged to your WaveSpeed account (about 15¢ for 5 sec at 480p, up to ~50¢ for 8 sec at 720p). The picture is sent to WaveSpeed to animate; the clip comes back and is kept on this phone, encrypted.`));
 }
 // 🎬 Make a video (from the bottom bar): pick any picture from the story, or describe a new idea — it's painted first,

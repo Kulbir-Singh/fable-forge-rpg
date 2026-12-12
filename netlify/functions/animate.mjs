@@ -53,6 +53,21 @@ export default async (req) => {
   const b = await req.json().catch(() => ({}));
   const auth = { authorization: `Bearer ${key}` };
 
+  if (b.action === 'check') { // free: is the key there, does WaveSpeed accept it, and what's the balance?
+    let res, j = {};
+    for (const path of ['/balance', '/account/balance']) {
+      res = await fetch(`${API}${path}`, { headers: auth }).catch(() => null);
+      if (!res) continue;
+      j = await res.json().catch(() => ({}));
+      if (res.ok || res.status === 401 || res.status === 403) break;
+    }
+    if (!res) return json({ ok: false, error: 'Couldn’t reach WaveSpeed right now — try again in a minute.' });
+    if (res.status === 401 || res.status === 403) return json({ ok: false, error: 'WaveSpeed rejected the key. Copy it again from wavespeed.ai (no spaces), update WAVESPEED_API_KEY in Netlify, and redeploy. New keys only work after your first top-up.' });
+    if (!res.ok) return json({ ok: false, error: `WaveSpeed answered ${res.status}: ${why(j, res)}` });
+    const bal = Number(inner(j).balance);
+    return json({ ok: true, balance: Number.isFinite(bal) ? bal : null });
+  }
+
   if (b.action === 'start') {
     const m = String(b.image || '').match(/^data:(image\/(?:jpeg|png));base64,(.+)$/s);
     if (!m) return json({ error: 'No picture to animate.' }, 400);

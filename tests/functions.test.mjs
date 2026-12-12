@@ -1821,6 +1821,7 @@ test('animate: needs your WaveSpeed key; uploads the picture, starts the clip wi
     sent.push({ url, opts });
     if (url.endsWith('/media/upload/binary')) return new Response(JSON.stringify({ code: 200, data: { download_url: 'https://cdn.wavespeed.ai/uploads/scene.jpg' } }));
     if (url.endsWith('/wavespeed-ai/wan-2.2-spicy/image-to-video')) return new Response(JSON.stringify({ code: 200, data: { id: 'pred_1', status: 'created' } }));
+    if (url.endsWith('/balance')) return new Response(JSON.stringify({ code: 200, data: { balance: 4.5, currency: 'USD' } }));
     if (url.endsWith('/predictions/pred_1/result')) return new Response(JSON.stringify({ code: 200, data: { status: 'completed', outputs: ['https://cdn.wavespeed.ai/out.mp4'] } }));
     return new Response('{}', { status: 404 });
   };
@@ -1832,6 +1833,8 @@ test('animate: needs your WaveSpeed key; uploads the picture, starts the clip wi
     assert.equal(body.image, 'https://cdn.wavespeed.ai/uploads/scene.jpg'); assert.equal(body.duration, 8); assert.equal(body.prompt, 'she laughs');
     const p = await animate(req('/api/animate', 'good', { action: 'poll', id: 'pred_1' }));
     assert.deepEqual(await p.json(), { status: 'completed', url: 'https://cdn.wavespeed.ai/out.mp4' });
+    const chk = await animate(req('/api/animate', 'good', { action: 'check' }));
+    assert.deepEqual(await chk.json(), { ok: true, balance: 4.5 });
     const bad = await animate(req('/api/animate', 'good', { action: 'fetch', url: 'https://evil.example.com/x.mp4' }));
     assert.equal(bad.status, 400);
     const out = await animate(req('/api/animate', 'bad', { action: 'poll', id: 'pred_1' }));
