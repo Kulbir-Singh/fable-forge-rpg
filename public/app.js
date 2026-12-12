@@ -1190,7 +1190,7 @@ function drawStory() {
             onclick: (ev) => { ev.stopPropagation(); pictureScene(m, { replaceId: p.id, quiet: true }); } }, S.paintingFor === m.id ? '🎨 Painting…' : '↻ Redo'),
           h('button', { class: 'tool', disabled: !!S.painting, title: 'Say what to change — “make it night”, “she’s laughing”, “closer”',
             onclick: (ev) => { ev.stopPropagation(); openQuickPic('edit', m, p); } }, '✏️ Edit'),
-          h('button', { class: `tool${hasAnim(p.id) || animJobs[p.id] ? ' on' : ''}`, title: 'Bring this picture to life (Atlas Cloud)',
+          h('button', { class: `tool${hasAnim(p.id) || animJobs[p.id] ? ' on' : ''}`, title: 'Bring this picture to life (WaveSpeedAI)',
             onclick: (ev) => { ev.stopPropagation(); if (ev.currentTarget.closest('.veiled')) return; openAnimate(m, p); } }, animJobs[p.id] ? '✨ Animating…' : hasAnim(p.id) ? '▶ Animated' : '✨ Animate'),
           hasSpeech(m) ? h('button', { class: `tool${bubblesOff(p.id) ? '' : ' on'}`, title: 'Show or hide speech bubbles on this picture',
             onclick: (ev) => { ev.stopPropagation(); toggleBubbles(p.id); } }, bubblesOff(p.id) ? '💬 Bubbles' : '💬 Hide bubbles') : null,
@@ -4533,13 +4533,13 @@ async function sendPhoto() {
     await sendText({ desc, image });
   } catch (err) { at.busy = false; fail(err); }
 }
-// ✨ Animate: Atlas Cloud brings a story picture to life (Wan 2.2 image-to-video). The picture is sent to Atlas — the one place
+// ✨ Animate: WaveSpeedAI brings a story picture to life (Wan 2.2 image-to-video). The picture is sent to WaveSpeed — the one place
 // a picture leaves your encryption — and the finished clip is kept on this device, encrypted with your passphrase.
 const animKey = () => `ff_anim_${S.session?.user?.id || 'me'}`;
 const animIds = () => { try { return new Set(JSON.parse(localStorage.getItem(animKey()) || '[]')); } catch { return new Set(); } };
 const hasAnim = (id) => animIds().has(id);
 function markAnim(id, on) { const s = animIds(); on ? s.add(id) : s.delete(id); try { localStorage.setItem(animKey(), JSON.stringify([...s].slice(-300))); } catch {} }
-const animJobs = {}; // picture id → { id, t } while Atlas is working (also kept in localStorage, so it survives a reload)
+const animJobs = {}; // picture id → { id, t } while WaveSpeed is working (also kept in localStorage, so it survives a reload)
 const jobsKey = () => `ff_animjobs_${S.session?.user?.id || 'me'}`;
 function saveJobs() { try { localStorage.setItem(jobsKey(), JSON.stringify(animJobs)); } catch {} }
 async function storeAnim(id, blob) {
@@ -4587,7 +4587,7 @@ async function startAnimate() {
   sh.prompt = (val('animprompt') ?? sh.prompt ?? '').trim();
   sh.state = 'sending'; sh.err = ''; draw();
   try {
-    // Atlas takes JPEG/PNG: send a JPEG, at most 1024px wide
+    // send a JPEG, at most 1024px wide
     const img = await loadImg(pic.url), k = Math.min(1, 1024 / img.width), c = document.createElement('canvas');
     c.width = Math.round(img.width * k); c.height = Math.round(img.height * k); c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
     const image = c.toDataURL('image/jpeg', 0.9);
@@ -4604,9 +4604,9 @@ async function watchAnim(pid) {
   try {
     while (animJobs[pid] === job) {
       await new Promise((r) => setTimeout(r, 4000));
-      if (Date.now() - job.t > 15 * 60 * 1000) throw new Error('Atlas took too long — try again.');
+      if (Date.now() - job.t > 15 * 60 * 1000) throw new Error('WaveSpeed took too long — try again.');
       const r = await animApi({ action: 'poll', id: job.id }).catch((e) => ({ status: 'processing', blip: e }));
-      if (r.status === 'failed') throw new Error(r.error || 'Atlas couldn’t make this clip.');
+      if (r.status === 'failed') throw new Error(r.error || 'WaveSpeed couldn’t make this clip.');
       if (r.status !== 'completed' || !r.url) { const el = document.querySelector('.animwait span'); if (el) el.textContent = `${Math.round((Date.now() - job.t) / 1000)}s`; continue; }
       let blob;
       try { const res = await fetch(r.url); if (!res.ok) throw 0; blob = await res.blob(); }
@@ -4646,7 +4646,7 @@ function animateSheet() {
     h('div', { class: 'animstage' },
       sh.state === 'ready' && sh.url ? h('video', { src: sh.url, controls: true, playsinline: true, autoplay: true, loop: true, muted: true })
         : pic?.url ? h('img', { src: pic.url, alt: '' }) : null,
-      busy ? h('div', { class: 'animwait' }, '✨ ', sh.state === 'sending' ? 'Sending to Atlas…' : 'Bringing it to life… ', sh.state === 'working' ? h('span', {}, '') : null) : null),
+      busy ? h('div', { class: 'animwait' }, '✨ ', sh.state === 'sending' ? 'Sending to WaveSpeed…' : 'Bringing it to life… ', sh.state === 'working' ? h('span', {}, '') : null) : null),
     sh.err ? h('p', { class: 'small err' }, sh.err) : null,
     sh.state === 'working' ? h('p', { class: 'muted small' }, 'Usually about a minute. You can close this and keep playing — you’ll get a note when it’s ready.') : null,
     sh.state === 'ready' ? h('div', { class: 'row animsave' },
@@ -4656,10 +4656,10 @@ function animateSheet() {
     h('label', { class: 'small block animlabel' }, 'What moves? Describe the motion and the camera',
       h('textarea', { id: 'animprompt', rows: 3, maxlength: 800, value: sh.prompt || '', disabled: busy })),
     h('div', { class: 'row animopts' },
-      h('div', { class: 'chips' }, opt('duration', 5, '5 sec'), sh.racy ? opt('duration', 8, '8 sec') : null),
+      h('div', { class: 'chips' }, opt('duration', 5, '5 sec'), opt('duration', 8, '8 sec')),
       h('div', { class: 'chips' }, opt('resolution', '480p', '480p'), opt('resolution', '720p', '720p HD'))),
     h('button', { class: 'full', disabled: busy || !pic?.url, onclick: startAnimate }, busy ? '✨ Working…' : sh.state === 'ready' ? '↻ Animate again' : '✨ Animate'),
-    h('p', { class: 'muted small' }, `${sh.racy ? '🔞 Adults-only model (everyone here is confirmed 18+). ' : ''}Made by Atlas Cloud and charged to your Atlas account (roughly 2–30¢ a clip, more for 720p/8 sec). The picture is sent to Atlas to animate; the clip comes back and is kept on this phone, encrypted.`));
+    h('p', { class: 'muted small' }, `${sh.racy ? '🔞 Adults-only model (everyone here is confirmed 18+). ' : ''}Made by WaveSpeedAI and charged to your WaveSpeed account (about 15¢ for 5 sec at 480p, up to ~50¢ for 8 sec at 720p). The picture is sent to WaveSpeed to animate; the clip comes back and is kept on this phone, encrypted.`));
 }
 // (the old 🎬 clip maker was removed: clear any clips it left on this device)
 try { caches.delete('ff-clips-v1').catch(() => {}); for (const k of Object.keys(localStorage)) if (k.startsWith('ff_clips_')) localStorage.removeItem(k); } catch {}

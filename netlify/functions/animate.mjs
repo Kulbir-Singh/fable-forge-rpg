@@ -1,75 +1,90 @@
-// POST /api/animate — ✨ brings a story picture to life with Atlas Cloud (Wan 2.2 image-to-video).
+// POST /api/animate — ✨ brings a story picture to life with WaveSpeedAI (Wan 2.2 image-to-video).
 //   { action: 'start', image: 'data:image/jpeg;base64,…', prompt, racy, duration, resolution } → { id }
 //   { action: 'poll', id } → { status: 'processing' | 'completed' | 'failed', url?, error? }
-//   { action: 'fetch', url } → the video bytes (only when the browser can't download Atlas's link itself)
-// The key (ATLASCLOUD_API_KEY) stays on the server. The adults-only "spicy" model is used only when the app says the
-// picture is cleared for it (everyone in it confirmed 18+, explicit pictures on); everything else gets the regular model
-// with nudity kept out.
+//   { action: 'fetch', url } → the video bytes (only when the browser can't download WaveSpeed's link itself)
+// The key (WAVESPEED_API_KEY) stays on the server. The picture is uploaded to WaveSpeed, then animated. The adults-only
+// "spicy" model is used only when the app says the picture is cleared for it (everyone in it confirmed 18+, explicit
+// pictures on); everything else gets the regular Wan 2.2 model with nudity kept out.
 import { env, json, verifyUser } from '../lib/common.mjs';
 
-const API = 'https://api.atlascloud.ai/api/v1/model';
+const API = 'https://api.wavespeed.ai/api/v3';
 export const MODELS = {
-  spicy: 'atlascloud/wan-2.2-turbo-spicy/image-to-video',
-  safe: 'atlascloud/wan-2.2-turbo/image-to-video',
+  spicy: 'wavespeed-ai/wan-2.2-spicy/image-to-video',
+  safe480: 'wavespeed-ai/wan-2.2/i2v-480p',
+  safe720: 'wavespeed-ai/wan-2.2/i2v-720p',
 };
 const SAFE_NEG = 'nudity, naked, nsfw, exposed breasts, nipples, genitals, sexual content, underwear';
 const BASE_NEG = 'blurry, low quality, distorted face, extra limbs, deformed hands, flicker, jitter, morphing, text, watermark';
 
-// what we send to Atlas for a request
-export function animateBody(b = {}) {
+// which model, and what we send it (the picture's link is filled in after upload)
+export function animateJob(b = {}) {
   const racy = b.racy === true;
-  const model = racy ? MODELS.spicy : MODELS.safe;
-  const duration = racy && Number(b.duration) === 8 ? 8 : 5; // the regular turbo model only makes 5-second clips
-  const resolution = ['480p', '720p'].includes(b.resolution) ? b.resolution : '480p';
+  const resolution = b.resolution === '720p' ? '720p' : '480p';
+  const duration = Number(b.duration) === 8 ? 8 : 5;
   let prompt = String(b.prompt || '').replace(/\s+/g, ' ').trim().slice(0, 800) || 'subtle natural motion, breathing, blinking, hair moving gently, slow camera push-in';
-  if (!racy) prompt += ', fully clothed';
-  const negative_prompt = [BASE_NEG, racy ? '' : SAFE_NEG].filter(Boolean).join(', ');
-  return { model, image: String(b.image || ''), prompt, negative_prompt, resolution, duration, seed: Number.isInteger(b.seed) ? b.seed : -1 };
+  const seed = Number.isInteger(b.seed) ? b.seed : -1;
+  if (racy) return { model: MODELS.spicy, body: { prompt, resolution, duration, seed } };
+  prompt += ', fully clothed';
+  return { model: resolution === '720p' ? MODELS.safe720 : MODELS.safe480, body: { prompt, negative_prompt: `${BASE_NEG}, ${SAFE_NEG}`, duration, seed } };
 }
 
-// Atlas answers either { data: {...} } or the object itself; dig out what we need either way
+// WaveSpeed answers { code, message, data: {...} } (sometimes without the wrapper); dig out what we need either way
 const inner = (j) => (j && typeof j === 'object' && j.data && typeof j.data === 'object' ? j.data : j) || {};
 export function readStart(j) { const d = inner(j); return d.id || j?.id || ''; }
+export function readUpload(j) { const d = inner(j); return d.download_url || d.url || d.file_url || ''; }
 export function readPoll(j) {
   const d = inner(j);
   const raw = String(d.status || '').toLowerCase();
-  const status = ['completed', 'succeeded', 'success'].includes(raw) ? 'completed' : ['failed', 'error', 'canceled', 'cancelled'].includes(raw) ? 'failed' : 'processing';
+  const status = ['completed', 'succeeded', 'success'].includes(raw) ? 'completed'
+    : ['failed', 'error', 'canceled', 'cancelled', 'timeout', 'deleted'].includes(raw) ? 'failed' : 'processing';
   const out = Array.isArray(d.outputs) ? d.outputs : Array.isArray(d.output) ? d.output : d.output ? [d.output] : [];
   const url = out.map((o) => (typeof o === 'string' ? o : o?.url)).find((u) => /^https:\/\//.test(u || '')) || '';
-  return { status: status === 'completed' && !url ? 'processing' : status, ...(url ? { url } : {}), ...(status === 'failed' ? { error: String(d.error || d.message || 'Atlas couldn’t make this clip.').slice(0, 300) } : {}) };
+  return { status: status === 'completed' && !url ? 'processing' : status, ...(url ? { url } : {}),
+    ...(status === 'failed' ? { error: String(d.error || j?.message || 'WaveSpeed couldn’t make this clip.').slice(0, 300) } : {}) };
 }
+const why = (j, res) => String(j?.message || j?.error || j?.data?.error || '').slice(0, 200) || `error ${res.status}`;
 
 export default async (req) => {
   if (req.method !== 'POST') return json({ error: 'POST only' }, 405);
   const user = await verifyUser(req);
   if (!user?.id) return json({ error: user?.blocked ? 'This account isn’t allowed to use this storyteller.' : 'Not signed in' }, user?.blocked ? 403 : 401);
-  const key = env('ATLASCLOUD_API_KEY');
-  if (!key) return json({ error: 'Animating isn’t set up yet: add your Atlas Cloud key as ATLASCLOUD_API_KEY in Netlify (Site configuration → Environment variables), then redeploy.', setup: true }, 501);
+  const key = env('WAVESPEED_API_KEY');
+  if (!key) return json({ error: 'Animating isn’t set up yet: add your WaveSpeedAI key as WAVESPEED_API_KEY in Netlify (Site configuration → Environment variables), then redeploy.', setup: true }, 501);
   const b = await req.json().catch(() => ({}));
   const auth = { authorization: `Bearer ${key}` };
 
   if (b.action === 'start') {
-    if (!/^data:image\/(jpeg|png);base64,/.test(String(b.image || ''))) return json({ error: 'No picture to animate.' }, 400);
-    if (String(b.image).length > 4_500_000) return json({ error: 'That picture is too big to send.' }, 413);
-    const res = await fetch(`${API}/generateVideo`, { method: 'POST', headers: { ...auth, 'content-type': 'application/json' }, body: JSON.stringify(animateBody(b)) });
+    const m = String(b.image || '').match(/^data:(image\/(?:jpeg|png));base64,(.+)$/s);
+    if (!m) return json({ error: 'No picture to animate.' }, 400);
+    if (m[2].length > 4_500_000) return json({ error: 'That picture is too big to send.' }, 413);
+    // 1) upload the picture, 2) start the clip with its link
+    const form = new FormData();
+    form.append('file', new Blob([Buffer.from(m[2], 'base64')], { type: m[1] }), m[1] === 'image/png' ? 'scene.png' : 'scene.jpg');
+    const up = await fetch(`${API}/media/upload/binary`, { method: 'POST', headers: auth, body: form });
+    const uj = await up.json().catch(() => ({}));
+    const image = readUpload(uj);
+    if (!up.ok || !image) return json({ error: `WaveSpeed couldn’t take the picture (${why(uj, up)}).${up.status === 401 || up.status === 403 ? ' Check the key, and that your WaveSpeed account has been topped up (keys only work after the first top-up).' : ''}` }, 502);
+    const job = animateJob(b);
+    // never retried automatically: a retry after an unclear failure could start (and charge for) a second clip
+    const res = await fetch(`${API}/${job.model}`, { method: 'POST', headers: { ...auth, 'content-type': 'application/json' }, body: JSON.stringify({ ...job.body, image }) });
     const j = await res.json().catch(() => ({}));
     const id = readStart(j);
-    if (!res.ok || !id) return json({ error: `Atlas Cloud said no (${res.status}): ${String(j?.message || j?.msg || j?.error || '').slice(0, 200) || 'no reason given'}` }, 502);
-    return json({ id, model: animateBody(b).model });
+    if (!res.ok || !id) return json({ error: `WaveSpeed said no (${why(j, res)}).${res.status === 402 || /balance|insufficient|credit/i.test(why(j, res)) ? ' Your WaveSpeed balance may be too low.' : ''}` }, 502);
+    return json({ id, model: job.model });
   }
 
   if (b.action === 'poll') {
     const id = String(b.id || '');
     if (!/^[\w-]{4,120}$/.test(id)) return json({ error: 'Bad id' }, 400);
-    const res = await fetch(`${API}/prediction/${encodeURIComponent(id)}`, { headers: auth });
+    const res = await fetch(`${API}/predictions/${encodeURIComponent(id)}/result`, { headers: auth });
     const j = await res.json().catch(() => ({}));
-    if (!res.ok) return json({ error: `Atlas Cloud error ${res.status}` }, 502);
+    if (!res.ok) return json({ error: `WaveSpeed error ${res.status}` }, 502);
     return json(readPoll(j));
   }
 
-  if (b.action === 'fetch') { // fallback download, only from Atlas's own storage
+  if (b.action === 'fetch') { // fallback download, only from WaveSpeed's own storage
     let u; try { u = new URL(String(b.url || '')); } catch { return json({ error: 'Bad link' }, 400); }
-    if (u.protocol !== 'https:' || !/(^|\.)atlascloud\.ai$|(^|\.)amazonaws\.com$|(^|\.)cloudfront\.net$|(^|\.)r2\.dev$|(^|\.)aliyuncs\.com$/.test(u.hostname)) return json({ error: 'Not an Atlas Cloud link' }, 400);
+    if (u.protocol !== 'https:' || !/(^|\.)wavespeed\.ai$|(^|\.)cloudfront\.net$|(^|\.)amazonaws\.com$|(^|\.)r2\.dev$|(^|\.)cloudflarestorage\.com$/.test(u.hostname)) return json({ error: 'Not a WaveSpeed link' }, 400);
     const res = await fetch(u);
     if (!res.ok) return json({ error: `Download failed (${res.status})` }, 502);
     return new Response(res.body, { headers: { 'content-type': res.headers.get('content-type') || 'video/mp4', 'cache-control': 'no-store' } });
