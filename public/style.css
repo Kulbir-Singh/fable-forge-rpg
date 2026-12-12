@@ -744,3 +744,12 @@ details.qptags { margin: 4px 0; } details.qptags > summary { font-size: .9rem; c
 .attach .err { color: #f19a8f; margin: 0; }
 .pickpic img:not(.in) { opacity: 0; } .pickpic img.in { opacity: 1; transition: opacity .2s; }
 .pickpic.broken { opacity: .35; }
+/* ✨ animate */
+.animstage { position: relative; display: grid; place-items: center; background: #000; border-radius: 14px; overflow: hidden; }
+.animstage img, .animstage video { display: block; max-width: 100%; max-height: 42vh; }
+.animwait { position: absolute; left: 0; right: 0; bottom: 0; padding: .55em .8em; background: linear-gradient(transparent, rgba(0,0,0,.8)); color: #fff; font-size: .9em; }
+.animlabel { display: flex; flex-direction: column; gap: .3em; }
+.animlabel textarea { width: 100%; }
+.animopts { justify-content: space-between; gap: .5em; flex-wrap: wrap; }
+.animopts .chip:not(.on) { background: transparent; color: inherit; border: 1px solid rgba(255,255,255,.22); }
+.animsave { gap: .5em; justify-content: center; }

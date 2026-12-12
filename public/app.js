@@ -894,6 +894,7 @@ async function openCharacter(c) {
   if (S.char?.id !== c.id && !S.keepIntro) S.pendingIntro = [];
   S.keepIntro = false;
   S.busy = true; S.char = { ...c }; S.tab = 'story'; S.editing = null; S.error = ''; draw();
+  if (!resumeAnimJobs.done) { resumeAnimJobs.done = true; setTimeout(resumeAnimJobs, 1500); }
   try {
     const q = (t, order = 'created_at') => S.sb.from(t).select('*').eq('character_id', c.id).order(order);
     const [t, m, d, l, im] = await Promise.all([q('traits'), q('messages'), q('decisions'), q('lore_entries'),
@@ -1189,6 +1190,8 @@ function drawStory() {
             onclick: (ev) => { ev.stopPropagation(); pictureScene(m, { replaceId: p.id, quiet: true }); } }, S.paintingFor === m.id ? '🎨 Painting…' : '↻ Redo'),
           h('button', { class: 'tool', disabled: !!S.painting, title: 'Say what to change — “make it night”, “she’s laughing”, “closer”',
             onclick: (ev) => { ev.stopPropagation(); openQuickPic('edit', m, p); } }, '✏️ Edit'),
+          h('button', { class: `tool${hasAnim(p.id) || animJobs[p.id] ? ' on' : ''}`, title: 'Bring this picture to life (Atlas Cloud)',
+            onclick: (ev) => { ev.stopPropagation(); if (ev.currentTarget.closest('.veiled')) return; openAnimate(m, p); } }, animJobs[p.id] ? '✨ Animating…' : hasAnim(p.id) ? '▶ Animated' : '✨ Animate'),
           hasSpeech(m) ? h('button', { class: `tool${bubblesOff(p.id) ? '' : ' on'}`, title: 'Show or hide speech bubbles on this picture',
             onclick: (ev) => { ev.stopPropagation(); toggleBubbles(p.id); } }, bubblesOff(p.id) ? '💬 Bubbles' : '💬 Hide bubbles') : null,
           h('button', { class: 'tool', 'aria-label': 'Full size', onclick: (ev) => { ev.stopPropagation(); if (ev.currentTarget.closest('.veiled')) return; S.lightbox = { url: p.url, caption: 'Scene',
@@ -4529,6 +4532,134 @@ async function sendPhoto() {
     await sendText({ desc, image });
   } catch (err) { at.busy = false; fail(err); }
 }
+// ✨ Animate: Atlas Cloud brings a story picture to life (Wan 2.2 image-to-video). The picture is sent to Atlas — the one place
+// a picture leaves your encryption — and the finished clip is kept on this device, encrypted with your passphrase.
+const animKey = () => `ff_anim_${S.session?.user?.id || 'me'}`;
+const animIds = () => { try { return new Set(JSON.parse(localStorage.getItem(animKey()) || '[]')); } catch { return new Set(); } };
+const hasAnim = (id) => animIds().has(id);
+function markAnim(id, on) { const s = animIds(); on ? s.add(id) : s.delete(id); try { localStorage.setItem(animKey(), JSON.stringify([...s].slice(-300))); } catch {} }
+const animJobs = {}; // picture id → { id, t } while Atlas is working (also kept in localStorage, so it survives a reload)
+const jobsKey = () => `ff_animjobs_${S.session?.user?.id || 'me'}`;
+function saveJobs() { try { localStorage.setItem(jobsKey(), JSON.stringify(animJobs)); } catch {} }
+async function storeAnim(id, blob) {
+  const e = await encryptBytes(S.key, new Uint8Array(await blob.arrayBuffer()));
+  await (await caches.open('ff-anim-v1')).put(`/__anim/${id}`, new Response(JSON.stringify({ mime: blob.type || 'video/mp4', ct: e.ct, iv: e.iv }), { headers: { 'content-type': 'application/json' } }));
+  markAnim(id, true);
+}
+async function loadAnim(id) {
+  try {
+    const hit = await (await caches.open('ff-anim-v1')).match(`/__anim/${id}`); if (!hit) { markAnim(id, false); return null; }
+    const j = await hit.json();
+    return new Blob([await decryptBytes(S.key, j.ct, j.iv)], { type: j.mime || 'video/mp4' });
+  } catch { return null; }
+}
+async function dropAnim(id) { try { await (await caches.open('ff-anim-v1')).delete(`/__anim/${id}`); } catch {} markAnim(id, false); }
+async function animApi(body) {
+  const res = await fetch('/api/animate', { method: 'POST', headers: authHeaders(), body: JSON.stringify(body) });
+  const j = await res.json().catch(() => ({}));
+  if (!res.ok) { const e = new Error(j.error || `Animate error ${res.status}`); e.setup = !!j.setup; throw e; }
+  return j;
+}
+// the spicy model only for a picture that's cleared for it: explicit pictures on, and everyone in it confirmed 18+
+function animRacy(p) {
+  const st = bubbleStore()[p.id] || {}, plan = st.plan;
+  if (!spicy() || !spice().art || !youAdult()) return false;
+  const names = [...new Set([...Object.keys(st.spots || {}), ...(plan?.people || []).map((x) => x.name).filter(Boolean)])];
+  if (!names.length || !names.every((n) => isAdultName(n))) return false;
+  return !!(plan?.sex || (plan?.people || []).some((x) => x.dress && x.dress !== 'dressed'));
+}
+function motionIdea(m, p) {
+  const plan = bubbleStore()[p.id]?.plan, t = String(m?.text || '').toLowerCase();
+  const scene = String(plan?.summary || plan?.moment || '').replace(/\s+/g, ' ').trim().slice(0, 200);
+  const weather = /\b(rain\w*|storm\w*|drizzl\w*)\b/.test(t) ? ', rain falling' : /\bsnow\w*\b/.test(t) ? ', snow drifting down'
+    : /\b(fire|campfire|candle\w*|torch\w*|fireplace)\b/.test(t) ? ', firelight flickering' : /\b(wind\w*|breeze)\b/.test(t) ? ', a breeze moving hair and clothes' : '';
+  return `${scene ? `${scene}. ` : ''}Natural, subtle motion: breathing, blinking, a small smile, hair and clothes moving gently${weather}. Slow camera push-in.`;
+}
+function openAnimate(m, p) {
+  S.sheet = { type: 'animate', mid: m.id, pid: p.id, prompt: motionIdea(m, p), duration: 5, resolution: '480p', racy: animRacy(p), state: animJobs[p.id] ? 'working' : 'idle' };
+  if (hasAnim(p.id)) loadAnim(p.id).then((b) => { if (b && S.sheet?.pid === p.id && S.sheet.state === 'idle') { S.sheet.blob = b; S.sheet.url = URL.createObjectURL(b); S.sheet.state = 'ready'; draw(); } });
+  draw();
+}
+async function startAnimate() {
+  const sh = S.sheet; if (!sh || sh.state === 'sending' || sh.state === 'working') return;
+  const pic = S.images.find((i) => i.id === sh.pid); if (!pic?.url) return;
+  sh.prompt = (val('animprompt') ?? sh.prompt ?? '').trim();
+  sh.state = 'sending'; sh.err = ''; draw();
+  try {
+    // Atlas takes JPEG/PNG: send a JPEG, at most 1024px wide
+    const img = await loadImg(pic.url), k = Math.min(1, 1024 / img.width), c = document.createElement('canvas');
+    c.width = Math.round(img.width * k); c.height = Math.round(img.height * k); c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+    const image = c.toDataURL('image/jpeg', 0.9);
+    const { id } = await animApi({ action: 'start', image, prompt: sh.prompt, racy: sh.racy, duration: sh.duration, resolution: sh.resolution });
+    animJobs[sh.pid] = { id, t: Date.now(), charId: S.char.id }; saveJobs();
+    if (S.sheet === sh) sh.state = 'working';
+    draw(); watchAnim(sh.pid);
+  } catch (err) { sh.state = 'idle'; sh.err = err.message; sh.setup = err.setup; draw(); }
+}
+// keep checking on a job in the background, even with the panel closed; when it's done, keep the clip and say so
+async function watchAnim(pid) {
+  const job = animJobs[pid]; if (!job || job.watching) return;
+  job.watching = true;
+  try {
+    while (animJobs[pid] === job) {
+      await new Promise((r) => setTimeout(r, 4000));
+      if (Date.now() - job.t > 15 * 60 * 1000) throw new Error('Atlas took too long — try again.');
+      const r = await animApi({ action: 'poll', id: job.id }).catch((e) => ({ status: 'processing', blip: e }));
+      if (r.status === 'failed') throw new Error(r.error || 'Atlas couldn’t make this clip.');
+      if (r.status !== 'completed' || !r.url) { const el = document.querySelector('.animwait span'); if (el) el.textContent = `${Math.round((Date.now() - job.t) / 1000)}s`; continue; }
+      let blob;
+      try { const res = await fetch(r.url); if (!res.ok) throw 0; blob = await res.blob(); }
+      catch { // the link can't be read from the browser: fetch it through our server instead
+        const res = await fetch('/api/animate', { method: 'POST', headers: authHeaders(), body: JSON.stringify({ action: 'fetch', url: r.url }) });
+        if (!res.ok) throw new Error('The clip was made but couldn’t be downloaded.');
+        blob = await res.blob();
+      }
+      if (!/video/.test(blob.type)) blob = new Blob([blob], { type: 'video/mp4' });
+      await storeAnim(pid, blob);
+      delete animJobs[pid]; saveJobs();
+      if (S.sheet?.type === 'animate' && S.sheet.pid === pid) { S.sheet.blob = blob; S.sheet.url = URL.createObjectURL(blob); S.sheet.state = 'ready'; }
+      else { S.notice = '✨ Your animation is ready — tap ▶ Animated under the picture.'; }
+      draw(); return;
+    }
+  } catch (err) {
+    delete animJobs[pid]; saveJobs();
+    if (S.sheet?.type === 'animate' && S.sheet.pid === pid) { S.sheet.state = 'idle'; S.sheet.err = err.message; } else S.error = `✨ ${err.message}`;
+    draw();
+  } finally { job.watching = false; }
+}
+function resumeAnimJobs() { // picks up jobs that were still running when the app was closed
+  try { Object.assign(animJobs, JSON.parse(localStorage.getItem(jobsKey()) || '{}')); } catch {}
+  for (const pid of Object.keys(animJobs)) { animJobs[pid].watching = false; watchAnim(pid); }
+}
+async function shareAnim(save = false) {
+  const sh = S.sheet; if (!sh?.blob) return;
+  const name = `${(S.char?.name || 'story').replace(/[^\w-]+/g, '-')}-animated.${/webm/.test(sh.blob.type) ? 'webm' : 'mp4'}`;
+  const file = new File([sh.blob], name, { type: sh.blob.type || 'video/mp4' });
+  if (!save && navigator.canShare?.({ files: [file] })) { try { await navigator.share({ files: [file], title: 'Animated scene' }); return; } catch (e) { if (e?.name === 'AbortError') return; } }
+  const a = document.createElement('a'); a.href = sh.url; a.download = name; document.body.append(a); a.click(); a.remove();
+}
+function animateSheet() {
+  const sh = S.sheet, pic = S.images.find((i) => i.id === sh.pid), busy = sh.state === 'sending' || sh.state === 'working';
+  const opt = (key, v, label) => h('button', { class: `chip${sh[key] === v ? ' on' : ''}`, disabled: busy, onclick: () => { sh.prompt = val('animprompt') ?? sh.prompt; sh[key] = v; draw(); } }, label);
+  return sheet('✨ Animate',
+    h('div', { class: 'animstage' },
+      sh.state === 'ready' && sh.url ? h('video', { src: sh.url, controls: true, playsinline: true, autoplay: true, loop: true, muted: true })
+        : pic?.url ? h('img', { src: pic.url, alt: '' }) : null,
+      busy ? h('div', { class: 'animwait' }, '✨ ', sh.state === 'sending' ? 'Sending to Atlas…' : 'Bringing it to life… ', sh.state === 'working' ? h('span', {}, '') : null) : null),
+    sh.err ? h('p', { class: 'small err' }, sh.err) : null,
+    sh.state === 'working' ? h('p', { class: 'muted small' }, 'Usually about a minute. You can close this and keep playing — you’ll get a note when it’s ready.') : null,
+    sh.state === 'ready' ? h('div', { class: 'row animsave' },
+      h('button', { onclick: () => shareAnim(true) }, '💾 Save'),
+      navigator.canShare ? h('button', { class: 'ghost', onclick: () => shareAnim(false) }, '↗ Share') : null,
+      h('button', { class: 'ghost small', 'aria-label': 'Delete this animation', onclick: async () => { await dropAnim(sh.pid); if (sh.url) URL.revokeObjectURL(sh.url); sh.url = null; sh.blob = null; sh.state = 'idle'; draw(); } }, '🗑')) : null,
+    h('label', { class: 'small block animlabel' }, 'What moves? Describe the motion and the camera',
+      h('textarea', { id: 'animprompt', rows: 3, maxlength: 800, value: sh.prompt || '', disabled: busy })),
+    h('div', { class: 'row animopts' },
+      h('div', { class: 'chips' }, opt('duration', 5, '5 sec'), sh.racy ? opt('duration', 8, '8 sec') : null),
+      h('div', { class: 'chips' }, opt('resolution', '480p', '480p'), opt('resolution', '720p', '720p HD'))),
+    h('button', { class: 'full', disabled: busy || !pic?.url, onclick: startAnimate }, busy ? '✨ Working…' : sh.state === 'ready' ? '↻ Animate again' : '✨ Animate'),
+    h('p', { class: 'muted small' }, `${sh.racy ? '🔞 Adults-only model (everyone here is confirmed 18+). ' : ''}Made by Atlas Cloud and charged to your Atlas account (roughly 2–30¢ a clip, more for 720p/8 sec). The picture is sent to Atlas to animate; the clip comes back and is kept on this phone, encrypted.`));
+}
 // (the old 🎬 clip maker was removed: clear any clips it left on this device)
 try { caches.delete('ff-clips-v1').catch(() => {}); for (const k of Object.keys(localStorage)) if (k.startsWith('ff_clips_')) localStorage.removeItem(k); } catch {}
 // a grid thumbnail: shown at once if the picture is open, otherwise loaded in the background (2 at a time) and dropped
@@ -5325,6 +5456,7 @@ function overlays() {
   if (S.sheet?.type === 'inbox') return inboxSheet();
   if (S.sheet?.type === 'phone') return phoneSheet();
   if (S.sheet?.type === 'chapter') return chapterSheet();
+  if (S.sheet?.type === 'animate') return animateSheet();
   if (S.sheet?.type === 'passwords') return passwordsSheet();
   if (S.sheet?.type === 'shot') return shotSheet();
   if (S.sheet?.type === 'quickpic') return quickPicSheet();

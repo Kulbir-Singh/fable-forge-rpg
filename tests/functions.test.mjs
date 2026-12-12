@@ -27,6 +27,7 @@ const asStream = async (res) => {
 };
 const mockFetch = async (url, opts = {}) => {
   calls.push({ url: String(url), opts });
+  if (String(url).includes('api.atlascloud.ai') && globalThis.atlasMock) return globalThis.atlasMock(String(url), opts);
   if (String(url).includes('/auth/v1/user')) return new Response(JSON.stringify({ id: 'u1', email: 'Me@Example.com' }), { status: opts.headers.authorization === 'Bearer good' ? 200 : 401 });
   if (String(url).includes('chat/completions')) {
     const body = JSON.parse(opts.body);
@@ -1807,4 +1808,31 @@ test('phone: the character remembers (moments, facts, chapters, traits, feelings
   await chapter(req('/api/chapter', 'good', { action: 'text', protagonist: 'Jake', message: 'hey', adult: false, character: { name: 'Mindy Lee', turnOns: 'confidence' } }));
   assert.doesNotMatch(globalThis.textAsked[1].content, /Into: confidence/);
   assert.deepEqual(cleanTextMemory({ moment: 'null', shift: { trust: 0 } }, { stats: { trust: 5 } }), {});
+});
+
+test('animate: needs your Atlas key; starts a job with the right model; polls it', async () => {
+  const { default: animate } = await import('../netlify/functions/animate.mjs');
+  const img = 'data:image/jpeg;base64,AAAA';
+  const none = await animate(req('/api/animate', 'good', { action: 'start', image: img }));
+  assert.equal(none.status, 501); assert.equal((await none.json()).setup, true);
+  globalThis.extraEnv = { ATLASCLOUD_API_KEY: 'atlas-test' };
+  const sent = [];
+  globalThis.atlasMock = async (url, opts) => {
+    sent.push({ url, opts });
+    if (url.endsWith('/generateVideo')) return new Response(JSON.stringify({ code: 200, data: { id: 'pred_1', status: 'processing' } }));
+    if (url.includes('/prediction/pred_1')) return new Response(JSON.stringify({ code: 200, data: { status: 'completed', outputs: ['https://cdn.atlascloud.ai/out.mp4'] } }));
+    return new Response('{}', { status: 404 });
+  };
+  try {
+    const r = await animate(req('/api/animate', 'good', { action: 'start', image: img, prompt: 'she laughs', racy: true, duration: 8 }));
+    assert.deepEqual(await r.json(), { id: 'pred_1', model: 'atlascloud/wan-2.2-turbo-spicy/image-to-video' });
+    const body = JSON.parse(sent[0].opts.body);
+    assert.equal(sent[0].opts.headers.authorization, 'Bearer atlas-test'); assert.equal(body.duration, 8); assert.equal(body.image, img);
+    const p = await animate(req('/api/animate', 'good', { action: 'poll', id: 'pred_1' }));
+    assert.deepEqual(await p.json(), { status: 'completed', url: 'https://cdn.atlascloud.ai/out.mp4' });
+    const bad = await animate(req('/api/animate', 'good', { action: 'fetch', url: 'https://evil.example.com/x.mp4' }));
+    assert.equal(bad.status, 400);
+    const out = await animate(req('/api/animate', 'bad', { action: 'poll', id: 'pred_1' }));
+    assert.equal(out.status, 401);
+  } finally { delete globalThis.extraEnv; delete globalThis.atlasMock; }
 });
