@@ -1195,7 +1195,7 @@ function drawStory() {
           hasSpeech(m) ? h('button', { class: `tool${bubblesOff(p.id) ? '' : ' on'}`, title: 'Show or hide speech bubbles on this picture',
             onclick: (ev) => { ev.stopPropagation(); toggleBubbles(p.id); } }, bubblesOff(p.id) ? '💬 Bubbles' : '💬 Hide bubbles') : null,
           h('button', { class: 'tool', 'aria-label': 'Full size', onclick: (ev) => { ev.stopPropagation(); if (ev.currentTarget.closest('.veiled')) return; S.lightbox = { url: p.url, caption: 'Scene',
-            actions: [['✏️ Quick edit', () => openQuickPic('edit', m, p)], ['✎ Adjust the shot', () => { S.lightbox = null; illustrate(m, p.id); }]] }; draw(); } }, '⤢')) : null,
+            actions: [['✏️ Quick edit', () => openQuickPic('edit', m, p)], ['✨ Animate', () => { S.lightbox = null; openAnimate(m, p); }], ['✎ Adjust the shot', () => { S.lightbox = null; illustrate(m, p.id); }]] }; draw(); } }, '⤢')) : null,
         S.selected === m.id && !S.busy && !S.painting ? h('div', { class: 'tools' },
           h('button', { class: 'tool', onclick: () => { S.lightbox = { url: p.url, caption: 'Scene' }; draw(); } }, '⤢ View'),
           h('button', { class: 'tool', onclick: () => illustrate(m, p.id) }, '↻ Regenerate picture'),
@@ -1381,6 +1381,7 @@ function vnView() {
       !own && m?.role === 'narrator' && !S.painting && !S.busy ? h('button', { class: 'vnbtn', 'aria-label': 'Picture this moment', onclick: () => pictureScene(m, { quiet: true }) }, '📸') : null,
       !S.painting && !S.busy ? h('button', { class: 'vnbtn', 'aria-label': 'Describe a picture', onclick: () => openQuickPic('describe', m?.role === 'narrator' ? m : lastNarrator()) }, '🖼') : null,
       own && p?.url && !S.painting && !S.busy ? h('button', { class: 'vnbtn', 'aria-label': 'Edit this picture', onclick: () => openQuickPic('edit', list[i], p) }, '✏️') : null,
+      own && p?.url && !S.painting && !S.busy ? h('button', { class: 'vnbtn', 'aria-label': 'Animate this picture', onclick: () => openAnimate(list[i], p) }, animJobs[p.id] ? '⏳' : hasAnim(p.id) ? '▶' : '✨') : null,
       h('button', { class: 'vnbtn', 'aria-label': 'Read this line aloud', onclick: () => readAloud(b.text.replace(/^“|”$/g, '')) }, '🔊'),
       !S.busy && S.messages.length ? h('button', { class: 'vnbtn', 'aria-label': 'Undo', onclick: undoLast }, '↶') : null,
       redoTop() && !S.busy ? h('button', { class: 'vnbtn', 'aria-label': 'Redo', onclick: redoLast }, '↷') : null),
@@ -2621,7 +2622,7 @@ async function pictureScene(msg = lastNarrator(), { plan: givenPlan = null, repl
     if (quiet) { draw(); return; } // automatic picture: it just appears under its passage
     S.notice = j.modelNote || null;
     S.lightbox = { url: saved.url, caption: plan.moment || (j.who || []).join(', ') || 'This scene',
-      actions: [['✏️ Quick edit', () => { S.lightbox = null; openQuickPic('edit', msg, { id: saved.id, url: saved.url }); }], ['↻ Another take', () => pictureScene(msg, { plan, replaceId: saved.id })],
+      actions: [['✏️ Quick edit', () => { S.lightbox = null; openQuickPic('edit', msg, { id: saved.id, url: saved.url }); }], ['✨ Animate', () => { S.lightbox = null; openAnimate(msg, { id: saved.id, url: saved.url }); }], ['↻ Another take', () => pictureScene(msg, { plan, replaceId: saved.id })],
         ['✎ Adjust', () => { S.lightbox = null; openShot(msg, { replaceId: saved.id }); S.sheet.plan = plan; S.sheet.step = 'plan'; draw(); }]] };
     if (j.usedReference) fetchAnlas();
   } catch (e) { S.painting = null; S.paintingFor = null; if (quiet) { draw(); return; } S.notice = null; fail(e); return; }
@@ -2785,7 +2786,7 @@ async function quickPicture(msg, desc, tags = null) {
     if (!plan.people.length) plan.people = [{ name: S.char.name, position: 'center', pose: '', expression: '', action: null }];
     const { saved } = await renderPlan(msg, withTags(plan, tags));
     S.painting = null; S.paintingFor = null; S.notice = null;
-    S.lightbox = { url: saved.url, caption: desc, actions: [['✏️ Quick edit', () => openQuickPic('edit', msg, saved)], ['↻ Another take', () => quickPicture(msg, desc, tags)]] };
+    S.lightbox = { url: saved.url, caption: desc, actions: [['✏️ Quick edit', () => openQuickPic('edit', msg, saved)], ['✨ Animate', () => { S.lightbox = null; openAnimate(msg, saved); }], ['↻ Another take', () => quickPicture(msg, desc, tags)]] };
   } catch (e) { S.painting = null; S.paintingFor = null; S.notice = null; fail(e); return; }
   draw();
 }
