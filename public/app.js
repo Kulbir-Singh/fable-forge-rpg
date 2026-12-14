@@ -134,11 +134,56 @@ function h(tag, attrs = {}, ...kids) {
 // a section that opens on tap and stays the way you left it across redraws
 const fold = (key, cls, summary, defOpen, ...kids) => h('details', { class: cls, open: (S.folds?.[key] ?? defOpen) || undefined, ontoggle: (e) => { (S.folds ||= {})[key] = e.target.open; } },
   h('summary', {}, summary), ...kids);
+// Redraws rebuild the screen, but never the box you're typing in: the text field and the containers around it stay
+// in place and only everything else is swapped, so the keyboard stays up and nothing jumps.
+const isTextField = (el) => !!el && (el.tagName === 'TEXTAREA' || (el.tagName === 'INPUT' && !['checkbox', 'radio', 'button', 'submit', 'file', 'range', 'color'].includes(el.type)));
+function pathIn(el, root) { const p = []; while (el && el !== root) { const par = el.parentNode; if (!par) return null; p.unshift([...par.childNodes].indexOf(el)); el = par; } return el === root ? p : null; }
+function syncAttrs(o, n, leaf) {
+  for (const { name } of [...o.attributes]) if (!n.hasAttribute(name) && !(leaf && name === 'style')) o.removeAttribute(name);
+  for (const { name, value } of [...n.attributes]) if (o.getAttribute(name) !== value && !(leaf && name === 'style')) o.setAttribute(name, value);
+  if (leaf && 'disabled' in n) o.disabled = n.disabled;
+}
+function graft(oldRoot, newRoot, op, np) {
+  if (!op || !np || op.length !== np.length || !op.length) return false;
+  const chain = []; let o = oldRoot, n = newRoot;
+  for (let i = 0; i < op.length; i++) {
+    const oc = o.childNodes[op[i]], nc = n.childNodes[np[i]];
+    if (!oc || !nc || oc.nodeName !== nc.nodeName) return false;
+    chain.push([o, n, oc, nc]); o = oc; n = nc;
+  }
+  chain.forEach(([o, n, oc, nc], i) => {
+    const before = [], after = []; let seen = false;
+    for (const k of [...n.childNodes]) { if (k === nc) { seen = true; continue; } (seen ? after : before).push(k); }
+    for (const k of [...o.childNodes]) if (k !== oc) k.remove();
+    oc.before(...before); oc.after(...after);
+    syncAttrs(oc, nc, i === chain.length - 1);
+  });
+  return true;
+}
+const SCROLLERS = ['.overlay .sheet', '.phonethread', '.attachgrid', '.withchips', '.traytools', '.sbcast2', '.irislog'];
 const render = (...nodes) => {
   const kept = [...document.querySelectorAll('[data-keep]')].map((el) => [el.id, el.dataset.keep, el.type === 'checkbox' ? el.checked : el.value]);
   const old = document.getElementById('scroller');
   const keep = old ? { top: old.scrollTop, atEnd: old.scrollTop + old.clientHeight >= old.scrollHeight - 40 } : null;
-  $app.replaceChildren(...nodes, ...[overlays()].filter(Boolean));
+  // panels and rows remember where they were scrolled to
+  const scrolls = SCROLLERS.flatMap((sel) => [...$app.querySelectorAll(sel)].map((el, i) => [sel, i, el.getAttribute('aria-label') || '', el.scrollTop, el.scrollLeft]));
+  const act = document.activeElement, all = [...nodes, ...[overlays()].filter(Boolean)];
+  let done = false;
+  if (isTextField(act) && act.id && $app.contains(act)) {
+    const box = document.createElement('div'); box.append(...all);
+    const twin = box.querySelector(`#${CSS.escape(act.id)}`);
+    if (twin && twin.tagName === act.tagName) {
+      const start = act.selectionStart, end = act.selectionEnd;
+      done = graft($app, box, pathIn(act, $app), pathIn(twin, box));
+      if (done && document.activeElement !== act) { act.focus({ preventScroll: true }); try { act.setSelectionRange(start, end); } catch {} }
+    }
+    if (!done) $app.replaceChildren(...box.childNodes);
+  } else $app.replaceChildren(...all);
+  for (const [sel, i, label, top, left] of scrolls) {
+    const el = [...$app.querySelectorAll(sel)][i];
+    if (el && (el.getAttribute('aria-label') || '') === label) { if (top) el.scrollTop = top; if (left) el.scrollLeft = left; }
+  }
+  const ab = document.getElementById('action'); if (ab?.value) autosize(ab);
   for (const [id, k, v] of kept) { const el = id && document.getElementById(id); if (el && el.dataset.keep === k) { if (el.type === 'checkbox') el.checked = v; else el.value = v; } }
   const sc = document.getElementById('scroller');
   // while the narrator writes (and right after) the reader's position is never moved by a redraw
@@ -276,10 +321,12 @@ function watchForUpdates() {
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') checkVersion(); });
 }
 
+window.__ffdraw = () => draw(); // lets tests (and the console) force a redraw
 function draw() {
   const story = !!(S.sb && S.session && S.key && S.char && S.tab === 'story');
   document.body.classList.toggle('storymode', story);
   document.body.classList.toggle('reading', story && S.reading !== false);
+  document.body.classList.toggle('trayopen', story && !!S.tray);
   saveView();
   if (!S.sb) return render(card(h('h1', {}, 'Fable Forge'), errorBox()));
   if (!S.session) return drawAuth();
@@ -970,6 +1017,9 @@ function onRotate() {
   rotTimers.forEach(clearTimeout);
   rotTimers = [0, 120, 300, 600, 1000, 1600].map((ms) => setTimeout(syncViewport, ms));
 }
+// while you type in the story's box, the body gets .typing (pure CSS, no redraw): the moment panel folds into a pill
+document.addEventListener('focusin', (e) => { if (e.target?.id === 'action') document.body.classList.add('typing'); });
+document.addEventListener('focusout', (e) => { if (e.target?.id === 'action') document.body.classList.remove('typing'); });
 window.visualViewport?.addEventListener('resize', syncViewport);
 window.visualViewport?.addEventListener('scroll', syncViewport);
 window.addEventListener('resize', () => { if (window.innerWidth !== lastW) { lastW = window.innerWidth; onRotate(); } else syncViewport(); });
@@ -1418,13 +1468,13 @@ function setReading(on) {
   if (atEnd && !S.live) requestAnimationFrame(() => { const s2 = document.getElementById('scroller'); if (s2) s2.scrollTop = s2.scrollHeight; });
 }
 function expandComposer() {
-  setReading(false);
   requestAnimationFrame(() => document.getElementById('action')?.focus({ preventScroll: true }));
 }
 // tapping or scrolling the story while not writing → back to reading
 function maybeRead(e) {
   if (e?.type === 'scroll' && Date.now() - (S.readingAt || 0) < 600) return;
-  if (S.reading === false && !(S.draft || '').trim() && document.activeElement?.id !== 'action' && document.activeElement?.id !== 'talkto') setReading(true);
+  if (S.reading === false && document.activeElement?.id !== 'talkto') setReading(true);
+  if (S.tray && e?.type === 'pointerdown') { S.tray = false; draw(); }
 }
 
 // ---- crucial moment: pick an approach (or invent one), then roll ----
@@ -1467,71 +1517,84 @@ function rollCard(pr) {
       } }, '🎲 Try it')));
 }
 
-function composerBox() {
-  const modes = [['do', 'Do'], ['say', 'Talk'], ['story', 'Story']];
-  const chars = knownCharacters();
-  const draft = S.draft || '';
-  const placeholder = {
-    do: S.talkTo ? `What do you do with ${S.talkTo.split(/\s+/)[0]}? e.g. offer a coffee` : 'What do you do? e.g. draw my sword and step forward',
-    say: S.talkTo ? `What do you say to ${S.talkTo}?` : 'What do you say?',
-    story: 'Write story text yourself — it goes straight into the story',
-  }[S.inputMode];
-  const short = S.inputMode === 'say' ? (S.talkTo ? `💬 Say something to ${S.talkTo.split(/\s+/)[0]}…` : '💬 Say something…')
-    : S.inputMode === 'story' ? '✍ Write the next lines…' : (S.talkTo ? `✋ What do you do with ${S.talkTo.split(/\s+/)[0]}?` : '✍ What do you do?');
-  return h('div', { class: 'composer' },
-    irisPopup(),
-    momentPanel(),
-    h('div', { class: 'compact' },
-      h('button', { class: 'writebtn', onclick: expandComposer }, short),
-      S.messages.length ? h('button', { class: 'ghost contbtn', 'aria-label': 'Undo', title: 'Undo the last step', onclick: undoLast }, '↶') : null,
-      redoTop() ? h('button', { class: 'ghost contbtn', 'aria-label': 'Redo', title: 'Bring back what you just undid', onclick: redoLast }, '↷') : null,
-      h('button', { class: `ghost contbtn${Object.keys(animJobs).length ? ' busy' : ''}`, 'aria-label': 'Make a video', title: 'Make a video from a picture, or a new idea', onclick: openVideo }, Object.keys(animJobs).length ? '⏳' : '🎬'),
-      S.messages.length ? h('button', { class: 'ghost contbtn', 'aria-label': 'Continue the story', onclick: () => runTurn('continue') }, '➜') : null),
-    h('div', { class: 'full' },
-    h('div', { class: 'modes' },
-      ...modes.map(([k, l]) =>
-      h('button', { class: S.inputMode === k ? 'on' : '', onclick: () => { S.draft = val('action'); S.inputMode = k; draw(); } }, l))),
+// The writing bar: one steady row that never changes size when you tap into it — ＋ (talk to someone, mode, tools),
+// the mode (✋ Do / 💬 Talk / ✍ Story), the text box itself, undo, and ➤ send (➜ continue when the box is empty).
+// Everything else lives in the ＋ tray, which opens only when you ask for it.
+const MODES = [['do', '✋', 'Do'], ['say', '💬', 'Talk'], ['story', '✍', 'Story']];
+const autosize = (el) => { if (!el) return; el.style.height = 'auto'; el.style.height = `${Math.min(el.scrollHeight + 2, 140)}px`; };
+const keepFocus = (e) => { if (document.activeElement?.id === 'action') e.preventDefault(); }; // tapping a bar button keeps the keyboard up
+function syncSendBtn() {
+  const b = document.getElementById('sendbtn'), has = !!(val('action') || '').trim();
+  if (!b) return;
+  b.textContent = has ? '➤' : '➜';
+  b.setAttribute('aria-label', has ? (S.inputMode === 'story' ? 'Add to the story' : 'Send') : 'Continue the story');
+  b.classList.toggle('primary', has || !S.messages.length);
+}
+function sendOrContinue() {
+  const has = !!(val('action') || '').trim();
+  if (S.inputMode === 'story' && has) return addStoryText(true);
+  send();
+}
+function composerTray() {
+  const chars = knownCharacters(), first = (n) => n.split(/\s+/)[0];
+  const away = (() => {
+    const l = S.talkTo && S.inputMode !== 'story' ? npcs().find((x) => x.name.toLowerCase() === S.talkTo.toLowerCase()) : null;
+    return l && !l.present ? h('div', { class: 'awayhint small' }, `${first(l.name)} isn’t in the scene — say you call, text or go to them, or `,
+      h('button', { class: 'linkish', onclick: async () => { try { await setPresent([l.name], true); await saveHereSnapshot().catch(() => {}); S.notice = `${first(l.name)} is in the scene now.`; draw(); } catch (e) { fail(e); } } }, 'they’re actually here')) : null;
+  })();
+  const tool = (label, onclick, cls = '') => h('button', { class: `chip pick ${cls}`, onclick }, label);
+  return h('div', { class: 'tray' },
+    h('div', { class: 'traymodes' }, ...MODES.map(([k, icon, label]) => h('button', { class: `chip pick${S.inputMode === k ? ' on' : ''}`, onpointerdown: keepFocus,
+      onclick: () => { S.draft = val('action'); S.inputMode = k; draw(); } }, `${icon} ${label}`))),
     S.inputMode !== 'story' && chars.length ? h('div', { class: 'withrow' },
       h('span', { class: 'muted small' }, S.inputMode === 'say' ? 'To' : 'With'),
       h('div', { class: 'withchips' }, ...chars.slice(0, 12).map((c) => {
         const l = S.lore.find((x) => x.name === c);
-        return h('button', { class: `chip pick ${S.talkTo === c ? 'on' : ''} ${l && !l.present ? 'away' : ''}`, title: l?.present ? `${c} (in the scene)` : c,
-          onclick: () => { S.draft = val('action'); S.talkTo = S.talkTo === c ? '' : c; draw(); } }, face(c), c.split(/\s+/)[0]);
+        return h('button', { class: `chip pick ${S.talkTo === c ? 'on' : ''} ${l && !l.present ? 'away' : ''}`, title: l?.present ? `${c} (in the scene)` : c, onpointerdown: keepFocus,
+          onclick: () => { S.draft = val('action'); S.talkTo = S.talkTo === c ? '' : c; draw(); } }, face(c), first(c));
       }))) : null,
     S.inputMode === 'say' ? h('div', { class: 'row talkto' },
       h('input', { id: 'talkto', list: 'charlist', value: S.talkTo || '', placeholder: chars.length ? 'or type a name — empty = anyone nearby' : 'Who are you talking to? (empty = anyone nearby)',
         oninput: (e) => { S.talkTo = e.target.value.trim(); } }),
       h('datalist', { id: 'charlist' }, ...chars.map((c) => h('option', { value: c })))) : null,
-    S.inputMode === 'do' && S.talkTo ? h('div', { class: 'muted small' }, `Your action will involve ${S.talkTo}. Tap their name again to clear.`) : null,
-    (() => { // talking to someone who isn't here: the story will show a call/text, or that they aren't around
-      const l = S.talkTo && S.inputMode !== 'story' ? npcs().find((x) => x.name.toLowerCase() === S.talkTo.toLowerCase()) : null;
-      return l && !l.present ? h('div', { class: 'awayhint small' }, `${l.name.split(/\s+/)[0]} isn’t in the scene — say you call, text or go to them, or `,
-        h('button', { class: 'linkish', onclick: async () => { try { await setPresent([l.name], true); await saveHereSnapshot().catch(() => {}); S.notice = `${l.name.split(/\s+/)[0]} is in the scene now.`; draw(); } catch (e) { fail(e); } } }, 'they’re actually here')) : null; })(),
-    h('div', { class: 'pacerow' },
+    away,
+    h('div', { class: 'traytools' },
       ...(spicy() && !S.moment ? [['slow', '🐢 Slow down'], ['linger', '🕯 Linger'], ['skip', '⏩ Skip ahead'], ['fade', '🌑 Fade out']] : [])
-        .map(([k, l]) => h('button', { class: 'chip pick', disabled: !S.messages.length, onclick: () => runTurn('continue', { pace: k }) }, l)),
-      spicy() && !S.moment && presentAdults().length ? h('button', { class: 'chip pick', onclick: () => startMoment(presentAdults().map((l) => l.name), 'building', true) }, '🔥 In the moment') : null,
-      h('button', { class: 'chip pick', onclick: () => { S.sheet = { type: 'dream' }; draw(); } }, '💭 Dream'),
-      h('button', { class: 'chip pick', onclick: () => { S.sheet = { type: 'wardrobe' }; draw(); } }, '📍 Scene'),
-      h('button', { class: 'chip pick', onclick: () => { S.sheet = { type: 'wardrobe', focus: 'clothes' }; draw(); setTimeout(() => document.querySelector('.sheet .wardrow')?.scrollIntoView({ block: 'start' }), 60); } }, '👗 Wardrobe'),
-      npcs().length ? h('button', { class: `chip pick${phoneUnreadAll() || unread() ? ' hot' : ''}`, onclick: () => openPhone() }, phoneUnreadAll() ? `📱 ${phoneUnreadAll()} new` : '📱 Phone') : null,
+        .map(([k, l]) => h('button', { class: 'chip pick', disabled: !S.messages.length, onclick: () => { S.tray = false; runTurn('continue', { pace: k }); } }, l)),
+      spicy() && !S.moment && presentAdults().length ? tool('🔥 In the moment', () => { S.tray = false; startMoment(presentAdults().map((l) => l.name), 'building', true); }) : null,
+      tool('💭 Dream', () => { S.tray = false; S.sheet = { type: 'dream' }; draw(); }),
+      tool('📍 Scene', () => { S.tray = false; S.sheet = { type: 'wardrobe' }; draw(); }),
+      tool('👗 Wardrobe', () => { S.tray = false; S.sheet = { type: 'wardrobe', focus: 'clothes' }; draw(); setTimeout(() => document.querySelector('.sheet .wardrow')?.scrollIntoView({ block: 'start' }), 60); }),
+      npcs().length ? tool(phoneUnreadAll() ? `📱 ${phoneUnreadAll()} new` : '📱 Phone', () => { S.tray = false; openPhone(); }, phoneUnreadAll() || unread() ? 'hot' : '') : null,
+      tool(Object.keys(animJobs).length ? '⏳ Video' : '🎬 Video', () => { S.tray = false; openVideo(); }),
+      redoTop() ? tool('↷ Redo', () => { S.tray = false; redoLast(); }) : null,
+      speaking ? tool('■ Stop reading', () => { stopReading(); draw(); }) : null,
       hasCharm() ? h('span', { class: 'chip charm', title: 'Lucky charm: +2 on your next roll' }, '🍀 +2') : null),
-    h('textarea', { id: 'action', rows: S.inputMode === 'story' ? 4 : 2, value: draft, placeholder,
-      oninput: (e) => { S.draft = e.target.value; },
-      onfocus: () => setReading(false),
-      onkeydown: (e) => { if (e.key === 'Enter' && !e.shiftKey && S.inputMode !== 'story') { e.preventDefault(); send(); } } }),
-    S.inputMode === 'story'
-      ? h('div', { class: 'row' },
-          h('button', { onclick: () => addStoryText(true) }, 'Add & continue'),
-          h('button', { class: 'ghost', onclick: () => addStoryText(false) }, 'Add only'),
-          S.messages.length ? h('button', { class: 'ghost', onclick: () => runTurn('continue') }, '➜ Continue') : null)
-      : h('div', { class: 'row' },
-          h('button', { onclick: send }, S.inputMode === 'say' ? 'Say it' : 'Send'),
-          h('button', { class: 'ghost', onclick: () => runTurn('continue') }, '➜ Continue'),
-          S.messages.length ? h('button', { class: 'ghost', onclick: undoLast }, '↶ Undo') : null,
-          redoTop() ? h('button', { class: 'ghost', onclick: redoLast }, '↷ Redo') : null,
-          speaking ? h('button', { class: 'ghost', onclick: stopReading }, '■ Stop reading') : null),
-      h('button', { class: 'ghost small foldbtn', 'aria-label': 'Hide the writing box', onclick: () => { S.draft = val('action'); setReading(true); document.activeElement?.blur(); } }, '▾')));
+    S.inputMode === 'story' ? h('button', { class: 'ghost small', onclick: () => { S.tray = false; addStoryText(false); } }, 'Add my text without continuing') : null);
+}
+function composerBox() {
+  const mode = MODES.find(([k]) => k === S.inputMode) || MODES[0];
+  const next = MODES[(MODES.indexOf(mode) + 1) % MODES.length];
+  const draft = S.draft || '', to = S.talkTo ? S.talkTo.split(/\s+/)[0] : '';
+  const placeholder = S.inputMode === 'say' ? (to ? `Say something to ${to}…` : 'Say something…')
+    : S.inputMode === 'story' ? 'Write the next lines yourself…' : (to ? `What do you do with ${to}?` : 'What do you do?');
+  return h('div', { class: 'composer' },
+    irisPopup(),
+    momentPanel(),
+    S.tray ? composerTray() : null,
+    to && S.inputMode !== 'story' && !S.tray ? h('div', { class: 'barctx small' }, `${S.inputMode === 'say' ? '💬 Talking to' : '✋ With'} ${to}`,
+      h('button', { class: 'x', 'aria-label': `Stop talking to ${to}`, onpointerdown: keepFocus, onclick: () => { S.draft = val('action'); S.talkTo = ''; draw(); } }, '×')) : null,
+    h('div', { class: 'bar' },
+      h('button', { class: `barbtn${S.tray ? ' on' : ''}`, 'aria-label': S.tray ? 'Close the options' : 'Options: talk to someone, tools, mode', onpointerdown: keepFocus,
+        onclick: () => { S.draft = val('action'); S.tray = !S.tray; draw(); } }, S.tray ? '×' : '＋'),
+      h('button', { class: 'barbtn mode', title: `${mode[2]} — tap for ${next[2]}`, 'aria-label': `Mode: ${mode[2]}. Tap to switch to ${next[2]}`, onpointerdown: keepFocus,
+        onclick: () => { S.draft = val('action'); S.inputMode = next[0]; draw(); } }, mode[1]),
+      h('textarea', { id: 'action', rows: 1, value: draft, placeholder, enterkeyhint: S.inputMode === 'story' ? 'enter' : 'send',
+        oninput: (e) => { S.draft = e.target.value; autosize(e.target); syncSendBtn(); },
+        onkeydown: (e) => { if (e.key === 'Enter' && !e.shiftKey && S.inputMode !== 'story') { e.preventDefault(); sendOrContinue(); } } }),
+      S.messages.length ? h('button', { class: 'barbtn', 'aria-label': 'Undo', title: 'Undo the last step', onpointerdown: keepFocus, onclick: undoLast }, '↶') : null,
+      h('button', { id: 'sendbtn', class: `barbtn${draft.trim() || !S.messages.length ? ' primary' : ''}`, 'aria-label': draft.trim() ? 'Send' : 'Continue the story', onpointerdown: keepFocus,
+        onclick: sendOrContinue }, draft.trim() ? '➤' : '➜')));
 }
 
 // Your words stay yours: "I want her to stay" is kept exactly as written (the narrator turns it into "you" in the story).
@@ -1549,6 +1612,7 @@ function formatInput(mode, raw, talkTo) {
 }
 function send() {
   const raw = val('action');
+  S.tray = false; document.getElementById('action')?.blur(); // after sending, the keyboard goes away so the reply has the whole screen
   if (!raw.trim()) return runTurn('continue');
   const talkTo = S.inputMode === 'say' ? (val('talkto').trim() || S.talkTo || '') : '';
   S.talkTo = talkTo || S.talkTo;
@@ -1564,6 +1628,7 @@ function send() {
 
 // Player-written story text: saved straight into the story, optionally followed by the narrator.
 async function addStoryText(thenContinue) {
+  S.tray = false; document.getElementById('action')?.blur();
   const text = val('action').trim();
   if (!text) return thenContinue ? runTurn(S.messages.length ? 'continue' : 'begin') : null;
   try {
@@ -1656,7 +1721,7 @@ async function runTurn(mode, opts = {}) {
         body: JSON.stringify({
           mode, input, request: opts.request, fixedRoll: opts.fixedRoll, talkTo: opts.talkTo,
           surpriseChance: settings.surprise, noSurprise: !!opts.noSurprise, facts: storyFacts(), naturalBreak: naturalBreak(), continuity: settings.continuity, avoid: avoidOpts(),
-          ...(settings.chapters && chronicle()?.plan && mode !== 'dream' ? { chapterPlan: chronicle().plan } : {}),
+          ...(settings.chapters && chronicle()?.plan && mode !== 'dream' ? { chapterPlan: { ...chronicle().plan, arc: chronicle().arc || '' } } : {}),
           trackCast: settings.trackCast, cast: npcs().map((l) => ({ name: l.name, present: !!l.present || (opts.introduce || []).includes(l.name),
             sex: guessSex(l.imagePrompt, l.text), keys: (l.keys || []).filter((k) => k && k.toLowerCase() !== l.name.toLowerCase()).slice(0, 5), ...(sendOutfit(l.outfit) ? { outfit: l.outfit } : {}) })),
           ...('event' in opts ? { event: opts.event, ...(opts.eventDetail ? { eventDetail: opts.eventDetail } : {}) } : {}),
@@ -3592,7 +3657,7 @@ async function applyCast(c) {
   const made = [];
   for (const f of c.fresh || []) {
     if (S.lore.some((l) => l.name.toLowerCase() === f.name.toLowerCase())) continue;
-    await persistLore({ name: f.name, kind: 'character', text: f.summary, appearance: f.appearance || undefined, keys: f.keys, stats: f.stats, imagePrompt: f.imagePrompt || undefined,
+    await persistLore({ name: f.name, kind: 'character', text: f.summary, appearance: f.appearance || undefined, keys: f.keys, stats: f.stats, imagePrompt: f.imagePrompt || undefined, speech: f.voice || undefined,
       present: f.present !== false || undefined, enabled: true, alwaysOn: false, auto: true, firstSeen: new Date().toISOString() });
     made.push(f.name);
     if (!f.appearance) { const e = S.lore.find((l) => l.name === f.name); if (e) describeLook(e).catch(() => {}); }
@@ -3766,9 +3831,13 @@ async function chapterProgress(cast, msgId = null) {
   const beats = plan.beats.map((b, i) => (done.has(i) && !b.done ? ((changed = true), { ...b, done: true, by: msgId }) : b));
   const left = beats.filter((b) => !b.done).length;
   const climaxed = !!cast?.climax && left <= 1; // the decisive moment came (allowing one event to have been skipped over)
-  if (changed || climaxed) await persistLore({ ...ch, plan: { ...plan, beats, ...(climaxed ? { climaxed: true, climaxBy: msgId } : {}) } });
+  const stall = changed || climaxed ? 0 : (plan.stall || 0) + 1; // passages in a row where nothing planned happened
+  await persistLore({ ...ch, plan: { ...plan, beats, stall, ...(climaxed ? { climaxed: true, climaxBy: msgId } : {}) } });
   if (changed && !climaxed) { const n = beats.length - left; S.notice = `🗺 The chapter moves on (${n} of ${beats.length})…`; }
+  // the story went its own way: re-plot the rest of the chapter around what actually happened (not back to the old plan)
+  if (stall >= DRIFT_AFTER && !climaxed && (plan.replans || 0) < 2) setTimeout(() => planNextChapter({ mid: true }).catch(() => {}), 800);
 }
+const DRIFT_AFTER = 5;
 async function maybeChapter() {
   if (chapterBusy || !S.char) return;
   const msgs = sinceLastChapter(), n = msgs.filter((m) => m.role === 'narrator').length;
@@ -3780,18 +3849,25 @@ async function maybeChapter() {
   await writeChapter();
 }
 // Plan the next chapter as a mini-arc that grows out of how the last one ended.
-async function planNextChapter({ manual = false, wish = null } = {}) {
+async function planNextChapter({ manual = false, wish = null, mid = false } = {}) {
   if (planBusy || !S.char) return;
   planBusy = true; if (manual) { S.notice = wish ? '🗺 Writing the plan around what you asked for…' : '🗺 Planning the chapter…'; draw(); }
   const charId = S.char.id;
   try {
     const ch = chronicle(), chapters = ch?.chapters || [];
     // a wish saved earlier "for the next chapter" is used (and used up) when that chapter is planned
-    const fromNext = wish == null && !!ch?.nextWish;
-    wish = String(wish ?? ch?.nextWish ?? '').trim();
+    const fromNext = !mid && wish == null && !!ch?.nextWish;
+    wish = mid ? '' : String(wish ?? ch?.nextWish ?? '').trim();
     const recent = S.messages.filter((m) => m.role === 'narrator' && m.text).slice(-4).map((m) => fillNames(m.text, S.char.name));
+    const cur = mid ? ch?.plan : null;
+    if (mid && !cur) return;
+    // what was planned vs what really happened: the last chapter's plan (or this one's, when re-plotting mid-chapter)
+    const prevPlan = cur || chapters.at(-1)?.plan;
+    const previous = prevPlan ? { mid, title: prevPlan.title, goal: prevPlan.goal, climax: prevPlan.climax, climaxed: !!prevPlan.climaxed,
+      beats: (prevPlan.beats || []).map((x) => ({ text: fillNames(x.text, S.char.name), done: !!x.done })) } : null;
     const res = await aiFetch('/api/chapter', { method: 'POST', headers: authHeaders(), body: JSON.stringify({
-      action: 'plan', number: chapters.length + 1, protagonist: S.char.name, genre: S.char.genre,
+      action: 'plan', number: mid ? cur.n : chapters.length + 1, protagonist: S.char.name, genre: S.char.genre,
+      ...(previous ? { previous } : {}), threads: ch?.threads || [],
       premise: fillNames(S.char.backstory, S.char.name), memory: fillNames(S.char.memory, S.char.name), arc: ch?.arc || '',
       chapters: chapters.map((c) => ({ n: c.n, title: c.title, summary: c.summary })), lastOutcome: chapters.at(-1)?.summary || '',
       cast: npcs().slice(0, 20).map((l) => ({ name: l.name, summary: fillNames(l.text, S.char.name, l.name).slice(0, 200) })), recent,
@@ -3799,12 +3875,15 @@ async function planNextChapter({ manual = false, wish = null } = {}) {
     const j = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(j.error || `Error ${res.status}`);
     if (S.char?.id !== charId) return;
-    const { arc, ...plan } = j.plan;
-    const base = ch || { name: 'Chronicle', kind: 'other', keys: [], enabled: true, alwaysOn: true, chronicle: true, chapters: [], text: chronicleText([]) };
+    const { arc, threads, ...fresh } = j.plan;
+    const base = chronicle() || ch || { name: 'Chronicle', kind: 'other', keys: [], enabled: true, alwaysOn: true, chronicle: true, chapters: [], text: chronicleText([]) };
     const { nextWish, ...rest } = base;
-    await persistLore({ ...rest, plan, arc: base.arc || arc || '', ...(nextWish && !fromNext ? { nextWish } : {}) });
-    if (wish) { S.peekPlan = true; S.chWish = ''; } // you asked for it, so it's written out for you
-    S.notice = wish ? `🗺 Chapter ${plan.n}: “${plan.title}” is planned around what you asked for.`
+    // mid-chapter: what already happened stays, the new beats carry on from there
+    const plan = mid && base.plan ? { ...fresh, n: base.plan.n, title: base.plan.title, beats: [...base.plan.beats.filter((x) => x.done), ...fresh.beats].slice(0, 6), stall: 0, replans: (base.plan.replans || 0) + 1 } : fresh;
+    await persistLore({ ...rest, plan, arc: arc || base.arc || '', ...(threads ? { threads } : {}), ...(nextWish && !fromNext && !mid ? { nextWish } : {}) });
+    if (mid) S.notice = '🗺 The story took its own turn — the rest of this chapter now builds on what really happened.';
+    else if (wish) { S.peekPlan = true; S.chWish = ''; } // you asked for it, so it's written out for you
+    if (!mid) S.notice = wish ? `🗺 Chapter ${plan.n}: “${plan.title}” is planned around what you asked for.`
       : `🗺 Chapter ${plan.n}: “${plan.title}” is planned. (See the Character tab → Chronicle; the plan stays hidden unless you peek.)`;
   } catch (e) { if (manual) S.error = `Couldn’t plan the chapter: ${e.message}`; }
   finally { planBusy = false; }
@@ -4083,7 +4162,7 @@ function momentPanel() {
   const SURPRISE = [[0, 'Off'], [25, 'Some'], [45, 'Lots']];
   const surprise = M.surprise ?? 25;
   // while you're writing, the panel folds into a pill so the story stays visible
-  const pill = h('button', { class: 'momentpill writing', onclick: () => setReading(true) }, `🔥 In the moment with ${names} · ${MOMENT_STAGES.find(([k]) => k === M.stage)?.[1] || ''} — tap to show`);
+  const pill = h('button', { class: 'momentpill writing', onclick: () => document.activeElement?.blur() }, `🔥 In the moment with ${names} · ${MOMENT_STAGES.find(([k]) => k === M.stage)?.[1] || ''} — tap to show`);
   return [pill, h('div', { class: 'moment' },
     h('div', { class: 'row momenthead' },
       h('strong', { class: 'grow' }, `🔥 In the moment with ${names}`),

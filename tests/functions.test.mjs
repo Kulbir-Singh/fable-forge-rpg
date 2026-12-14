@@ -1883,3 +1883,40 @@ test('✦ Iris: judges your choices from the story so far — praise or guilt, s
   assert.equal(cleanCompanion({ mood: 'furious', line: 'Hm.' }, { kind: 'ask' }).mood, 'neutral');
   assert.equal(cleanCompanion({ grade: 'Z', line: 'x' }, { kind: 'chapter' }).grade, undefined);
 });
+
+test('chapters stay on the main arc: the planner reflects on what really happened vs the old plan, carries open threads, needs conflict + a twist; mid-chapter re-plans', async () => {
+  const { default: chapter } = await import('../netlify/functions/chapter.mjs');
+  globalThis.chapterPlanReply = { reflection: 'Jake ditched the heist to chase Mindy, so the crew now thinks he sold them out.', title: 'Bad Blood', goal: 'Win back the crew before the vault job',
+    stakes: 'The crew goes in without him — and gets caught', link: 'Without the crew there is no way into the vault (the main goal).', conflict: 'Rook blames Jake and wants him out',
+    twist: 'Mindy was the one who tipped off the guards', beats: [{ kind: 'setup', text: 'Rook calls a crew meeting and pointedly leaves Jake off the list.' }, { kind: 'turn', text: 'A guard rota turns up in Mindy\'s handwriting.' }],
+    climax: 'The vote on whether Jake stays.', threads: ['Who tipped off the guards?', 'Jake owes Rook a favour', ''], arc: 'Pull off the vault job — and find the traitor' };
+  const r = await chapter(req('/api/chapter', 'good', { action: 'plan', number: 3, protagonist: 'Jake', genre: 'heist', arc: 'Pull off the vault job',
+    previous: { title: 'The Setup', goal: 'Case the bank', beats: [{ text: 'Scout the bank lobby', done: true }, { text: 'Steal the guard rota', done: false }], climax: 'Escape the bank', climaxed: false },
+    threads: ['Jake owes Rook a favour'], chapters: [{ n: 2, title: 'The Setup', summary: 'Jake ran after Mindy instead of stealing the rota.' }] }));
+  const { plan } = await r.json();
+  assert.equal(plan.reflection, 'Jake ditched the heist to chase Mindy, so the crew now thinks he sold them out.');
+  assert.equal(plan.link, 'Without the crew there is no way into the vault (the main goal).');
+  assert.equal(plan.conflict, 'Rook blames Jake and wants him out'); assert.equal(plan.twist, 'Mindy was the one who tipped off the guards');
+  assert.deepEqual(plan.threads, ['Who tipped off the guards?', 'Jake owes Rook a favour']); assert.equal(plan.arc, 'Pull off the vault job — and find the traitor');
+  const sys = globalThis.planAsked[0].content, user = globalThis.planAsked[1].content;
+  assert.match(sys, /FIRST REFLECT on what actually happened/); assert.match(sys, /never snap back to the old plan/); assert.match(sys, /a real CONFLICT between people/);
+  assert.match(sys, /a TWIST the player won't see coming/); assert.match(sys, /must be fair/); assert.match(sys, /No filler chapters/);
+  assert.match(user, /✓ happened: Scout the bank lobby/); assert.match(user, /✗ did NOT happen: Steal the guard rota/); assert.match(user, /Escape the bank \(not reached\)/);
+  assert.match(user, /Open threads:\n- Jake owes Rook a favour/); assert.match(user, /Plan chapter 3\./);
+  // mid-chapter re-plan when the story drifted
+  await chapter(req('/api/chapter', 'good', { action: 'plan', number: 3, protagonist: 'Jake', previous: { mid: true, title: 'Bad Blood', goal: 'x', beats: [{ text: 'Rook calls a meeting', done: true }] } }));
+  assert.match(globalThis.planAsked[0].content, /RE-PLAN in the middle of a chapter/); assert.match(globalThis.planAsked[1].content, /Re-plan the rest of chapter 3\./);
+  assert.match(globalThis.planAsked[1].content, /The plan for THIS chapter so far/);
+});
+
+test('the narrator: characters get real voices; the chapter plan carries the main goal, the conflict and the twist', async () => {
+  const { buildSystem, chapterGuide, sanitizeLedger } = await import('../netlify/lib/game.mjs');
+  const sys = buildSystem({ character: { name: 'Jake', genre: 'heist' } });
+  assert.match(sys, /CHARACTERS ARE PEOPLE, NOT POLITE NPCs/); assert.match(sys, /You could tell who's talking with the names covered/); assert.match(sys, /never by announcing them/);
+  const g = chapterGuide({ n: 3, title: 'Bad Blood', goal: 'Win back the crew', arc: 'Pull off the vault job', link: 'No crew, no vault', conflict: 'Rook wants Jake out', twist: 'Mindy tipped off the guards',
+    beats: [{ text: 'Rook calls a meeting', done: true }, { text: 'A guard rota in Mindy\'s handwriting', done: false }], climax: 'The vote' });
+  assert.match(g, /The story's main goal: Pull off the vault job\. This chapter's part in it: No crew, no vault/);
+  assert.match(g, /The conflict at its heart: Rook wants Jake out/); assert.match(g, /The twist \(never hint at it early/); assert.match(g, /follow them — the story is what they do/);
+  const led = sanitizeLedger({ new: [{ name: 'Rook', here: true, summary: 'The crew boss.', voice: 'Clipped, dry, calls everyone "kid".', stats: { trust: 3, hostility: 4 } }] }, { cast: [], protagonist: 'Jake' });
+  assert.equal(led.fresh[0].voice, 'Clipped, dry, calls everyone "kid".');
+});

@@ -33,6 +33,11 @@ export function cleanPlan(j = {}, { number = 1, wish = '' } = {}) {
     climax: clip(j.climax, 300),
     ...(j.arc ? { arc: clip(j.arc, 300) } : {}),
     ...(wish ? { wish } : {}),
+    ...(j.reflection ? { reflection: clip(j.reflection, 400) } : {}),
+    ...(j.link ? { link: clip(j.link, 300) } : {}),
+    ...(j.conflict ? { conflict: clip(j.conflict, 300) } : {}),
+    ...(j.twist ? { twist: clip(j.twist, 300) } : {}),
+    ...(Array.isArray(j.threads) ? { threads: j.threads.map((t) => clip(String(t || '').replace(/\s+/g, ' '), 160)).filter(Boolean).slice(0, 6) } : {}),
   };
 }
 async function planChapter(b) {
@@ -42,28 +47,41 @@ async function planChapter(b) {
   const chapters = (Array.isArray(b.chapters) ? b.chapters : []).slice(-8).map((c, i) => `${c?.n || i + 1}. ${clip(c?.title, 80)} — ${clip(c?.summary, 500)}`);
   const recent = (Array.isArray(b.recent) ? b.recent : []).slice(-6).map((p) => clip(p, 1500)).join('\n\n');
   const wish = clip(String(b.wish || '').trim(), 600);
+  const threads = (Array.isArray(b.threads) ? b.threads : []).slice(0, 8).map((t) => clip(t, 160)).filter(Boolean);
+  // what was planned last time vs what actually happened: the planner reflects on it instead of forcing the old plan
+  const pv = b.previous && typeof b.previous === 'object' ? b.previous : null;
+  const prevPlan = pv ? `${pv.mid ? 'The plan for THIS chapter so far' : 'What the last chapter was planned to be'}: "${clip(pv.title, 80)}" — goal: ${clip(pv.goal, 200)}\n` +
+    (Array.isArray(pv.beats) ? pv.beats.slice(0, 5).map((x) => `${x?.done ? '✓ happened' : '✗ did NOT happen'}: ${clip(x?.text, 200)}`).join('\n') + '\n' : '') +
+    `${pv.climax ? `Planned climax: ${clip(pv.climax, 200)}${pv.climaxed ? ' (reached)' : ' (not reached)'}\n` : ''}` : '';
+  const mid = !!pv?.mid;
   // the player's own wishes for the chapter come first; the plan is built around them
   const wishRule = wish ? `\nThe player has said what they want from this chapter. Build the plan around it: it comes FIRST, ahead of your own ideas — the goal, the events and the climax should deliver it. Work it in so it still follows from where the story is (find the "because of this…"), keep every established fact, and still never decide the protagonist's choices.${b.racy ? '' : ' Anything sexual stays off-page: plan the tension and the build-up, and leave the rest implied.'}` : '';
   return naiJson({
-    tag: 'chapter-plan', maxTokens: 1200, temperature: 0.8, parse: looseJson,
+    tag: 'chapter-plan', maxTokens: 1500, temperature: 0.85, parse: looseJson,
     system: `You plan the next chapter of a long interactive story, like a novelist plotting their next mini-arc. The protagonist is ${you} (the player controls them; written as "you").\n` +
-      'How good pacing works: a story is many small arcs, not one big one. Each chapter is its own mini-arc with a beginning, rising tension and a mini-climax. ' +
-      'In every chapter the protagonist is trying to accomplish something specific and concrete (the chapter goal) — a small step on the way to the story\'s main goal. ' +
-      'The events must follow from each other and from how the last chapter ended: every event happens BECAUSE OF what came before ("therefore…", "because of this…"), never at random. ' +
-      'Each chapter is a little bigger and more dramatic than the previous one. Avoid formula and cliché; surprise, but stay logical.\n' +
+      'How good pacing works: a story is many small arcs inside one big one. Each chapter is its own mini-arc with a beginning, rising tension and a mini-climax — and every chapter is a step on the road to the story\'s MAIN GOAL: it moves the main goal forward, or makes it harder, costlier or more personal. No filler chapters, no side trips that lead nowhere.\n' +
+      'FIRST REFLECT on what actually happened. The story is what happened in play, not what was planned: compare the old plan with the real events. Where the player went somewhere else, that IS the story now — never snap back to the old plan or pretend it happened. Instead, bend the road: find how what really happened connects to the main goal (a new route to it, a new obstacle, a price to pay, an ally or enemy made) and plan from there. If the story has truly changed direction, update the main goal in "arc".\n' +
+      'The events must follow from each other and from how things stand: every event happens BECAUSE OF what came before ("therefore…", "because of this…"), never at random. Each chapter is a little bigger and more dramatic than the one before.\n' +
+      'Never dull: every chapter needs (1) a real CONFLICT between people — clashing wants, jealousy, a rival, a secret coming out, a betrayal, a hard choice between two people — and (2) a TWIST the player won\'t see coming: a reveal, a reversal, someone not being who they seemed, a plan going wrong. The twist must be fair — set up by earlier details or an open thread, never random, never a cliché.\n' +
+      'Pay off the past: advance or resolve at least one open thread (a promise, secret, mystery, debt, rivalry) and plant at most one new one.\n' +
       'The player decides what the protagonist does, so plan SITUATIONS and PRESSURES (what other characters want and do, what the world throws at them, what is revealed), never the protagonist\'s choices, and leave the outcome of the climax open — it is decided in play.\n' +
-      'Reply with JSON only: {"arc": "the story\'s main goal in one sentence (only if no main goal is given)", "title": "short evocative chapter title", ' +
-      '"goal": "what the protagonist is trying to accomplish in this chapter", "stakes": "what happens if they fail", ' +
+      'Reply with JSON only: {"reflection": "1-2 sentences: what really happened and what it means for where the story goes", "arc": "the story\'s main goal in one sentence (only if none is given, or if the story has truly changed direction)", "title": "short evocative chapter title", ' +
+      '"goal": "what the protagonist is trying to accomplish in this chapter", "stakes": "what happens if they fail", "link": "how this chapter moves the main goal forward or complicates it", ' +
+      '"conflict": "the clash between people at the heart of this chapter", "twist": "the surprise and what sets it up", ' +
       '"beats": [{"kind": "setup|complication|turn", "text": "one planned event, 1-2 sentences, concrete: who does what, and what it changes"}], ' +
-      '"climax": "the mini-climax: the moment the chapter goal is won, lost or knocked sideways — the situation, not the result"}\n' +
-      'Give 3-4 beats in order: one setup that launches the goal, one or two complications that make it harder, one turn (a reveal, betrayal, reversal or new pressure) that raises the stakes right before the climax. ' +
+      '"climax": "the mini-climax: the moment the chapter goal is won, lost or knocked sideways — the situation, not the result", ' +
+      '"threads": ["up to 6 short open threads still in play after this chapter — old ones that remain plus any new one"]}\n' +
+      (mid ? 'This is a RE-PLAN in the middle of a chapter because the story drifted away from the plan: keep what already happened, keep the chapter goal if it still makes sense (or adjust it to where the story is), and plan the REST of the chapter from where things stand now — 2-3 beats.\n'
+        : 'Give 3-4 beats in order: one setup that launches the goal, one or two complications that make it harder (the conflict), one turn (the twist) that raises the stakes right before the climax.\n') +
       'Use the existing characters where it fits (their wants create conflict); at most one new character. Keep the genre, tone and every established fact.' + wishRule,
     user: `Story: ${clip(b.genre, 100)}\n${b.premise ? `Premise: ${clip(b.premise, 1500)}\n` : ''}${b.memory ? `What matters so far: ${clip(b.memory, 1500)}\n` : ''}` +
       `${b.arc ? `The story's main goal: ${clip(b.arc, 300)}\n` : ''}Characters:\n${cast.join('\n') || '(none yet)'}\n` +
       `${chapters.length ? `Chapters so far:\n${chapters.join('\n')}\n` : 'This is the first chapter.\n'}` +
       `${b.lastOutcome ? `How the last chapter ended: ${clip(b.lastOutcome, 600)} — this chapter grows out of that.\n` : ''}` +
-      `${recent ? `Where the story is right now (latest passages):\n${recent}\n` : ''}` +
-      `${wish ? `\nWhat the player wants from this chapter: ${wish}\n` : ''}\nPlan chapter ${number}. JSON: /nothink`,
+      `${prevPlan ? `\n${prevPlan}` : ''}` +
+      `${threads.length ? `Open threads:\n${threads.map((t) => `- ${t}`).join('\n')}\n` : ''}` +
+      `${recent ? `\nWhere the story is right now (latest passages):\n${recent}\n` : ''}` +
+      `${wish ? `\nWhat the player wants from this chapter: ${wish}\n` : ''}\n${mid ? `Re-plan the rest of chapter ${number}.` : `Plan chapter ${number}.`} JSON: /nothink`,
   });
 }
 

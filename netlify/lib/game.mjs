@@ -308,6 +308,14 @@ export function momentEvent({ partners = [], cast = [], stage = 'heated' } = {},
   return null;
 }
 
+// Characters should sound like people, not polite NPCs.
+export const VOICES = `CHARACTERS ARE PEOPLE, NOT POLITE NPCs:
+- Every named character has their own voice — word choice, rhythm, slang, humour, pet phrases — that fits their age, background and personality, and stays consistent. You could tell who's talking with the names covered.
+- Dialogue is natural and alive: contractions, fragments, interruptions, people talking over each other, teasing, sarcasm, inside jokes, half-finished thoughts, a swear word when it fits the person. Not stiff, formal, hedging or over-explaining — unless that IS who they are.
+- They have opinions, moods and agendas: they want things, push back, joke, sulk, flirt, get defensive, change the subject, lie, refuse. They don't just agree with the protagonist or wait politely for their turn.
+- Show feelings through what they say and do (subtext, a look, a deflecting joke), never by announcing them ("I feel nervous"). Cut awkward filler like "Um, well, I mean…" unless it's a deliberate tic.
+- Let characters react to each other, not only to the protagonist — banter, rivalries, old history.`;
+
 export function buildSystem({ character = {}, traits = [], lore = [], spice = null, facts = [] }) {
   const traitLines = traits.map((t) =>
     `- ${clip(t.name, 40)} (${t.value}/20)${t.description ? `: ${clip(t.description, 160)}` : ''}`).join('\n');
@@ -330,6 +338,7 @@ export function buildSystem({ character = {}, traits = [], lore = [], spice = nu
       return away.length ? `NOT in the scene right now: ${away.join(', ')}. They cannot speak, act or be seen unless they actually arrive in this passage (then mark it with the CAST line).${onStage.length ? '' : ' No other named character is with the protagonist at the moment.'}` : ''; })(),
     `Protagonist traits (0 = absent, 10 = average, 20 = defining):\n${traitLines || '- none'}`,
     spice ? spiceRules(spice, lore) : '',
+    VOICES,
     `RULES:
 1. Continue the story as flowing prose, 3-6 paragraphs, then stop at a natural point where the protagonist could act. Never decide big choices for the protagonist.
 2. Let the traits colour how the protagonist thinks, feels and is treated.
@@ -442,11 +451,14 @@ export function chapterGuide(plan) {
   const lines = beats.map((b, i) => `${b.done ? '✓ happened' : i === next ? '→ NEXT' : '· later'}: ${b.text}`);
   const atClimax = next < 0;
   return `[Chapter plan — PRIVATE: never mention it, never show it, never call it a plan. It is the shape of this chapter, a mini-arc.\n` +
+    `${plan.arc ? `The story's main goal: ${clip(plan.arc, 300)}. ` : ''}${plan.link ? `This chapter's part in it: ${clip(plan.link, 300)}\n` : plan.arc ? '\n' : ''}` +
     `Chapter ${Number(plan.n) || 1}: "${clip(plan.title, 80)}". The protagonist's goal: ${clip(plan.goal, 240)}${plan.stakes ? ` (stakes: ${clip(plan.stakes, 200)})` : ''}.\n` +
+    `${plan.conflict ? `The conflict at its heart: ${clip(plan.conflict, 300)} — keep it alive in what people want, say and do.\n` : ''}` +
+    `${plan.twist ? `The twist (never hint at it early; plant only the fair small clues, then let it land at the turn): ${clip(plan.twist, 300)}\n` : ''}` +
     `${lines.join('\n')}\nMini-climax: ${clip(plan.climax, 300)}\n` +
     (atClimax
       ? 'Every planned event has happened: bring the chapter to its mini-climax now — the decisive moment where the goal is won, lost or knocked sideways. Build the tension to it and stop at the moment of decision so the player chooses; its result follows from what they do.'
-      : 'Steer toward the NEXT event within the next one to three passages, so it grows naturally out of what just happened (because of this… therefore…). Bring it about through the world and the other characters — what they want and do, what is revealed — never by taking control of the protagonist. If the player heads somewhere else, adapt the event to fit where they are: its purpose matters more than its exact form. Keep the protagonist always pushing toward the chapter goal, with tension rising a little each passage.') + ']';
+      : 'Steer toward the NEXT event within the next one to three passages, so it grows naturally out of what just happened (because of this… therefore…). Bring it about through the world and the other characters — what they want and do, what is revealed — never by taking control of the protagonist. If the player heads somewhere else, follow them — the story is what they do — and adapt the event to fit where they are: its purpose matters more than its exact form, and the chapter goal and the main goal stay in view (bring the pressure to them). Keep the tension rising a little each passage.') + ']';
 }
 
 export function buildMessages({ system, history = [], authorsNote, castNote = '', plan = '', scene = '', instruction, budget = 24000, reserve = 900 }) {
@@ -748,7 +760,7 @@ export function ledgerMessages({ protagonist, heroOutfit = '', cast = [], passag
       '"scene": set "new" to true only if this passage moves to a different place or jumps forward in time (a new scene, not the same conversation continuing); then give a short evocative "title" and list in "present" EVERY named character who is with the protagonist in the new scene (known or new). ' +
       '"here": go through every known character and list EVERY one who is still physically with the protagonist at the END of the passage (someone who walked out, was left behind or went elsewhere is not here; someone only on the phone, texting, remembered or talked about is not here; someone silent but still in the room is). ' +
       '"entered": known characters who arrive or are clearly present and active in this passage but were not marked in the scene. "left": characters who clearly leave, are sent away, or are no longer with the protagonist. ' +
-      `"new": named characters who appear for the first time and speak or act (never ${clip(protagonist, 60)}, never someone on the known list, never unnamed extras like "a guard"). For each: "here" = true if they are physically with ${clip(protagonist, 60)} at the END of the passage, false if only on the phone, texting, on a screen, talked about, or they already left; summary = 2-3 sentences on who they are, personality, and attitude toward ${clip(protagonist, 60)}; appearance = 2-3 sentences describing how they look (face, hair, eyes, build, height, how they dress, anything distinctive) — invent fitting details if the passage gives none; image_prompt = NovelAI tags starting with 1girl/1boy/1other then age range, build, hair, eyes, clothing; stats = 4-7 integers 0-10 that fit them, always including trust and hostility; keys = names/nicknames they are called. Use [] when nothing applies. ` +
+      `"new": named characters who appear for the first time and speak or act (never ${clip(protagonist, 60)}, never someone on the known list, never unnamed extras like "a guard"). For each: "here" = true if they are physically with ${clip(protagonist, 60)} at the END of the passage, false if only on the phone, texting, on a screen, talked about, or they already left; summary = 2-3 sentences on who they are, personality, and attitude toward ${clip(protagonist, 60)}; voice = 1-2 sentences on how they talk (tone, slang, rhythm, humour, a pet phrase or verbal tic) — make it distinctive; appearance = 2-3 sentences describing how they look (face, hair, eyes, build, height, how they dress, anything distinctive) — invent fitting details if the passage gives none; image_prompt = NovelAI tags starting with 1girl/1boy/1other then age range, build, hair, eyes, clothing; stats = 4-7 integers 0-10 that fit them, always including trust and hostility; keys = names/nicknames they are called. Use [] when nothing applies. ` +
       `"extras": [{"name": "how the passage refers to them, e.g. the barista, the tall stranger", "summary": "1 sentence: who they seem to be", "here": true|false}] — up to 3 UNNAMED people who speak or do something that matters in this passage (not crowds, not background), so the player can choose to make them real characters. Use [] when none. ` +
       `"texts": [{"from": "you" or a character's name, "to": "you" or a character's name, "text": "the exact words"}] — every text message, DM or chat message sent between ${clip(protagonist, 60)} and a character in this passage or in the protagonist's action (typed on a phone, not said aloud; a call is not a text). Use [] when there are none. ` +
       '"wearing": {"Name": "what they have on at the END of the passage, as short tags (e.g. white blouse, black pencil skirt, stockings) — or exactly \'nude\', \'underwear only\', \'topless\' or \'towel\'"} for the protagonist (key "you") and for every character whose clothing is described, changed, removed or put back on in this passage. ALSO correct the record: anyone on record as nude, underwear only, topless or towel who is clearly dressed again at the end of this passage — they got dressed, the scene moved to a new place or a new day, they are out in public, at work or school, or time has passed — gets their clothes back (give what they would be wearing). Only undress someone when the passage really says they take their clothes off or are naked; words like a naked blade, the naked eye, a strip of light or nude lipstick are not undressing. Leave out anyone whose clothes are not mentioned and whose record is still right.' +
@@ -783,7 +795,8 @@ export function sanitizeLedger(j, { cast = [], protagonist = '' } = {}) {
     if (!('trust' in stats)) stats.trust = 5;
     if (!('hostility' in stats)) stats.hostility = 2;
     const keys = [...new Set([name, ...name.split(/\s+/).filter((w) => w.length > 2), ...(Array.isArray(c.keys) ? c.keys : []).map((k) => clip(k, 40))].filter(Boolean))].slice(0, 8);
-    fresh.push({ name, present: !(c.here === false || c.here === 'false'), summary: clip(c.summary || `${name}.`, 1200), appearance: clip(c.appearance || '', 800), imagePrompt: clip(c.image_prompt || c.imagePrompt || '', 600), stats, keys });
+    const voice = clip(String(c.voice || c.speech || '').replace(/\s+/g, ' '), 400);
+    fresh.push({ name, present: !(c.here === false || c.here === 'false'), summary: clip(c.summary || `${name}.`, 1200), appearance: clip(c.appearance || '', 800), imagePrompt: clip(c.image_prompt || c.imagePrompt || '', 600), stats, keys, ...(voice ? { voice } : {}) });
     if (fresh.length >= 3) break;
   }
   let scene = null;
