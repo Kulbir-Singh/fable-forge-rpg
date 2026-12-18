@@ -2,6 +2,7 @@
 // modes: begin | act (player input) | continue | roll (resolve a roll the narrator asked for)
 // Server-side dice; rolls are HMAC-signed so a retry can reuse the same result but can't be faked.
 // Plaintext only passes through memory here (NovelAI must read it); nothing is logged or stored.
+import { varietyInstruction } from '../lib/variety.mjs';
 import { env, json, verifyUser, rollSecret, naiHeaders, naiChat, replyText } from '../lib/common.mjs';
 import { readScene, maskQuotes } from '../lib/scene.mjs';
 import { scrubWords, avoidInstruction } from '../../public/wordfilter.js';
@@ -148,6 +149,8 @@ export default async (req) => {
         ? `\n\nLength: about ${LENGTHS[length][2]} words. ${SHORT_PARAS}`
         : `\n\nLength: ${LENGTHS[length][0]}.`)
       + (STYLES[b.style] && !(b.style === 'steamy' && !spice) ? `\n\n${STYLES[b.style]}` : '')
+      + (b.variety === false ? '' : `\n\n${varietyInstruction(history.filter((h) => h.role === 'assistant').map((h) => String(h.text || '')).slice(-6),
+        { names: [b.character?.name, ...lore.map((l) => l.npc).filter(Boolean)].filter(Boolean) })}`)
       + (resumeOf ? `\n\nThe previous passage ran out of room and stopped here: "…${resumeOf.slice(-300)}". Carry on seamlessly from exactly that point — same scene, same moment, no recap and no repeated lines. Wrap it up in at most 1-2 short paragraphs and stop as soon as it's the protagonist's turn to act. Don't start anything new.` : '');
   const { messages, trimmed } = buildMessages({
     system, history, authorsNote, castNote: typeof b.castNote === 'string' ? b.castNote.slice(0, 2400) : '',
@@ -164,15 +167,19 @@ export default async (req) => {
     const left = Math.max(400, Math.min(ms, T0 + Number(env('TURN_BUDGET_MS', '25000')) - Date.now()));
     return typeof AbortSignal.any === 'function' ? AbortSignal.any([upstream.signal, AbortSignal.timeout(left)]) : upstream.signal;
   };
-  const ai = await naiChat({
+  // light penalties on repeated words keep the prose from looping; if NovelAI ever refuses them, ask again without
+  const narrate = (penalties) => naiChat({
     method: 'POST', signal: upstream.signal,
     headers: naiHeaders(),
     body: JSON.stringify({
       model: env('NOVELAI_MODEL', 'glm-4-6'),
       messages, stream: true, max_tokens: maxTokens,
-      temperature: Number(env('NOVELAI_TEMPERATURE', '0.75')), top_p: 0.95,
+      temperature: Number(env('NOVELAI_TEMPERATURE', '0.8')), top_p: 0.95,
+      ...(penalties ? { frequency_penalty: Number(env('NOVELAI_FREQ_PENALTY', '0.3')), presence_penalty: Number(env('NOVELAI_PRESENCE_PENALTY', '0.25')) } : {}),
     }),
   }, { priority: 3, tag: 'narrate' });
+  let ai = await narrate(true);
+  if (ai.status === 400 || ai.status === 422) ai = await narrate(false);
   if (!ai.ok || !ai.body) {
     const detail = (await ai.text()).slice(0, 400);
     return json({ error: `NovelAI error ${ai.status}`, detail }, 502);

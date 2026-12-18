@@ -1952,3 +1952,14 @@ test('🌡️ desire: at its peak an adult character makes a move; 👑 a partne
   // no message and not initiating: still refused
   assert.equal((await chapter(req('/api/chapter', 'good', { action: 'text', protagonist: 'Janice', character: { name: 'Mindy Knowles' } }))).status, 400);
 });
+
+test('the narrator gets the variety notes and repetition penalties (and still works if NovelAI refuses the penalties)', async () => {
+  const { default: turn } = await import('../netlify/functions/turn.mjs');
+  scripted = 'You step into the rain.'; calls = [];
+  const history = [{ role: 'assistant', text: 'Mindy leans against the doorframe. Her breath hitches.' }, { role: 'user', text: 'I wave.' }, { role: 'assistant', text: 'Mindy leans against the doorframe and her breath hitches again.' }];
+  await readEvents(await turn(req('/api/turn', 'good', { mode: 'continue', character: { name: 'Janice' }, lore: [], surpriseChance: 0, event: null, history })));
+  const body = JSON.parse(calls.find((c) => c.url.includes('chat')).opts.body);
+  const sent = body.messages.map((m) => m.content).join('\n');
+  assert.match(sent, /FRESH WRITING/); assert.match(sent, /mindy leans against the doorframe/i); assert.match(sent, /You've slipped into/);
+  assert.equal(body.frequency_penalty, 0.3); assert.equal(body.presence_penalty, 0.25); assert.equal(body.temperature, 0.8);
+});
