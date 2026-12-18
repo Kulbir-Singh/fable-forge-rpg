@@ -129,16 +129,25 @@ async function offscreen(b) {
 // ---------- 📱 phone: texting a character ----------
 // They answer like a real text thread: short, in their own voice, from wherever they are and whatever they're doing.
 // What a texting exchange leaves behind: one line the story remembers, and a small nudge to how they feel (±1 per stat).
-export function cleanTextMemory(j, { stats = {} } = {}) {
+export function cleanTextMemory(j, { stats = {}, traits = [] } = {}) {
   const v = j || {};
+  const you = {};
+  if (v.you && typeof v.you === 'object') for (const [k, x] of Object.entries(v.you)) {
+    const t = traits.find((n) => String(n).toLowerCase() === String(k).trim().toLowerCase());
+    const n = Math.round(Number(x));
+    if (t && Number.isFinite(n) && n && Object.keys(you).length < 2) you[t] = Math.max(-1, Math.min(1, n));
+  }
+  const wait = ['instant', 'quick', 'slow', 'busy', 'ignore'].includes(String(v.wait || '').toLowerCase()) ? String(v.wait).toLowerCase() : null;
+  const style = clip(String(v.style || '').replace(/\s+/g, ' ').trim(), 300);
   const moment = String(v.moment || '').replace(/\s+/g, ' ').trim();
   const shift = {};
   if (v.shift && typeof v.shift === 'object') for (const [k, x] of Object.entries(v.shift)) {
     const key = String(k).toLowerCase().replace(/\s+/g, '_');
     const n = Math.round(Number(x));
-    if (key in stats && Number.isFinite(n) && n) shift[key] = Math.max(-1, Math.min(1, n));
+    if (key in stats && Number.isFinite(n) && n && Object.keys(shift).length < 3) shift[key] = Math.max(-2, Math.min(2, n));
   }
-  return { ...(moment && !/^(null|none|nothing)\.?$/i.test(moment) ? { moment: clip(moment, 200) } : {}), ...(Object.keys(shift).length ? { shift } : {}) };
+  return { ...(moment && !/^(null|none|nothing)\.?$/i.test(moment) ? { moment: clip(moment, 200) } : {}), ...(Object.keys(shift).length ? { shift } : {}),
+    ...(Object.keys(you).length ? { you } : {}), ...(wait ? { wait } : {}), ...(style ? { style } : {}) };
 }
 export function cleanTexts(j, { name = '', you = '' } = {}) {
   const raw = Array.isArray(j?.replies) ? j.replies : typeof j?.reply === 'string' ? [j.reply] : [];
@@ -153,8 +162,9 @@ export function cleanTexts(j, { name = '', you = '' } = {}) {
       if (!name || who === low(name)) t = t.slice(pre[0].length);
     }
     if (!t || /^\[.*\]$/.test(t)) continue;
-    out.push(clip(t, 400));
-    if (out.length >= 3) break;
+    // one long block becomes bubbles: split on line breaks the way people hit send
+    for (const piece of t.split(/\n+/).map((x) => x.trim()).filter(Boolean)) { if (out.length < 6) out.push(clip(piece, 300)); }
+    if (out.length >= 6) break;
   }
   return out;
 }
@@ -181,7 +191,9 @@ async function texting(b) {
     `Asked for a photo, they decide in character — they can refuse, bargain, tease, or need coaxing. ${b.adult ? 'Never let them do or react warmly to anything on their turn-offs or limits; their turn-ons colour what they like seeing and what they choose to show. ' : ''}`;
   return naiJson({ tag: 'text', maxTokens: 500, temperature: 0.85, parse: looseJson,
     system: `You are ${name}, texting ${you} on your phone in an interactive story (${clip(b.genre, 60) || 'modern'}). Write ${name}'s reply exactly like a real text thread: ` +
-      'short messages (usually 1-2, at most 3, each one line or two), casual, in their own voice and vocabulary — slang, lowercase, emoji or typos only if it suits them. ' +
+      'REAL texting, not prose: several quick bubbles instead of one block — usually 1-4 bubbles, each mostly 1-12 words (a longer one only when they really have something to say). People split thoughts across bubbles, answer only part of what was asked, react first ("wait", "lol", "omg", "??", a single emoji) and then say more, trail off, correct themselves ("*their"), or send just "k" when that\'s them. No paragraphs, no stage directions, no formal full sentences unless that IS how they text. ' +
+      `How ${name} texts comes from their personality and traits — caps or lowercase, punctuation, emoji, abbreviations, how long and how fast, double-texting, dry one-word answers, rambling — ` +
+      (c.textStyle ? `and it's established: ${clip(c.textStyle, 300)} Keep to it. ` : `decide it now and describe it in "style" so it stays the same from now on. `) +
       `Stay true to who they are, what they want, how they feel about ${you} and what has happened between you; react to what ${you} actually wrote. You can ask things back, tease, dodge, make plans, or leave them on read with a single word if that's them. ` +
       `${b.present ? `${name} is in the same place as ${you} right now, so texting is a little odd — they might glance up, smirk or text back anyway. ` : `${name} is NOT with ${you}: answer from where they are and what they're doing.`} ` +
       (b.adult ? 'Both of you are adults; if the mood is flirty they can flirt, tease and be suggestive in text in their own way. ' : 'Keep it non-romantic and non-sexual. ') +
@@ -196,7 +208,10 @@ async function texting(b) {
       `Photos are taken by ${name} themselves${b.racy ? ' and can be as flirty or revealing as the thread has become (both adults)' : ', and stay tasteful — nothing sexual or revealing'}. ` +
       'Reply with JSON only: {"replies": ["message", "message"], "photo": null or "what the photo shows, 8-25 words, who is in it and how they pose", "voice": null or "the exact words of the voice message, 1-3 sentences", ' +
       `"moment": null or "ONE short past-tense line worth remembering for the story, naming both (a plan made, a promise, a confession, a fight, a secret, a photo sent and how it landed) — null for small talk", ` +
-      `"shift": {} or {"stat": 1 or -1} — only if this exchange really changed how ${name} feels (use the stat names given; at most 2)}. "replies" may be empty if a photo or voice message says it all.`,
+      `"shift": {} or {"stat": -2..2} — how this exchange changed how ${name} feels about ${you} (use the stat names given — e.g. trust, affection, attraction, tension — at most 3; 0 / {} for small talk), ` +
+      `"you": {} or {"Trait": 1 or -1} — only if ${you} showed a trait in what they wrote (use ${you}'s trait names given; at most 2), ` +
+      `"wait": "instant|quick|slow|busy|ignore" — how soon ${name} answers, from their personality, mood and what they're doing (ignore = leaves it on read: then "replies" is [])` +
+      `${c.textStyle ? '' : `, "style": "one sentence: how ${name} texts (caps, punctuation, emoji, length, speed, quirks)"`}}. "replies" may be empty if a photo or voice message says it all.`,
     user: `Who ${name} is: ${clip(c.about, 900) || '(little known)'}` +
       `${c.note ? `\nHow to play them: ${clip(c.note, 700)}` : ''}${c.speech ? `\nHow they talk: ${clip(c.speech, 600)}` : ''}` +
       `${c.feelings ? `\nToward ${you}: ${clip(c.feelings, 200)}` : ''}` +
@@ -204,6 +219,7 @@ async function texting(b) {
       `${traits.length ? `\nTheir traits (0-20, 10 = ordinary — write them true to these): ${traits.map(([k, v]) => `${clip(k, 30)} ${Math.max(0, Math.min(20, Number(v) || 10))}`).join(', ')}` : ''}` +
       `${b.adult && c.turnOns ? `\nInto: ${clip(c.turnOns, 300)}` : ''}${b.adult && c.turnOffs ? `\nTurn-offs: ${clip(c.turnOffs, 300)}` : ''}${b.adult && c.limits ? `\nHard limits: ${clip(c.limits, 300)}` : ''}` +
       `${moments.length ? `\nKey moments between you so far: ${moments.join('; ')}` : ''}` +
+      `${Array.isArray(b.yourTraits) && b.yourTraits.length ? `\n${you}'s traits (0-20): ${b.yourTraits.slice(0, 16).map((t) => `${clip(t?.name, 30)} ${Math.max(0, Math.min(20, Number(t?.value) || 10))}`).join(', ')}` : ''}` +
       `${chapters.length ? `\n\nThe story so far: ${chapters.join(' ')}` : ''}${facts.length ? `\nEstablished facts: ${facts.join('; ')}` : ''}` +
       `${c.lately ? `\nLately: ${clip(c.lately, 300)}` : ''}${c.where ? `\nRight now they're: ${clip(c.where, 200)}` : ''}` +
       `${b.story ? `\n\nWhat's happening in the story (${you}'s side): ${clip(b.story, 1500)}` : ''}` +
@@ -308,8 +324,9 @@ export default async (req) => {
     const replies = cleanTexts(r.value, { name: b.character?.name, you: b.protagonist }).map((x) => scrubWords(x, av));
     const media = cleanMedia(r.value);
     if (media.voice) media.voice = scrubWords(media.voice, av);
-    const mem = cleanTextMemory(r.value, { stats: b.character?.stats || {} });
+    const mem = cleanTextMemory(r.value, { stats: b.character?.stats || {}, traits: (Array.isArray(b.yourTraits) ? b.yourTraits : []).map((t) => t?.name).filter(Boolean) });
     if (mem.moment) mem.moment = scrubWords(mem.moment, av);
+    if (!replies.length && !media.photo && !media.voice && mem.wait === 'ignore' && !b.initiate) return json({ replies: [], ...mem }); // left on read
     return replies.length || media.photo || media.voice ? json({ replies, ...media, ...mem }) : json({ error: 'No reply came through — try again.' }, 502);
   }
   if (b.action === 'companion') {

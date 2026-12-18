@@ -324,6 +324,7 @@ function watchForUpdates() {
 }
 
 window.__ffdraw = () => draw(); // lets tests (and the console) force a redraw
+window.__ffnpc = (n) => { const e = npcs().find((x) => x.name.startsWith(n)); return e ? { name: e.name, stats: e.stats, kind: e.kind, shown: npcStats(e) } : null; }; // test hook
 function draw() {
   const story = !!(S.sb && S.session && S.key && S.char && S.tab === 'story');
   document.body.classList.toggle('storymode', story);
@@ -4402,7 +4403,7 @@ function worldNotes() {
   const got = inbox().filter((m) => n - (m.at || 0) <= 8).slice(-4).map((m) => `${m.kind === 'text' ? `a text from ${m.from}` : m.kind === 'call' ? `a call from ${m.from}` : m.kind === 'rumor' ? `word about ${m.from}` : `${m.from} is on the way here`}: "${fillNames(m.text, S.char.name, m.from)}"`);
   // 📱 recent texting (both sides), so the story remembers what was said
   for (const e of npcs()) {
-    const recent = (e.texts || []).filter((m) => n - (m.n ?? -99) <= 12).slice(-6);
+    const recent = (e.texts || []).filter((m) => m.from !== 'sys' && n - (m.n ?? -99) <= 12).slice(-6);
     if (recent.length) got.push(`texting with ${e.name}: ${recent.map((m) => `${m.from === 'you' ? 'you' : e.name.split(/\s+/)[0]}: ${m.photo ? `[sent a photo: ${m.photo}]` : m.voice ? `[voice message] "${fillNames(m.voice, S.char.name, e.name)}"` : `"${fillNames(m.text, S.char.name, e.name)}"`}`).join(' · ')}`);
   }
   return { ...(meanwhile.length ? { meanwhile } : {}), ...(got.length ? { inbox: got.slice(-6) } : {}) };
@@ -4475,9 +4476,11 @@ function textBody(fresh, extra = {}, skipT = null) {
       ...extra, avoid: avoidOpts(), present: !!fresh.present, adult: spicy() && isAdult(fresh) && youAdult(), racy: explicitPics() && isAdult(fresh) && youAdult(),
       story: [st.place && `at ${st.place}`, st.time, ...S.messages.filter((m) => m.role === 'narrator' && m.text).slice(-1).map((m) => fillNames(m.text, S.char.name).slice(-900))].filter(Boolean).join('. '),
       facts: storyFacts().slice(0, 15), chapters: (chronicle()?.chapters || []).slice(-3).map((c) => `${c.n}. ${c.title} — ${fillNames(c.summary || '', S.char.name)}`),
-      thread: phoneThread(fresh).filter((m) => m.t !== skipT).slice(-40).map((m) => ({ from: m.from, text: [m.photo ? `[sent a photo: ${m.photo}]` : m.voice ? `[voice message] ${m.voice}` : '', m.text || ''].filter(Boolean).join(' ') })),
+      ...(S.traits.length ? { yourTraits: S.traits.map((t) => ({ name: t.name, value: t.value })) } : {}),
+      thread: phoneThread(fresh).filter((m) => m.t !== skipT && m.from !== 'sys').slice(-40).map((m) => ({ from: m.from, text: [m.photo ? `[sent a photo: ${m.photo}]` : m.voice ? `[voice message] ${m.voice}` : '', m.text || ''].filter(Boolean).join(' ') })),
       character: { name: fresh.name, about: firstSentences(fillNames(fresh.text, S.char.name, fresh.name), 4), note: fresh.note ? fillNames(fresh.note, S.char.name, fresh.name) : '',
         speech: fresh.speech ? fillNames(fresh.speech, S.char.name, fresh.name).slice(0, 600) : '',
+        ...(fresh.textStyle ? { textStyle: fresh.textStyle } : {}),
         feelings: Object.entries(npcStats(fresh) || {}).filter(([, v]) => v >= 7 || v <= 2).map(([k, v]) => `${v >= 7 ? 'high' : 'little'} ${k.replace(/_/g, ' ')}`).join(', '),
         lately: (fresh.offlog || []).slice(-2).map((x) => fillNames(x.did, S.char.name, fresh.name)).join('; '),
         where: fresh.present ? 'right here with them' : (fresh.agenda || ''),
@@ -4486,63 +4489,86 @@ function textBody(fresh, extra = {}, skipT = null) {
         moments: (fresh.moments || []).slice(-10).map((m) => fillNames(m.text, S.char.name, fresh.name)) } };
 }
 // their replies land one by one, like real texts; then any photo/voice, a remembered moment and a nudge to how they feel
+// Their side of the conversation, paced like a real person: your message is Delivered, then Read, then they start
+// typing; each bubble takes about as long to type as it is long, with small pauses between. How soon they answer comes
+// from their personality and mood (instant … busy … left on read). Then what it changed: how they feel about you, and
+// your own traits — shown as a small line in the thread.
+const WAIT_MS = { instant: [600, 1400], quick: [1800, 4200], slow: [5500, 10000], busy: [11000, 18000], ignore: [0, 0] };
+const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
+const between = ([a, b]) => a + Math.random() * (b - a);
 async function receiveTexts(e, j, n) {
-    // replies land one by one, like real texts
-  for (const [i, r] of j.replies.entries()) {
-    await new Promise((ok) => setTimeout(ok, i ? 700 + Math.min(1600, r.length * 25) : 300));
-    const cur = npcs().find((x) => x.name === e.name); if (!cur) break;
+  const isOpen = () => S.sheet?.type === 'phone' && S.sheet.with === e.name;
+  const setSh = (patch) => { if (isOpen()) { Object.assign(S.sheet, patch); draw(); scrollThread(); } };
+  const add = async (item) => {
+    const cur = npcs().find((x) => x.name === e.name); if (!cur) return;
     const { id, ...rest } = cur;
-    const open = S.sheet?.type === 'phone' && S.sheet.with === e.name;
-    await persistLore({ id, ...rest, texts: [...(cur.texts || []), { from: 'them', text: r, t: Date.now(), n }].slice(-80), ...(open ? { textsRead: Date.now() + 1 } : {}) });
-    if (!open) S.notice = `📱 ${e.name.split(/\s+/)[0]}: “${r.slice(0, 80)}”`;
-    draw(); scrollThread();
+    await persistLore({ id, ...rest, texts: [...(cur.texts || []), item].slice(-80), ...(isOpen() ? { textsRead: item.t + 1 } : {}) });
+  };
+  // the way they text, decided once and kept
+  if (j.style && !e.textStyle) { const cur = npcs().find((x) => x.name === e.name); if (cur) { const { id, ...rest } = cur; await persistLore({ id, ...rest, textStyle: j.style }).catch(() => {}); } }
+  const wait = j.wait || 'quick';
+  const anything = j.replies.length || j.photo || j.voice;
+  if (!j.initiated) {
+    setSh({ status: 'delivered' });
+    await sleep(wait === 'instant' ? 500 : between([900, 2000]));
+    setSh({ status: 'read' });
   }
-  // what this exchange leaves behind: a moment the story remembers, and a small change in how they feel
-  if (j.moment || j.shift) {
-    const cur = npcs().find((x) => x.name === e.name);
-    if (cur) {
-      const { id, ...rest } = cur, patch = {};
-      if (j.moment) patch.moments = [...(cur.moments || []), { ch: (chronicle()?.chapters || []).length + 1, text: `📱 ${j.moment}`, src: 'text' }].slice(-16);
-      if (j.shift && npcStats(cur)) {
-        const st = { ...npcStats(cur) }; let moved = false;
-        for (const [k, v] of Object.entries(j.shift)) if (k in st) { st[k] = Math.max(0, Math.min(10, Number(st[k]) + Math.sign(v))); moved = true; }
-        if (moved) patch.stats = st;
-      }
-      await persistLore({ id, ...rest, ...patch }).catch(() => {});
-    }
+  if (anything) await sleep(between(WAIT_MS[wait] || WAIT_MS.quick));
+  for (const r of j.replies) {
+    setSh({ typing: true, status: null });
+    await sleep(Math.max(700, Math.min(4200, r.length * 55)) * (0.8 + Math.random() * 0.4));
+    await add({ from: 'them', text: r, t: Date.now(), n });
+    if (!isOpen()) S.notice = `📱 ${e.name.split(/\s+/)[0]}: “${r.slice(0, 80)}”`;
+    setSh({ typing: false }); draw(); scrollThread();
+    await sleep(between([250, 900]));
   }
   if (j.voice || j.photo) {
-    await new Promise((ok) => setTimeout(ok, 600));
-    const cur = npcs().find((x) => x.name === e.name);
-    if (cur) {
-      const item = j.voice ? { from: 'them', voice: j.voice, t: Date.now(), n } : { from: 'them', photo: j.photo, t: Date.now(), n, pending: true };
-      const { id, ...rest } = cur;
-      const open = S.sheet?.type === 'phone' && S.sheet.with === e.name;
-      await persistLore({ id, ...rest, texts: [...(cur.texts || []), item].slice(-80), ...(open ? { textsRead: item.t + 1 } : {}) });
-      if (!open) S.notice = `📱 ${e.name.split(/\s+/)[0]} sent ${j.voice ? 'a voice message' : 'a photo'}`;
-      draw(); scrollThread();
-      if (j.photo) paintTextPhoto(e.name, item.t, j.photo); // in the background; the bubble shows "sending a photo…"
-      if (j.voice) prepareVoice(j.voice, e.name);
-    }
+    setSh({ typing: true });
+    await sleep(between([1200, 2600]));
+    const item = j.voice ? { from: 'them', voice: j.voice, t: Date.now(), n } : { from: 'them', photo: j.photo, t: Date.now(), n, pending: true };
+    await add(item);
+    if (!isOpen()) S.notice = `📱 ${e.name.split(/\s+/)[0]} sent ${j.voice ? 'a voice message' : 'a photo'}`;
+    setSh({ typing: false }); draw(); scrollThread();
+    if (j.photo) paintTextPhoto(e.name, item.t, j.photo); // in the background; the bubble shows "sending a photo…"
+    if (j.voice) prepareVoice(j.voice, e.name);
   }
+  // what this exchange changed: a moment the story remembers, how they feel about you, and your own traits
+  const changes = {};
+  if (Object.keys(j.shift || {}).length) { // someone with no relationship stats yet gets the starting ones, so the chat can move them
+    const cur = npcs().find((x) => x.name === e.name);
+    if (cur && !cur.stats) { const { id, ...rest } = cur; await persistLore({ id, ...rest, stats: { ...DEFAULT_NPC_STATS } }).catch(() => {}); }
+  }
+  for (const [k, v] of Object.entries(j.shift || {})) changes[`${e.name} · ${k}`] = v;
+  for (const [k, v] of Object.entries(j.you || {})) changes[k] = v;
+  let applied = {};
+  if (Object.keys(changes).length) applied = await applyTraitChanges(changes, +1).catch(() => ({}));
+  if (j.moment) {
+    const cur = npcs().find((x) => x.name === e.name);
+    if (cur) { const { id, ...rest } = cur; await persistLore({ id, ...rest, moments: [...(cur.moments || []), { ch: (chronicle()?.chapters || []).length + 1, text: `📱 ${j.moment}`, src: 'text' }].slice(-16) }).catch(() => {}); }
+  }
+  const first = e.name.split(/\s+/)[0];
+  const parts = Object.entries(applied).map(([k, v]) => `${k.includes(' · ') ? `${first} · ${k.split(' · ')[1].replace(/_/g, ' ')}` : `You · ${k}`} ${v > 0 ? '+' : ''}${v}`);
+  if (parts.length) await add({ from: 'sys', text: parts.join('   '), t: Date.now(), n });
+  if (!anything && wait === 'ignore') setSh({ status: 'read' }); // left on read
+  draw(); scrollThread();
 }
 async function sendText(pic = null) {
   const sh = S.sheet, e = npcs().find((x) => x.name === sh?.with);
-  const text = (val('phonemsg') || '').trim(); if (!e || (!text && !pic) || sh.typing) return;
+  const text = (val('phonemsg') || '').trim(); if (!e || (!text && !pic) || sh.typing || sh.waiting) return;
   const charId = S.char.id, n = narratorCount();
   if (pic && typeof pic.desc !== 'string') pic = null; // only a real picture, never a stray event
   const mine = { from: 'you', text: text.slice(0, 600), t: Date.now(), n, ...(pic ? { photo: pic.desc.slice(0, 400), image: pic.image } : {}) };
   try {
     { const { id, ...rest } = e; await persistLore({ id, ...rest, texts: [...(e.texts || []), mine].slice(-80), textsRead: Date.now() }); }
-    sh.typing = true; sh.draft = ''; draw(); scrollThread();
+    sh.waiting = true; sh.status = 'sent'; sh.draft = ''; { const box = document.getElementById('phonemsg'); if (box) { box.value = ''; box.dispatchEvent(new Event('input')); } } draw(); scrollThread();
     const fresh = npcs().find((x) => x.name === e.name);
     const res = await aiFetch('/api/chapter', { method: 'POST', headers: authHeaders(), body: JSON.stringify(textBody(fresh, { message: mine.text, ...(pic ? { photo: mine.photo } : {}) }, mine.t)) });
     const j = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(j.error || `Error ${res.status}`);
     if (S.char?.id !== charId) return;
     await receiveTexts(e, j, n);
-  } catch (err) { fail(err); }
-  finally { if (S.sheet?.type === 'phone') S.sheet.typing = false; draw(); scrollThread(); }
+  } catch (err) { fail(err); if (S.sheet?.type === 'phone') S.sheet.status = null; }
+  finally { if (S.sheet?.type === 'phone') { S.sheet.typing = false; S.sheet.waiting = false; } draw(); scrollThread(); }
 }
 // 🌙 Late-night texts: after 9 pm (your time), a character whose desire for you is up texts first — a "u up?", a callback,
 // a tease, maybe a photo; bolder the higher their 🌡️ desire. At most one every 2 hours per story, only from someone
@@ -4567,7 +4593,7 @@ async function maybeLateText({ force = false } = {}) {
     const res = await aiFetch('/api/chapter', { method: 'POST', headers: authHeaders(), body: JSON.stringify(textBody(e, { initiate: true, when: `${when} at night`, desire: desireOf(e) })) });
     const j = await res.json().catch(() => ({}));
     if (!res.ok || S.char?.id !== charId) return;
-    await receiveTexts(e, j, n);
+    await receiveTexts(e, { ...j, initiated: true }, n);
   } catch {} finally { lateBusy = false; }
 }
 setInterval(() => maybeLateText().catch(() => {}), 12 * 60e3);
@@ -4621,6 +4647,7 @@ function prepareVoice(text, who) {
 }
 const voiceSecs = (t) => Math.max(2, Math.round(String(t).split(/\s+/).length / 2.6));
 function textBubble(m, e) {
+  if (m.from === 'sys') return h('div', { class: 'txtsys' }, m.text);
   if (m.voice) return h('div', { class: 'txt them voicemsg' },
     h('button', { class: 'vplay', 'aria-label': 'Play voice message', onclick: () => readAloud(m.voice, { only: e.name }) }, '▶'),
     h('span', { class: 'vwave' }, '▁▃▅▂▆▃▁▄▂▅'), h('span', { class: 'small muted' }, `0:${String(voiceSecs(m.voice)).padStart(2, '0')}`),
@@ -4849,7 +4876,7 @@ async function saveCompanion(data) {
 let companionBusy = false;
 function companionPayload(kind, said, extra = {}) {
   const d = companionData(), you = S.char.name;
-  const texts = npcs().flatMap((e) => (e.texts || []).slice(-3).map((t) => ({ t: t.t || 0, line: `${t.from === 'you' ? `${you} → ${e.name}` : `${e.name} → ${you}`}: ${t.text || (t.photo ? `[photo: ${t.photo}]` : t.voice ? `[voice: ${t.voice}]` : '')}` })))
+  const texts = npcs().flatMap((e) => (e.texts || []).filter((t) => t.from !== 'sys').slice(-3).map((t) => ({ t: t.t || 0, line: `${t.from === 'you' ? `${you} → ${e.name}` : `${e.name} → ${you}`}: ${t.text || (t.photo ? `[photo: ${t.photo}]` : t.voice ? `[voice: ${t.voice}]` : '')}` })))
     .sort((a, b) => a.t - b.t).slice(-8).map((x) => x.line);
   return {
     action: 'companion', kind, said, protagonist: you, ...extra,
@@ -5049,7 +5076,7 @@ function scrollThread() { setTimeout(() => { const t = document.querySelector('.
 function phoneSheet() {
   const sh = S.sheet, e = sh.with ? npcs().find((x) => x.name === sh.with) : null;
   if (!e) {
-    const people = [...npcs()].map((x) => ({ x, last: phoneThread(x).at(-1) })).sort((a, b) => (b.last?.t || 0) - (a.last?.t || 0));
+    const people = [...npcs()].map((x) => ({ x, last: phoneThread(x).filter((m) => m.from !== 'sys').at(-1) })).sort((a, b) => (b.last?.t || 0) - (a.last?.t || 0));
     return sheet('📱 Phone',
       people.length ? h('div', { class: 'contacts' }, ...people.map(({ x, last }) => h('button', { class: 'contact', onclick: () => openPhone(x.name) },
         face(x.name), h('div', { class: 'grow' }, h('div', { class: 'row' }, h('strong', {}, x.name), x.present ? h('span', { class: 'muted small' }, ' · here') : null,
@@ -5067,15 +5094,16 @@ function phoneSheet() {
     h('div', { class: 'phonethread' },
       thread.length ? thread.map((m) => textBubble(m, e))
         : h('p', { class: 'muted small center' }, `Say hi to ${first}.`),
+      sh.status && thread.at(-1)?.from === 'you' && !sh.typing ? h('div', { class: 'txtstatus' }, { sent: 'Sent', delivered: 'Delivered', read: 'Read' }[sh.status] || '') : null,
       sh.typing ? h('div', { class: 'txt them typing' }, h('span', {}), h('span', {}), h('span', {})) : null),
     sh.attach ? null : h('div', { class: 'chips phoneasks' }, ...['📸 Send me a pic?', '🎤 Send a voice message?', 'What are you up to?'].map((q) =>
-      h('button', { class: 'chip pick', disabled: !!sh.typing, onclick: () => { const t = document.getElementById('phonemsg'); if (t) { t.value = q.replace(/^\S+\s/, ''); sh.draft = t.value; } sendText(); } }, q))),
+      h('button', { class: 'chip pick', disabled: !!(sh.typing || sh.waiting), onclick: () => { const t = document.getElementById('phonemsg'); if (t) { t.value = q.replace(/^\S+\s/, ''); sh.draft = t.value; } sendText(); } }, q))),
     sh.attach ? attachPanel(e) : null,
     h('div', { class: 'row phonecompose' },
       h('button', { class: 'ghost attachbtn', disabled: !!sh.typing, 'aria-label': 'Send a picture', onclick: () => { sh.attach = sh.attach ? null : { mode: 'menu' }; draw(); } }, '📎'),
       h('textarea', { id: 'phonemsg', rows: 1, value: sh.draft || '', placeholder: `Text ${first}…`, oninput: (ev) => { sh.draft = ev.target.value; },
         onkeydown: (ev) => { if (ev.key === 'Enter' && !ev.shiftKey) { ev.preventDefault(); sendText(); } } }),
-      h('button', { disabled: !!sh.typing, onclick: () => sendText(), 'aria-label': 'Send text' }, '➤')),
+      h('button', { disabled: !!(sh.typing || sh.waiting), onclick: () => sendText(), 'aria-label': 'Send text' }, '➤')),
     h('p', { class: 'muted small' }, 'The narrator knows what you text. Texting doesn’t move the story on by itself.'));
 }
 function inboxSheet() {

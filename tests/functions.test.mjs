@@ -1800,7 +1800,7 @@ test('phone: the character remembers (moments, facts, chapters, traits, feelings
       moments: ['Jake promised to walk Mindy home after the party'] } }));
   const j = await r.json();
   assert.equal(j.moment, 'Jake sent Mindy a selfie in the red dress; she got flustered and saved it.');
-  assert.deepEqual(j.shift, { attraction: 1, trust: 1 }); // clamped to ±1, unknown stats dropped
+  assert.deepEqual(j.shift, { attraction: 2, trust: 1 }); // clamped to ±2, unknown stats dropped
   const sys = globalThis.textAsked[0].content, user = globalThis.textAsked[1].content;
   assert.match(sys, /Photos follow who Mindy Lee is/); assert.match(sys, /shy or reserved gets flustered/); assert.match(sys, /can refuse, bargain, tease/);
   assert.match(sys, /turn-offs or limits/); assert.match(sys, /remembers/); assert.match(sys, /"moment"/);
@@ -1962,4 +1962,30 @@ test('the narrator gets the variety notes and repetition penalties (and still wo
   const sent = body.messages.map((m) => m.content).join('\n');
   assert.match(sent, /FRESH WRITING/); assert.match(sent, /mindy leans against the doorframe/i); assert.match(sent, /You've slipped into/);
   assert.equal(body.frequency_penalty, 0.3); assert.equal(body.presence_penalty, 0.25); assert.equal(body.temperature, 0.8);
+});
+
+test('📱 real texting: quick bubbles in their own style (kept once decided), how soon they answer, left on read, and effects on both of you', async () => {
+  const { default: chapter, cleanTexts, cleanTextMemory } = await import('../netlify/functions/chapter.mjs');
+  globalThis.textReply = { replies: ['wait', 'WAIT\nyou actually came??', 'ok ok im coming down 🏃‍♀️'], wait: 'instant', style: 'All caps when excited, lots of emoji, double-texts constantly.',
+    shift: { affection: 3, trust: 1, tension: 1, attraction: 1 }, you: { Charm: 2, Courage: 1, Luck: 1 } };
+  const r = await chapter(req('/api/chapter', 'good', { action: 'text', message: 'outside ur place', protagonist: 'Jake', adult: true,
+    yourTraits: [{ name: 'Charm', value: 11 }, { name: 'Courage', value: 9 }], character: { name: 'Mindy Lee', stats: { affection: 5, trust: 5, tension: 2, attraction: 4 } } }));
+  const j = await r.json();
+  assert.deepEqual(j.replies, ['wait', 'WAIT', 'you actually came??', 'ok ok im coming down 🏃‍♀️']); // a block becomes bubbles
+  assert.equal(j.wait, 'instant'); assert.equal(j.style, 'All caps when excited, lots of emoji, double-texts constantly.');
+  assert.deepEqual(j.shift, { affection: 2, trust: 1, tension: 1 }); // at most 3, ±2
+  assert.deepEqual(j.you, { Charm: 1, Courage: 1 }); // only your real traits, ±1, at most 2
+  const sys = globalThis.textAsked[0].content, user = globalThis.textAsked[1].content;
+  assert.match(sys, /REAL texting, not prose/); assert.match(sys, /decide it now and describe it in "style"/); assert.match(sys, /"wait": "instant\|quick\|slow\|busy\|ignore"/);
+  assert.match(user, /Jake's traits \(0-20\): Charm 11, Courage 9/);
+  // once decided, the style is kept
+  await chapter(req('/api/chapter', 'good', { action: 'text', message: 'hey', protagonist: 'Jake', character: { name: 'Mindy Lee', textStyle: 'dry, lowercase, never uses emoji' } }));
+  assert.match(globalThis.textAsked[0].content, /it's established: dry, lowercase, never uses emoji Keep to it/); assert.doesNotMatch(globalThis.textAsked[0].content, /"style":/);
+  // left on read
+  globalThis.textReply = { replies: [], wait: 'ignore' };
+  const read = await chapter(req('/api/chapter', 'good', { action: 'text', message: 'u mad?', protagonist: 'Jake', character: { name: 'Mindy Lee' } }));
+  assert.equal(read.status, 200); assert.deepEqual(await read.json(), { replies: [], wait: 'ignore' });
+  assert.equal(cleanTexts({ replies: Array(9).fill('ok') }).length, 6);
+  assert.deepEqual(cleanTextMemory({ wait: 'whenever' }), {});
+  globalThis.textReply = null;
 });
