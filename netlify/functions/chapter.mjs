@@ -189,6 +189,8 @@ async function texting(b) {
       'Never narrate, never describe actions in asterisks, never speak for ' + you + '. ' +
       `${name} remembers: everything in the thread, the key moments between you, and what happened in the story — stay consistent with all of it, bring earlier things up when it's natural (a plan you made, a photo from before, something said in person), and never contradict it. ` +
       picRule +
+      (b.initiate ? `${name} texts ${you} FIRST, unprompted — it's ${clip(b.when, 40) || 'late at night'} and ${you} is on their mind. Start the conversation the way ${name} would: a callback to something between you, a "u up?", a tease, a confession, a question, or a photo. ` +
+        (b.adult ? `How bold they are follows their desire for ${you} (${Math.max(0, Math.min(100, Math.round(Number(b.desire) || 0)))}/100) and their personality: low = a sweet or playful check-in, middle = flirting and teasing, high = openly wanting ${you}, suggestive, maybe a revealing photo — in their own voice and style; never past their limits. ` : 'Keep it friendly and non-romantic. ') : '') +
       (sent ? `${you} just sent you a photo — you can see it (it's described in [brackets]). React to what's actually in it, the way ${name} would: notice details, tease, compliment, ask about it, or play it cool${b.adult ? '' : ', and keep it friendly and non-romantic'}. ` : '') +
       `They can also send ONE photo or ONE voice message with the reply — a photo when ${you} asks for one or it naturally fits (a selfie, where they are, what they're wearing, something they want to show), a voice message when they'd rather talk (teasing, emotional, a long story, they're busy) — but most replies are just text. ` +
       `Photos are taken by ${name} themselves${b.racy ? ' and can be as flirty or revealing as the thread has become (both adults)' : ', and stay tasteful — nothing sexual or revealing'}. ` +
@@ -205,7 +207,7 @@ async function texting(b) {
       `${chapters.length ? `\n\nThe story so far: ${chapters.join(' ')}` : ''}${facts.length ? `\nEstablished facts: ${facts.join('; ')}` : ''}` +
       `${c.lately ? `\nLately: ${clip(c.lately, 300)}` : ''}${c.where ? `\nRight now they're: ${clip(c.where, 200)}` : ''}` +
       `${b.story ? `\n\nWhat's happening in the story (${you}'s side): ${clip(b.story, 1500)}` : ''}` +
-      `${thread ? `\n\nThe thread so far:\n${thread}` : ''}\n\n${sent ? `${you}: [sends a photo: ${sent}]\n` : ''}${said ? `${you}: ${clip(said, 600)}\n` : ''}\nJSON: /nothink` });
+      `${thread ? `\n\nThe thread so far:\n${thread}` : ''}\n\n${sent ? `${you}: [sends a photo: ${sent}]\n` : ''}${said ? `${you}: ${clip(said, 600)}\n` : ''}${b.initiate ? `(${name} texts first now.)\n` : ''}\nJSON: /nothink` });
 }
 
 // ---------- "Previously on…" ----------
@@ -297,7 +299,7 @@ export default async (req) => {
     return json(cleanOffscreen(r.value, (b.characters || []).map((c) => String(c?.name || '')).filter(Boolean), { allowContact: !b.noContact }));
   }
   if (b.action === 'text') {
-    if (!String(b.message || '').trim() && !String(b.photo || '').trim()) return json({ error: 'Write a message first.' }, 400);
+    if (!b.initiate && !String(b.message || '').trim() && !String(b.photo || '').trim()) return json({ error: 'Write a message first.' }, 400);
     // a revealing photo only ever goes to an adult, with spicy on
     if (b.photo && !b.adult && revealing(b.photo)) return json({ error: `That photo can’t be sent to ${clip(b.character?.name, 60) || 'them'} — keep it fully clothed.` }, 400);
     const r = await texting(b);

@@ -67,6 +67,10 @@ export default async (req) => {
   // an intimate moment in progress (adults only — checked against their ages)
   const momentOn = !!(spice && spice.heat !== 'fade' && b.moment && Array.isArray(b.moment.with));
   const partners = momentOn ? b.moment.with.map((n) => lore.find((l) => l.npc && l.npc.toLowerCase() === String(n).toLowerCase())).filter((l) => l && isAdult(l)) : [];
+  // 🌡️ desire at its peak: this character makes a move (adults only, spicy on)
+  const mover = spice && b.makeMove ? lore.find((l) => l.npc && l.npc.toLowerCase() === String(b.makeMove).toLowerCase() && isAdult(l)) : null;
+  // 👑 in the moment: a partner takes the lead
+  const leader = momentOn && b.moment?.lead ? partners.find((l) => l.npc.toLowerCase() === String(b.moment.lead).toLowerCase()) : null;
   if (mode === 'act' && !String(input).trim()) return json({ error: 'Write an action first' }, 400);
 
   const secret = rollSecret();
@@ -138,6 +142,8 @@ export default async (req) => {
   const instruction = mode === 'dream' ? dreamInstruction(b.dreamOf ? String(b.dreamOf).slice(0, 80) : '')
     : instructionFor({ mode, input, roll, event: eventDetail || event, talkTo, talkAway, introduce, involved }) + (pace ? `\n\n${PACE[pace]}` : '')
       + (momentOn ? `\n\n${momentInstruction({ ...b.moment, roll: roll && (partners.length ? roll.outcome : null) }, lore)}`.trimEnd() : '')
+      + (mover ? `\n\n${mover.npc}'s desire for the protagonist has hit its peak — they can't hold back any longer. In this passage ${mover.npc} makes a move, in their own style (how dominant they are, what they're into): a bold kiss, pulling the protagonist close, a whispered invitation, a hand that lingers. Make it charged and specific — then stop and leave the protagonist room to answer: welcome it, slow it down, or turn it down (a "no" is respected).` : '')
+      + (leader ? `\n\n${leader.npc} takes the lead now: THEY decide what happens next and guide the protagonist — what they want, how they want it, at their pace, true to their dominance and turn-ons (never past their or the protagonist's limits). Show their confidence (or nervous boldness) in what they say and do, and check in naturally.` : '')
       + (mode === 'dream' ? '' : b.paragraphs === 'short'
         ? `\n\nLength: about ${LENGTHS[length][2]} words. ${SHORT_PARAS}`
         : `\n\nLength: ${LENGTHS[length][0]}.`)

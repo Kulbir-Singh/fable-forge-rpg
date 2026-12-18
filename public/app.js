@@ -87,6 +87,8 @@ const settings = {
   set deviceNarrator(v) { try { localStorage.setItem('ff_devnarr', v); } catch {} },
   get newChars() { try { return localStorage.getItem('ff_newchars') || 'auto'; } catch { return 'auto'; } },
   set newChars(v) { try { localStorage.setItem('ff_newchars', v); } catch {} },
+  get lateTexts() { try { return localStorage.getItem('ff_latetexts') !== '0'; } catch { return true; } },
+  set lateTexts(v) { try { localStorage.setItem('ff_latetexts', v ? '1' : '0'); } catch {} },
   get companion() { try { return localStorage.getItem('ff_companion') !== '0'; } catch { return true; } },
   set companion(v) { try { localStorage.setItem('ff_companion', v ? '1' : '0'); } catch {} },
   get avoidGod() { try { return localStorage.getItem('ff_avoidgod') !== '0'; } catch { return true; } },
@@ -945,6 +947,7 @@ async function openCharacter(c) {
   S.keepIntro = false;
   S.busy = true; S.char = { ...c }; S.tab = 'story'; S.editing = null; S.error = ''; draw();
   if (!resumeAnimJobs.done) { resumeAnimJobs.done = true; setTimeout(resumeAnimJobs, 1500); }
+  setTimeout(() => maybeLateText().catch(() => {}), 15000);
   try {
     const q = (t, order = 'created_at') => S.sb.from(t).select('*').eq('character_id', c.id).order(order);
     const [t, m, d, l, im] = await Promise.all([q('traits'), q('messages'), q('decisions'), q('lore_entries'),
@@ -1707,6 +1710,8 @@ async function runTurn(mode, opts = {}) {
     playerMsg = { role: 'player', text: playerText, meta: { mode: 'player', kind: mode === 'roll' ? 'approach' : opts.talkTo ? 'talk' : 'act', talkTo: opts.talkTo }, pending: true };
     S.messages.push(playerMsg);
   }
+  const mover = mode !== 'dream' && mode !== 'begin' ? readyToMove() : null;
+  if (mover) { S.notice = `🌡️ ${mover.name.split(/\s+/)[0]} can’t hold back any longer…`; const { id, ...rest } = mover; persistLore({ id, ...rest, movedAt: narratorCount() }).catch(() => {}); }
   S.live = { raw: '', roll: null, event: null };
   S.abort = new AbortController();
   S.reading = true;
@@ -1722,6 +1727,7 @@ async function runTurn(mode, opts = {}) {
           mode, input, request: opts.request, fixedRoll: opts.fixedRoll, talkTo: opts.talkTo,
           surpriseChance: settings.surprise, noSurprise: !!opts.noSurprise, facts: storyFacts(), naturalBreak: naturalBreak(), continuity: settings.continuity, avoid: avoidOpts(),
           ...(settings.chapters && chronicle()?.plan && mode !== 'dream' ? { chapterPlan: { ...chronicle().plan, arc: chronicle().arc || '' } } : {}),
+          ...(mover ? { makeMove: mover.name } : {}),
           trackCast: settings.trackCast, cast: npcs().map((l) => ({ name: l.name, present: !!l.present || (opts.introduce || []).includes(l.name),
             sex: guessSex(l.imagePrompt, l.text), keys: (l.keys || []).filter((k) => k && k.toLowerCase() !== l.name.toLowerCase()).slice(0, 5), ...(sendOutfit(l.outfit) ? { outfit: l.outfit } : {}) })),
           ...('event' in opts ? { event: opts.event, ...(opts.eventDetail ? { eventDetail: opts.eventDetail } : {}) } : {}),
@@ -1739,7 +1745,7 @@ async function runTurn(mode, opts = {}) {
           ...(opts.pace ? { pace: opts.pace } : {}), length: settings.passageLength, paragraphs: settings.paragraphs, style: storyStyle(), ...(hasCharm() && (mode === 'act' || mode === 'roll') ? { luck: true } : {}), ...(opts.resume ? { resume: String(opts.resume).slice(-1500) } : {}), ...(mode === 'dream' ? { dreamOf: opts.dreamOf || '' } : {}),
           ...(S.moment && spicy() && mode !== 'dream' ? { moment: { with: S.moment.with, focus: S.moment.focus, mood: S.moment.mood, thoughts: !!S.moment.thoughts,
             stage: S.moment.stage, dice: S.moment.dice !== false, surprise: S.moment.surprise ?? 25,
-            ...(opts.step ? { step: opts.step } : {}), ...(opts.into ? { into: opts.into } : {}) } } : {}),
+            ...(opts.step ? { step: opts.step } : {}), ...(opts.into ? { into: opts.into } : {}), ...(opts.lead ? { lead: opts.lead } : {}) } } : {}),
         }),
       });
       if (!res.ok) { const j = await res.json().catch(() => ({})); throw new Error((j.error || `Error ${res.status}`) + (j.detail ? ` — ${j.detail}` : '')); }
@@ -4081,6 +4087,15 @@ function achievementsList() {
 
 // ---------- "In the moment": opens by itself when an intimate scene is under way (adults only) ----------
 const presentAdults = () => npcs().filter((l) => l.present && isAdult(l));
+// 🌡️ desire (0-100): their tension (the spark that builds with flirting, teasing, outfits…) plus some of their attraction
+const desireOf = (e) => { const st = npcStats(e) || {}; return Math.round(Math.max(0, Math.min(100, (Number(st.tension) || 0) * 7 + (Number(st.attraction) || 0) * 3))); };
+const desireOn = (e) => spicy() && youAdult() && isAdult(e);
+const heatLabel = (d) => d >= 90 ? 'can’t hold back' : d >= 70 ? 'burning' : d >= 50 ? 'heated' : d >= 30 ? 'warming' : 'cool';
+// someone whose desire has peaked makes a move (not more than once every 8 passages each)
+function readyToMove() {
+  if (S.moment || !spicy() || !youAdult()) return null;
+  return presentAdults().filter((e) => ((Number(npcStats(e)?.tension) || 0) >= 10 || desireOf(e) >= 90) && narratorCount() - (e.movedAt ?? -99) >= 8).sort((a, b) => desireOf(b) - desireOf(a))[0] || null;
+}
 const MOMENT_STAGES = [['building', 'Building'], ['heated', 'Heated'], ['peak', 'Peak'], ['afterglow', 'Afterglow']];
 const INTIMATE_CUES = /\b(kiss(?:es|ed|ing)?|moan(?:s|ed|ing)?|gasp(?:s|ed)?|undress\w*|unbutton\w*|naked|bare (?:skin|chest|shoulders)|her breasts?|his chest|thighs?|straddl\w*|arch(?:es|ed)? (?:her|his|your) back|between (?:her|his|your) legs|thrust\w*|climax\w*|pleasure|desire|aroused|bed(?:room)?|sheets|lips (?:find|on|against)|trail(?:s|ed)? kisses)\b/gi;
 function momentKey() { return `ff_moment_${S.char?.id}`; }
@@ -4146,6 +4161,16 @@ function ambience() {
   }
   amb.bpm = bpm;
 }
+// 🛏 a position from the picker: the story moves into it, and (if you like) a picture of it is painted right after
+async function tryPose(name) {
+  const M = S.moment, pr = SEX_PRESETS[name]; if (!M || !pr) return;
+  const who = M.with.map((n) => n.split(/\s+/)[0]).join(' & ');
+  const line = /^(making out|teasing|afterglow|pinned to the bed)$/i.test(name) ? `${name} — I let it happen` : `I guide us into a new position: ${name.toLowerCase()}`;
+  await runTurn('act', { input: formatInput('do', line), rawDraft: line });
+  if (!S.moment || M.posePic === false || !explicitPics() || S.painting) return;
+  const split = (t) => String(t || '').split(/,\s*/).filter(Boolean);
+  quickPicture(lastNarrator(), `${who} with ${S.char.name}: ${name}`, { act: split(pr.act), position: split(pr.position), details: split(pr.details), dressWho: M.with.slice(0, 3) });
+}
 function momentPanel() {
   const M = S.moment;
   if (!M || !spicy()) return null;
@@ -4185,6 +4210,12 @@ function momentPanel() {
       step('afterglow', '🌙 Afterglow'), step('fade', '🌑 Fade out'), step('end', '⏹ End it'),
       h('button', { class: 'chip pick', disabled: busy || !!S.painting, onclick: () => pictureScene() }, S.painting === 'scene' ? '📸 Picturing…' : '📸 Picture this'),
       h('button', { class: 'chip pick', onclick: () => { S.sheet = { type: 'wardrobe' }; draw(); } }, '📍 Scene')),
+    h('div', { class: 'chips' },
+      ...partners.map((e) => h('button', { class: 'chip pick', disabled: busy, title: `${first(e.name)} decides what happens next`, onclick: () => runTurn('continue', { lead: e.name }) }, `👑 Let ${first(e.name)} lead`)),
+      spice().heat === 'explicit' ? h('button', { class: `chip pick ${M.poses ? 'on' : ''}`, onclick: () => set({ poses: !M.poses }) }, M.poses ? '🛏 Positions ▴' : '🛏 Positions') : null),
+    M.poses && spice().heat === 'explicit' ? h('div', { class: 'poses' },
+      h('div', { class: 'chips' }, ...Object.keys(SEX_PRESETS).map((n) => h('button', { class: 'chip pick', disabled: busy, onclick: () => tryPose(n) }, n))),
+      explicitPics() ? h('label', { class: 'muted small' }, h('input', { type: 'checkbox', checked: M.posePic !== false, onchange: (e) => set({ posePic: e.target.checked }) }), ' 📸 Paint a picture of each one') : null) : null,
     h('button', { class: 'ghost small steer', onclick: () => set({ more: !M.more }) },
       M.more ? 'Hide ▴' : `🎚 Steer it${[M.focus, M.mood, M.thoughts && 'thoughts', M.ambient && 'ambience'].filter(Boolean).length ? ` · ${[M.focus, M.mood, M.thoughts && 'thoughts', M.ambient && 'ambience'].filter(Boolean).join(', ')}` : ''} ▾`),
     !M.more ? null : [...partners.map((e) => {
@@ -4193,7 +4224,7 @@ function momentPanel() {
       const ons = String(e.turnOns || '').split(/[,;\n]+/).map((x) => x.trim()).filter(Boolean).slice(0, 6);
       return h('div', { class: 'partner' },
         h('div', { class: 'row' }, face(e.name), h('strong', {}, first(e.name))),
-        h('div', { class: 'mbars' }, bar('Attraction', st.attraction), bar('Tension', st.tension), bar('Leads', st.dominance)),
+        h('div', { class: 'mbars' }, bar('Desire', Math.round(desireOf(e) / 10)), bar('Attraction', st.attraction), bar('Tension', st.tension), bar('Leads', st.dominance)),
         ons.length ? h('div', { class: 'chips' }, h('span', { class: 'muted small' }, 'Into: '),
           ...ons.map((o) => h('button', { class: 'chip pick', disabled: S.busy || !!S.live, title: `Bring in: ${o}`, onclick: () => runTurn('continue', { into: o }) }, o))) : null);
     }),
@@ -4437,6 +4468,64 @@ async function markThreadRead(name) {
     if (ch && (ch.inbox || []).some((m) => m.from === name && !m.read)) await persistLore({ ...ch, inbox: ch.inbox.map((m) => (m.from === name ? { ...m, read: true } : m)) });
   } catch {}
 }
+// what a character needs to text in character (shared by your messages and the ones they start)
+function textBody(fresh, extra = {}, skipT = null) {
+  const st = sceneState() || {};
+  return { action: 'text', protagonist: S.char.name, genre: S.char.genre,
+      ...extra, avoid: avoidOpts(), present: !!fresh.present, adult: spicy() && isAdult(fresh) && youAdult(), racy: explicitPics() && isAdult(fresh) && youAdult(),
+      story: [st.place && `at ${st.place}`, st.time, ...S.messages.filter((m) => m.role === 'narrator' && m.text).slice(-1).map((m) => fillNames(m.text, S.char.name).slice(-900))].filter(Boolean).join('. '),
+      facts: storyFacts().slice(0, 15), chapters: (chronicle()?.chapters || []).slice(-3).map((c) => `${c.n}. ${c.title} — ${fillNames(c.summary || '', S.char.name)}`),
+      thread: phoneThread(fresh).filter((m) => m.t !== skipT).slice(-40).map((m) => ({ from: m.from, text: [m.photo ? `[sent a photo: ${m.photo}]` : m.voice ? `[voice message] ${m.voice}` : '', m.text || ''].filter(Boolean).join(' ') })),
+      character: { name: fresh.name, about: firstSentences(fillNames(fresh.text, S.char.name, fresh.name), 4), note: fresh.note ? fillNames(fresh.note, S.char.name, fresh.name) : '',
+        speech: fresh.speech ? fillNames(fresh.speech, S.char.name, fresh.name).slice(0, 600) : '',
+        feelings: Object.entries(npcStats(fresh) || {}).filter(([, v]) => v >= 7 || v <= 2).map(([k, v]) => `${v >= 7 ? 'high' : 'little'} ${k.replace(/_/g, ' ')}`).join(', '),
+        lately: (fresh.offlog || []).slice(-2).map((x) => fillNames(x.did, S.char.name, fresh.name)).join('; '),
+        where: fresh.present ? 'right here with them' : (fresh.agenda || ''),
+        stats: npcStats(fresh) || {}, ...(S.traits.length && fresh.traits ? { traits: npcTraits(fresh) } : {}),
+        ...(spicy() && isAdult(fresh) && youAdult() ? { turnOns: fresh.turnOns || '', turnOffs: fresh.turnOffs || '', limits: fresh.limits || '' } : {}),
+        moments: (fresh.moments || []).slice(-10).map((m) => fillNames(m.text, S.char.name, fresh.name)) } };
+}
+// their replies land one by one, like real texts; then any photo/voice, a remembered moment and a nudge to how they feel
+async function receiveTexts(e, j, n) {
+    // replies land one by one, like real texts
+  for (const [i, r] of j.replies.entries()) {
+    await new Promise((ok) => setTimeout(ok, i ? 700 + Math.min(1600, r.length * 25) : 300));
+    const cur = npcs().find((x) => x.name === e.name); if (!cur) break;
+    const { id, ...rest } = cur;
+    const open = S.sheet?.type === 'phone' && S.sheet.with === e.name;
+    await persistLore({ id, ...rest, texts: [...(cur.texts || []), { from: 'them', text: r, t: Date.now(), n }].slice(-80), ...(open ? { textsRead: Date.now() + 1 } : {}) });
+    if (!open) S.notice = `📱 ${e.name.split(/\s+/)[0]}: “${r.slice(0, 80)}”`;
+    draw(); scrollThread();
+  }
+  // what this exchange leaves behind: a moment the story remembers, and a small change in how they feel
+  if (j.moment || j.shift) {
+    const cur = npcs().find((x) => x.name === e.name);
+    if (cur) {
+      const { id, ...rest } = cur, patch = {};
+      if (j.moment) patch.moments = [...(cur.moments || []), { ch: (chronicle()?.chapters || []).length + 1, text: `📱 ${j.moment}`, src: 'text' }].slice(-16);
+      if (j.shift && npcStats(cur)) {
+        const st = { ...npcStats(cur) }; let moved = false;
+        for (const [k, v] of Object.entries(j.shift)) if (k in st) { st[k] = Math.max(0, Math.min(10, Number(st[k]) + Math.sign(v))); moved = true; }
+        if (moved) patch.stats = st;
+      }
+      await persistLore({ id, ...rest, ...patch }).catch(() => {});
+    }
+  }
+  if (j.voice || j.photo) {
+    await new Promise((ok) => setTimeout(ok, 600));
+    const cur = npcs().find((x) => x.name === e.name);
+    if (cur) {
+      const item = j.voice ? { from: 'them', voice: j.voice, t: Date.now(), n } : { from: 'them', photo: j.photo, t: Date.now(), n, pending: true };
+      const { id, ...rest } = cur;
+      const open = S.sheet?.type === 'phone' && S.sheet.with === e.name;
+      await persistLore({ id, ...rest, texts: [...(cur.texts || []), item].slice(-80), ...(open ? { textsRead: item.t + 1 } : {}) });
+      if (!open) S.notice = `📱 ${e.name.split(/\s+/)[0]} sent ${j.voice ? 'a voice message' : 'a photo'}`;
+      draw(); scrollThread();
+      if (j.photo) paintTextPhoto(e.name, item.t, j.photo); // in the background; the bubble shows "sending a photo…"
+      if (j.voice) prepareVoice(j.voice, e.name);
+    }
+  }
+}
 async function sendText(pic = null) {
   const sh = S.sheet, e = npcs().find((x) => x.name === sh?.with);
   const text = (val('phonemsg') || '').trim(); if (!e || (!text && !pic) || sh.typing) return;
@@ -4446,65 +4535,44 @@ async function sendText(pic = null) {
   try {
     { const { id, ...rest } = e; await persistLore({ id, ...rest, texts: [...(e.texts || []), mine].slice(-80), textsRead: Date.now() }); }
     sh.typing = true; sh.draft = ''; draw(); scrollThread();
-    const st = sceneState() || {};
     const fresh = npcs().find((x) => x.name === e.name);
-    const res = await aiFetch('/api/chapter', { method: 'POST', headers: authHeaders(), body: JSON.stringify({ action: 'text', protagonist: S.char.name, genre: S.char.genre,
-      message: mine.text, ...(pic ? { photo: mine.photo } : {}), avoid: avoidOpts(), present: !!fresh.present, adult: spicy() && isAdult(fresh) && youAdult(), racy: explicitPics() && isAdult(fresh) && youAdult(),
-      story: [st.place && `at ${st.place}`, st.time, ...S.messages.filter((m) => m.role === 'narrator' && m.text).slice(-1).map((m) => fillNames(m.text, S.char.name).slice(-900))].filter(Boolean).join('. '),
-      facts: storyFacts().slice(0, 15), chapters: (chronicle()?.chapters || []).slice(-3).map((c) => `${c.n}. ${c.title} — ${fillNames(c.summary || '', S.char.name)}`),
-      thread: phoneThread(fresh).filter((m) => m.t !== mine.t).slice(-40).map((m) => ({ from: m.from, text: [m.photo ? `[sent a photo: ${m.photo}]` : m.voice ? `[voice message] ${m.voice}` : '', m.text || ''].filter(Boolean).join(' ') })),
-      character: { name: fresh.name, about: firstSentences(fillNames(fresh.text, S.char.name, fresh.name), 4), note: fresh.note ? fillNames(fresh.note, S.char.name, fresh.name) : '',
-        speech: fresh.speech ? fillNames(fresh.speech, S.char.name, fresh.name).slice(0, 600) : '',
-        feelings: Object.entries(npcStats(fresh) || {}).filter(([, v]) => v >= 7 || v <= 2).map(([k, v]) => `${v >= 7 ? 'high' : 'little'} ${k.replace(/_/g, ' ')}`).join(', '),
-        lately: (fresh.offlog || []).slice(-2).map((x) => fillNames(x.did, S.char.name, fresh.name)).join('; '),
-        where: fresh.present ? 'right here with them' : (fresh.agenda || ''),
-        stats: npcStats(fresh) || {}, ...(S.traits.length && fresh.traits ? { traits: npcTraits(fresh) } : {}),
-        ...(spicy() && isAdult(fresh) && youAdult() ? { turnOns: fresh.turnOns || '', turnOffs: fresh.turnOffs || '', limits: fresh.limits || '' } : {}),
-        moments: (fresh.moments || []).slice(-10).map((m) => fillNames(m.text, S.char.name, fresh.name)) } }) });
+    const res = await aiFetch('/api/chapter', { method: 'POST', headers: authHeaders(), body: JSON.stringify(textBody(fresh, { message: mine.text, ...(pic ? { photo: mine.photo } : {}) }, mine.t)) });
     const j = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(j.error || `Error ${res.status}`);
     if (S.char?.id !== charId) return;
-    // replies land one by one, like real texts
-    for (const [i, r] of j.replies.entries()) {
-      await new Promise((ok) => setTimeout(ok, i ? 700 + Math.min(1600, r.length * 25) : 300));
-      const cur = npcs().find((x) => x.name === e.name); if (!cur) break;
-      const { id, ...rest } = cur;
-      const open = S.sheet?.type === 'phone' && S.sheet.with === e.name;
-      await persistLore({ id, ...rest, texts: [...(cur.texts || []), { from: 'them', text: r, t: Date.now(), n }].slice(-80), ...(open ? { textsRead: Date.now() + 1 } : {}) });
-      if (!open) S.notice = `📱 ${e.name.split(/\s+/)[0]}: “${r.slice(0, 80)}”`;
-      draw(); scrollThread();
-    }
-    // what this exchange leaves behind: a moment the story remembers, and a small change in how they feel
-    if (j.moment || j.shift) {
-      const cur = npcs().find((x) => x.name === e.name);
-      if (cur) {
-        const { id, ...rest } = cur, patch = {};
-        if (j.moment) patch.moments = [...(cur.moments || []), { ch: (chronicle()?.chapters || []).length + 1, text: `📱 ${j.moment}`, src: 'text' }].slice(-16);
-        if (j.shift && npcStats(cur)) {
-          const st = { ...npcStats(cur) }; let moved = false;
-          for (const [k, v] of Object.entries(j.shift)) if (k in st) { st[k] = Math.max(0, Math.min(10, Number(st[k]) + Math.sign(v))); moved = true; }
-          if (moved) patch.stats = st;
-        }
-        await persistLore({ id, ...rest, ...patch }).catch(() => {});
-      }
-    }
-    if (j.voice || j.photo) {
-      await new Promise((ok) => setTimeout(ok, 600));
-      const cur = npcs().find((x) => x.name === e.name);
-      if (cur) {
-        const item = j.voice ? { from: 'them', voice: j.voice, t: Date.now(), n } : { from: 'them', photo: j.photo, t: Date.now(), n, pending: true };
-        const { id, ...rest } = cur;
-        const open = S.sheet?.type === 'phone' && S.sheet.with === e.name;
-        await persistLore({ id, ...rest, texts: [...(cur.texts || []), item].slice(-80), ...(open ? { textsRead: item.t + 1 } : {}) });
-        if (!open) S.notice = `📱 ${e.name.split(/\s+/)[0]} sent ${j.voice ? 'a voice message' : 'a photo'}`;
-        draw(); scrollThread();
-        if (j.photo) paintTextPhoto(e.name, item.t, j.photo); // in the background; the bubble shows "sending a photo…"
-        if (j.voice) prepareVoice(j.voice, e.name);
-      }
-    }
+    await receiveTexts(e, j, n);
   } catch (err) { fail(err); }
   finally { if (S.sheet?.type === 'phone') S.sheet.typing = false; draw(); scrollThread(); }
 }
+// 🌙 Late-night texts: after 9 pm (your time), a character whose desire for you is up texts first — a "u up?", a callback,
+// a tease, maybe a photo; bolder the higher their 🌡️ desire. At most one every 2 hours per story, only from someone
+// who isn't with you and hasn't texted with you in the last 3 hours. Adults only, spicy on.
+const isLate = (d = new Date()) => d.getHours() >= 21 || d.getHours() < 3;
+const lateKey = () => `ff_late_${S.char?.id}`;
+let lateBusy = false;
+async function maybeLateText({ force = false } = {}) {
+  if (lateBusy || !S.char || !S.key || !spicy() || !youAdult() || !settings.lateTexts) return;
+  if (!force && (!isLate() || document.visibilityState !== 'visible' || S.busy || S.live)) return;
+  const last = Number(localStorage.getItem(lateKey()) || 0);
+  if (!force && Date.now() - last < 2 * 3600e3) return;
+  const pool = npcs().filter((e) => isAdult(e) && !e.present && desireOf(e) >= 45 && !phoneThread(e).some((m) => Date.now() - (m.t || 0) < 3 * 3600e3));
+  if (!pool.length) return;
+  let r = Math.random() * pool.reduce((a, e) => a + desireOf(e), 0), e = pool[0];
+  for (const x of pool) { r -= desireOf(x); if (r <= 0) { e = x; break; } }
+  lateBusy = true;
+  try { localStorage.setItem(lateKey(), String(Date.now())); } catch {}
+  const charId = S.char.id, n = narratorCount();
+  try {
+    const when = new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+    const res = await aiFetch('/api/chapter', { method: 'POST', headers: authHeaders(), body: JSON.stringify(textBody(e, { initiate: true, when: `${when} at night`, desire: desireOf(e) })) });
+    const j = await res.json().catch(() => ({}));
+    if (!res.ok || S.char?.id !== charId) return;
+    await receiveTexts(e, j, n);
+  } catch {} finally { lateBusy = false; }
+}
+setInterval(() => maybeLateText().catch(() => {}), 12 * 60e3);
+window.__ffLate = (o) => maybeLateText(o); // test hook
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') setTimeout(() => maybeLateText().catch(() => {}), 6000); });
 // A photo a character sends you: painted from their description, in the place they are now.
 async function paintTextPhoto(name, t, desc) {
   const setItem = async (patch) => {
@@ -4984,7 +5052,8 @@ function phoneSheet() {
     const people = [...npcs()].map((x) => ({ x, last: phoneThread(x).at(-1) })).sort((a, b) => (b.last?.t || 0) - (a.last?.t || 0));
     return sheet('📱 Phone',
       people.length ? h('div', { class: 'contacts' }, ...people.map(({ x, last }) => h('button', { class: 'contact', onclick: () => openPhone(x.name) },
-        face(x.name), h('div', { class: 'grow' }, h('div', { class: 'row' }, h('strong', {}, x.name), x.present ? h('span', { class: 'muted small' }, ' · here') : null),
+        face(x.name), h('div', { class: 'grow' }, h('div', { class: 'row' }, h('strong', {}, x.name), x.present ? h('span', { class: 'muted small' }, ' · here') : null,
+          desireOn(x) && desireOf(x) >= 30 ? h('span', { class: 'heatnum small' }, ` 🌡️${desireOf(x)}`) : null),
           h('div', { class: 'muted small clip1' }, last ? `${last.from === 'you' ? 'You: ' : ''}${last.voice ? '🎤 Voice message' : last.photo ? '📷 Photo' : last.text}` : 'No messages yet')),
         phoneUnread(x) ? h('span', { class: 'badge' }, String(phoneUnread(x))) : null)))
         : h('p', { class: 'muted' }, 'No one to text yet — characters appear here as you meet them.'),
@@ -4993,7 +5062,8 @@ function phoneSheet() {
   const thread = phoneThread(e), first = e.name.split(/\s+/)[0];
   return sheet(`📱 ${first}`,
     h('div', { class: 'row phonehead' }, h('button', { class: 'ghost small', onclick: () => { S.sheet = { type: 'phone', with: null }; draw(); } }, '‹ All chats'),
-      face(e.name), h('span', { class: 'grow small muted' }, e.present ? 'In the scene with you' : 'Not with you')),
+      face(e.name), h('span', { class: 'grow small muted' }, e.present ? 'In the scene with you' : 'Not with you'),
+      desireOn(e) ? h('span', { class: 'heatmeter', title: `Desire: ${desireOf(e)} — ${heatLabel(desireOf(e))}` }, '🌡️', h('i', {}, h('b', { style: `width:${desireOf(e)}%` })), h('span', { class: 'small' }, heatLabel(desireOf(e)))) : null),
     h('div', { class: 'phonethread' },
       thread.length ? thread.map((m) => textBubble(m, e))
         : h('p', { class: 'muted small center' }, `Say hi to ${first}.`),
@@ -5911,6 +5981,8 @@ function settingsSheet() {
     h('select', { id: 'surprise', onchange: (e) => { settings.surprise = Number(e.target.value); S.notice = 'Dice setting saved.'; draw(); } },
       ...[[0, 'Never — only when the narrator asks'], [10, 'Rarely (about 1 in 10)'], [20, 'Sometimes (about 1 in 5)'], [35, 'Often (about 1 in 3)'], [50, 'Very often (about 1 in 2)']]
         .map(([v, l]) => h('option', { value: v, selected: settings.surprise === v }, l))),
+    spicy() ? h('label', { class: 'muted small block' }, h('input', { type: 'checkbox', checked: settings.lateTexts, onchange: (e) => { settings.lateTexts = e.target.checked; draw(); } }),
+      ' 🌙 Late-night texts — after 9 pm, characters who want you text first (bolder the higher their 🌡️ desire)') : null,
     h('h3', {}, '✦ Iris'),
     h('label', { class: 'muted small block' }, h('input', { type: 'checkbox', checked: settings.companion, onchange: (e) => { settings.companion = e.target.checked; draw(); } }),
       ' ✦ Iris, your companion — she watches your choices and tells you what she thinks: proud when you do right, guilt-trips when you don’t, a grade at each chapter’s end'),
@@ -6055,8 +6127,9 @@ function storyBar() {
         : h('button', { class: 'sbav empty', 'aria-label': 'Your character', onclick: () => { S.tab = 'character'; draw(); } }, S.painting === 'portrait' ? '🎨' : S.char.name[0]),
       // who's here: faces with first names, scrolls sideways when the room is full
       h('div', { class: 'grow sbcast2' },
-        onStage.length ? onStage.map((l) => h('button', { class: 'castpill', title: l.name, 'aria-label': `${l.name} — card`, onclick: () => openCard(l.name) },
-          face(l.name), h('span', {}, l.name.split(/\s+/)[0])))
+        onStage.length ? onStage.map((l) => { const d = desireOn(l) ? desireOf(l) : 0;
+          return h('button', { class: `castpill${d >= 30 ? ` heat h${d >= 90 ? 4 : d >= 70 ? 3 : d >= 50 ? 2 : 1}` : ''}`, title: d >= 30 ? `${l.name} — 🌡️ desire ${d} (${heatLabel(d)})` : l.name, 'aria-label': `${l.name} — card`, onclick: () => openCard(l.name) },
+            face(l.name), h('span', {}, l.name.split(/\s+/)[0]), d >= 30 ? h('span', { class: 'heatnum' }, `🌡️${d}`) : null); })
           : h('span', { class: 'muted small nowrap' }, npcs().length ? 'No one else here' : S.char.genre),
         npcs().length ? h('button', { class: 'castpill edit', 'aria-label': 'Who’s here? — edit', onclick: () => { S.sheet = { type: 'who' }; draw(); } }, '✎') : null),
       settings.companion ? h('button', { class: `irisorb${companionUnread() ? ' new' : ''}${companionBusy ? ' busy' : ''}`, 'aria-label': 'Iris, your companion', title: 'Iris — what she thinks of you', onclick: () => openCompanion() },

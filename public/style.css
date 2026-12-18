@@ -822,3 +822,16 @@ details.qptags { margin: 4px 0; } details.qptags > summary { font-size: .9rem; c
 .composer .compact, .composer .full, .foldbtn { display: none !important; }
 body.storymode .composer { padding-top: 6px; }
 body.typing .toast, body.trayopen .toast { opacity: 0 !important; pointer-events: none !important; }
+/* 🌡️ desire */
+.castpill.heat { position: relative; }
+.castpill.heat .heatnum { font-size: 10px; margin-left: 2px; opacity: .9; }
+.castpill.h1 { box-shadow: 0 0 0 1px rgba(255,140,120,.35); }
+.castpill.h2 { box-shadow: 0 0 0 1.5px rgba(255,110,100,.6); }
+.castpill.h3 { box-shadow: 0 0 8px rgba(255,80,90,.7), 0 0 0 1.5px rgba(255,80,90,.8); }
+.castpill.h4 { box-shadow: 0 0 12px rgba(255,60,90,.9), 0 0 0 2px #ff4d6d; animation: heatpulse 1.4s ease-in-out infinite; }
+@keyframes heatpulse { 50% { box-shadow: 0 0 18px rgba(255,60,90,1), 0 0 0 2px #ff4d6d; } }
+.heatnum { color: #ff8fa0; }
+.heatmeter { display: inline-flex; align-items: center; gap: 4px; }
+.heatmeter i { display: inline-block; width: 54px; height: 6px; border-radius: 99px; background: rgba(255,255,255,.12); overflow: hidden; }
+.heatmeter b { display: block; height: 100%; background: linear-gradient(90deg, #ffb199, #ff4d6d); }
+.poses .chips { max-height: 30vh; overflow-y: auto; }

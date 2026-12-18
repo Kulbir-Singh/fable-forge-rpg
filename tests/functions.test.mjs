@@ -1920,3 +1920,35 @@ test('the narrator: characters get real voices; the chapter plan carries the mai
   const led = sanitizeLedger({ new: [{ name: 'Rook', here: true, summary: 'The crew boss.', voice: 'Clipped, dry, calls everyone "kid".', stats: { trust: 3, hostility: 4 } }] }, { cast: [], protagonist: 'Jake' });
   assert.equal(led.fresh[0].voice, 'Clipped, dry, calls everyone "kid".');
 });
+
+test('🌡️ desire: at its peak an adult character makes a move; 👑 a partner can take the lead; 🌙 characters can text first (bolder with desire)', async () => {
+  const { default: turn } = await import('../netlify/functions/turn.mjs');
+  const { default: chapter } = await import('../netlify/functions/chapter.mjs');
+  const lore = [{ name: 'Mindy Knowles (character)', npc: 'Mindy Knowles', age: 21, text: 'x', present: true }, { name: 'Kid (character)', npc: 'Kid', age: 15, text: 'x', present: true }];
+  const sentOf = () => JSON.parse(calls.find((c) => c.url.includes('chat')).opts.body).messages.map((m) => m.content).join('\n');
+  scripted = 'She steps closer.'; calls = [];
+  await readEvents(await turn(req('/api/turn', 'good', { mode: 'continue', character: { name: 'Janice' }, lore, surpriseChance: 0, event: null, spice: { heat: 'explicit' }, makeMove: 'Mindy Knowles' })));
+  assert.match(sentOf(), /Mindy Knowles's desire for the protagonist has hit its peak/); assert.match(sentOf(), /a "no" is respected/);
+  // never for a minor, never with spice off
+  calls = [];
+  await readEvents(await turn(req('/api/turn', 'good', { mode: 'continue', character: { name: 'Janice' }, lore, surpriseChance: 0, event: null, spice: { heat: 'explicit' }, makeMove: 'Kid' })));
+  assert.doesNotMatch(sentOf(), /hit its peak/);
+  calls = [];
+  await readEvents(await turn(req('/api/turn', 'good', { mode: 'continue', character: { name: 'Janice' }, lore, surpriseChance: 0, event: null, spice: { heat: 'off' }, makeMove: 'Mindy Knowles' })));
+  assert.doesNotMatch(sentOf(), /hit its peak/);
+  // the lead, inside a moment
+  calls = [];
+  await readEvents(await turn(req('/api/turn', 'good', { mode: 'continue', character: { name: 'Janice' }, lore, surpriseChance: 0, event: null, spice: { heat: 'explicit' },
+    moment: { with: ['Mindy Knowles'], stage: 'heated', surprise: 0, lead: 'Mindy Knowles' } })));
+  assert.match(sentOf(), /Mindy Knowles takes the lead now: THEY decide what happens next/);
+  // late-night: she texts first
+  globalThis.textReply = { replies: ['u up? 👀', 'cant stop thinking about earlier'] };
+  const r = await chapter(req('/api/chapter', 'good', { action: 'text', initiate: true, when: '11:42 PM at night', desire: 82, adult: true, protagonist: 'Janice', character: { name: 'Mindy Knowles' } }));
+  assert.equal(r.status, 200); assert.deepEqual((await r.json()).replies, ['u up? 👀', 'cant stop thinking about earlier']);
+  assert.match(globalThis.textAsked[0].content, /texts Janice FIRST, unprompted — it's 11:42 PM at night/); assert.match(globalThis.textAsked[0].content, /desire for Janice \(82\/100\)/);
+  assert.match(globalThis.textAsked[1].content, /\(Mindy Knowles texts first now\.\)/);
+  await chapter(req('/api/chapter', 'good', { action: 'text', initiate: true, desire: 82, adult: false, protagonist: 'Janice', character: { name: 'Mindy Knowles' } }));
+  assert.doesNotMatch(globalThis.textAsked[0].content, /desire for Janice/); assert.match(globalThis.textAsked[0].content, /Keep it friendly and non-romantic/);
+  // no message and not initiating: still refused
+  assert.equal((await chapter(req('/api/chapter', 'good', { action: 'text', protagonist: 'Janice', character: { name: 'Mindy Knowles' } }))).status, 400);
+});
