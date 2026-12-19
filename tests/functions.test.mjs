@@ -1989,3 +1989,39 @@ test('📱 real texting: quick bubbles in their own style (kept once decided), h
   assert.deepEqual(cleanTextMemory({ wait: 'whenever' }), {});
   globalThis.textReply = null;
 });
+
+test('📱 texting first for a reason, small human touches, and 📌 plans made in a chat', async () => {
+  const { default: chapter, cleanTextMemory } = await import('../netlify/functions/chapter.mjs');
+  globalThis.textReply = { replies: ['so', 'u and Grace huh'], react: null, unsent: 'i thought we had something', hesitate: true, plan: { what: 'Jake meets Mindy at the pier', when: '9 tonight' } };
+  const r = await chapter(req('/api/chapter', 'good', { action: 'text', initiate: true, reason: 'Mindy has a feeling Jake has been spending a lot of time with Grace lately', when: 'evening', protagonist: 'Jake', adult: true, desire: 60,
+    thread: [{ from: 'you', text: 'hey', react: '❤️' }, { from: 'them', unsent: 'miss u' }], character: { name: 'Mindy Lee', stats: { trust: 5 } } }));
+  const j = await r.json();
+  assert.deepEqual(j.replies, ['so', 'u and Grace huh']);
+  assert.equal(j.unsent, 'i thought we had something'); assert.equal(j.hesitate, true); assert.equal(j.react, undefined);
+  assert.deepEqual(j.plan, { what: 'Jake meets Mindy at the pier', when: '9 tonight' });
+  const sys = globalThis.textAsked[0].content, user = globalThis.textAsked[1].content;
+  assert.match(sys, /texts Jake FIRST, unprompted \(evening\), because: Mindy has a feeling Jake has been spending a lot of time with Grace/);
+  assert.match(sys, /if they're hurt, jealous or annoyed, that comes first/); assert.doesNotMatch(sys, /it's evening and Jake is on their mind/);
+  assert.match(sys, /Small human touches/); assert.match(sys, /"unsent"/); assert.match(sys, /"plan": null or \{"what"/);
+  assert.match(user, /Jake: hey \[Mindy Lee reacted ❤️\]/); assert.match(user, /\(Mindy Lee typed "miss u" and unsent it — Jake never saw the words/);
+  // cleaning
+  assert.deepEqual(cleanTextMemory({ react: '😂 lol', unsent: 'null', hesitate: 'false', plan: { what: 'none' } }), { react: '😂' });
+  assert.deepEqual(cleanTextMemory({ react: '🤡', plan: 'Jake brings the keys tomorrow' }), { plan: { what: 'Jake brings the keys tomorrow' } });
+  assert.deepEqual(cleanTextMemory({ plan: { what: 'ok' } }), {}); // too thin to be a plan
+  globalThis.textReply = null;
+});
+
+test('📌 promises made by text: the narrator is told, the bookkeeper says which were kept or broken', async () => {
+  const { promiseList, sceneGuide, ledgerMessages, sanitizeLedger } = await import('../netlify/lib/game.mjs');
+  const state = { place: 'campus', promises: [{ i: 1, who: 'Mindy Lee', what: 'Jake meets Mindy at the pier', when: '9 tonight', ago: 2 }, { i: 2, who: 'Grace', what: 'Jake keeps her secret', ago: 0 }] };
+  assert.deepEqual(promiseList(state).map((p) => p.line), ['Mindy Lee: Jake meets Mindy at the pier (when: 9 tonight) — agreed 2 passages ago', 'Grace: Jake keeps her secret — agreed just now']);
+  const g = sceneGuide(state, { cast: [], protagonist: 'Jake' });
+  assert.match(g, /Promises made by text/); assert.match(g, /they are stood up, and it lands/);
+  assert.doesNotMatch(sceneGuide({ place: 'x' }, { cast: [] }), /Promises made by text/);
+  const msgs = ledgerMessages({ protagonist: 'Jake', cast: [{ name: 'Mindy Lee' }], passage: 'Jake goes home and sleeps.', state });
+  assert.match(msgs[0].content, /"promises": \{"<number>": "kept" or "broken"\}/); assert.match(msgs[1].content, /1\. Mindy Lee: Jake meets Mindy at the pier/);
+  assert.doesNotMatch(ledgerMessages({ protagonist: 'Jake', cast: [], passage: 'x', state: { place: 'y' } })[0].content, /"promises"/);
+  const out = sanitizeLedger({ promises: { 1: 'broken', 2: 'KEPT', 3: 'maybe', 9: 'kept' } }, { cast: [{ name: 'Mindy Lee' }], protagonist: 'Jake' });
+  assert.deepEqual(out.promisesDone, [{ i: 1, status: 'broken' }, { i: 2, status: 'kept' }]);
+  assert.equal(sanitizeLedger({}, { cast: [] }).promisesDone, undefined);
+});

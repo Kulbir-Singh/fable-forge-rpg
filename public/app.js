@@ -87,6 +87,8 @@ const settings = {
   set deviceNarrator(v) { try { localStorage.setItem('ff_devnarr', v); } catch {} },
   get newChars() { try { return localStorage.getItem('ff_newchars') || 'auto'; } catch { return 'auto'; } },
   set newChars(v) { try { localStorage.setItem('ff_newchars', v); } catch {} },
+  get eventTexts() { try { return localStorage.getItem('ff_eventtexts') !== '0'; } catch { return true; } },
+  set eventTexts(v) { try { localStorage.setItem('ff_eventtexts', v ? '1' : '0'); } catch {} },
   get lateTexts() { try { return localStorage.getItem('ff_latetexts') !== '0'; } catch { return true; } },
   set lateTexts(v) { try { localStorage.setItem('ff_latetexts', v ? '1' : '0'); } catch {} },
   get companion() { try { return localStorage.getItem('ff_companion') !== '0'; } catch { return true; } },
@@ -324,7 +326,7 @@ function watchForUpdates() {
 }
 
 window.__ffdraw = () => draw(); // lets tests (and the console) force a redraw
-window.__ffnpc = (n) => { const e = npcs().find((x) => x.name.startsWith(n)); return e ? { name: e.name, stats: e.stats, kind: e.kind, shown: npcStats(e) } : null; }; // test hook
+window.__ffnpc = (n) => { const e = npcs().find((x) => x.name.startsWith(n)); return e ? { name: e.name, stats: e.stats, kind: e.kind, shown: npcStats(e), nudge: e.nudge || null, pinged: e.pinged ?? null } : null; }; // test hook
 function draw() {
   const story = !!(S.sb && S.session && S.key && S.char && S.tab === 'story');
   document.body.classList.toggle('storymode', story);
@@ -1841,6 +1843,7 @@ async function runTurn(mode, opts = {}) {
     if (offer.length && narr?.id) await setNewFaces(narr.id, offer).catch(() => {});
     const added = await applyCast(done.cast);
     await syncStoryTexts(done.cast?.texts || []).catch(() => {});
+    if (mode !== 'dream' && !cancelled) await settlePromises(done.cast?.promisesDone || [], S.promiseSnap || []).catch(() => {});
     if (S.talkTo && (done.cast?.left || []).some((n) => n.toLowerCase() === S.talkTo.toLowerCase())) {
       if (!S.notice) S.notice = `${S.talkTo.split(/\s+/)[0]} left the scene — you’re not talking to them any more.`;
       S.talkTo = '';
@@ -1908,6 +1911,10 @@ async function runTurn(mode, opts = {}) {
     if (cancelled) S.notice = 'Stopped — kept what was written. Use ↻ Retry or ➜ Continue.';
     draw();
     if (!cancelled && !done.cut && mode !== 'begin' && mode !== 'dream') companionAfterTurn(mode, done);
+    if (!cancelled && mode !== 'begin' && mode !== 'dream') {
+      queueAfterScene(meta.cast?.left || [], done);
+      setTimeout(() => whileWriting().then(() => maybeEventText()).catch(() => {}), 9000 + Math.random() * 14000);
+    }
     if ((settings.autoRead || S.moment?.read) && done.narrative && !cancelled && !done.cut) readAloud(done.narrative);
     // ran out of room or time: carry straight on from where it stopped (up to twice)
     if (done.cut && !cancelled && !opts.resumed) {
@@ -4403,11 +4410,126 @@ function worldNotes() {
   const got = inbox().filter((m) => n - (m.at || 0) <= 8).slice(-4).map((m) => `${m.kind === 'text' ? `a text from ${m.from}` : m.kind === 'call' ? `a call from ${m.from}` : m.kind === 'rumor' ? `word about ${m.from}` : `${m.from} is on the way here`}: "${fillNames(m.text, S.char.name, m.from)}"`);
   // 📱 recent texting (both sides), so the story remembers what was said
   for (const e of npcs()) {
-    const recent = (e.texts || []).filter((m) => m.from !== 'sys' && n - (m.n ?? -99) <= 12).slice(-6);
+    const recent = (e.texts || []).filter((m) => m.from !== 'sys' && !m.unsent && n - (m.n ?? -99) <= 12).slice(-6);
     if (recent.length) got.push(`texting with ${e.name}: ${recent.map((m) => `${m.from === 'you' ? 'you' : e.name.split(/\s+/)[0]}: ${m.photo ? `[sent a photo: ${m.photo}]` : m.voice ? `[voice message] "${fillNames(m.voice, S.char.name, e.name)}"` : `"${fillNames(m.text, S.char.name, e.name)}"`}`).join(' · ')}`);
   }
-  return { ...(meanwhile.length ? { meanwhile } : {}), ...(got.length ? { inbox: got.slice(-6) } : {}) };
+  S.promiseSnap = openPromises(); // the numbering the bookkeeper answers with
+  const promises = S.promiseSnap.map((p, k) => ({ i: k + 1, who: p.who, what: p.what, when: p.when, ago: p.ago }));
+  return { ...(meanwhile.length ? { meanwhile } : {}), ...(got.length ? { inbox: got.slice(-6) } : {}), ...(promises.length ? { promises } : {}) };
 }
+// ---------- 📌 promises made by text ----------
+// Plans you make in a chat ("meet me at the pier at 9") are kept on the character. The narrator is told about the open ones
+// and holds you to them; the bookkeeper says when one is kept or broken. Keeping your word warms them; breaking it costs
+// trust — and if they're not with you, they'll text you about being stood up.
+const PROMISE_TTL = 20;
+function openPromises() {
+  const n = narratorCount();
+  return npcs().flatMap((e) => (e.plans || []).filter((p) => p.status === 'open' && n - (p.n ?? n) <= PROMISE_TTL)
+    .map((p) => ({ who: e.name, id: p.id, what: fillNames(p.what, S.char.name, e.name), when: p.when || '', ago: Math.max(0, n - (p.n ?? n)) }))).slice(-6);
+}
+const sameIdea = (a, b) => { const w = (x) => new Set(String(x).toLowerCase().match(/[a-z0-9']{3,}/g) || []); const A = w(a), B = w(b); const both = [...A].filter((x) => B.has(x)).length; return both >= Math.max(2, Math.min(A.size, B.size) * 0.6); };
+async function addPlan(e, plan, n, add) {
+  const cur = npcs().find((x) => x.name === e.name); if (!cur) return;
+  const open = (cur.plans || []).filter((p) => p.status === 'open');
+  const old = open.find((p) => sameIdea(p.what, plan.what));
+  const plans = old ? (cur.plans || []).map((p) => (p === old ? { ...p, what: plan.what, when: plan.when || p.when || '', n } : p)) // a plan that changed
+    : [...(cur.plans || []).filter((p) => p.status === 'open' || n - (p.settled ?? p.n ?? 0) <= 30), { id: Date.now(), what: plan.what, when: plan.when || '', n, status: 'open' }].slice(-8);
+  { const { id, ...rest } = cur; await persistLore({ id, ...rest, plans }); }
+  await add({ from: 'sys', text: `📌 ${old ? 'Plan changed' : 'Plan'}: ${fillNames(plan.what, S.char.name, e.name)}${plan.when ? ` · ${plan.when}` : ''}`, t: Date.now(), n });
+}
+function promiseFeel(e, kept) {
+  const st = npcStats(e) || {}, has = (k) => k in st;
+  const warm = ['trust', 'affection', 'loyalty', 'attraction'].filter(has).slice(0, 2);
+  const out = {};
+  warm.forEach((k, i) => { out[`${e.name} · ${k}`] = kept ? 1 : i === 0 ? -2 : -1; });
+  if (!kept && has('hostility')) out[`${e.name} · hostility`] = 1;
+  return out;
+}
+async function settlePromises(doneList = [], snap = []) {
+  const n = narratorCount();
+  for (const d of doneList) {
+    const p = snap[d.i - 1]; if (!p) continue;
+    const e = npcs().find((x) => x.name === p.who); if (!e || !(e.plans || []).some((x) => x.id === p.id && x.status === 'open')) continue;
+    const kept = d.status === 'kept', first = e.name.split(/\s+/)[0];
+    { const { id, ...rest } = e; await persistLore({ id, ...rest, plans: (e.plans || []).map((x) => (x.id === p.id ? { ...x, status: d.status, settled: n } : x)),
+      moments: [...(e.moments || []), { ch: (chronicle()?.chapters || []).length + 1, text: `📌 ${S.char.name} ${kept ? 'kept' : 'broke'} a promise to ${first}: ${p.what}`, src: 'text' }].slice(-16) }); }
+    const applied = await applyTraitChanges(promiseFeel(e, kept), +1).catch(() => ({}));
+    const parts = Object.entries(applied).map(([k, v]) => `${first} · ${k.split(' · ')[1].replace(/_/g, ' ')} ${v > 0 ? '+' : ''}${v}`);
+    const cur = npcs().find((x) => x.name === e.name);
+    if (cur) { const { id, ...rest } = cur; await persistLore({ id, ...rest, texts: [...(cur.texts || []), { from: 'sys', text: `${kept ? '✓ Kept' : '✗ Broken'}: ${p.what}${parts.length ? `   ${parts.join('   ')}` : ''}`, t: Date.now(), n }].slice(-80),
+      ...(!kept && !cur.present ? { nudge: { kind: 'stood', due: n, why: `${S.char.name} promised by text — "${p.what}"${p.when ? ` (${p.when})` : ''} — and didn't follow through. ${first} was let down and wants to know why (hurt, angry, cold or pretending not to care, depending on who they are).` } } : {}) }); }
+    S.notice = kept ? `📌 You kept your word to ${first}.` : `📌 You broke your promise to ${first} — they’ll remember.`;
+  }
+  // promises nobody followed up on quietly lapse
+  for (const e of npcs()) if ((e.plans || []).some((p) => p.status === 'open' && n - (p.n ?? n) > PROMISE_TTL)) {
+    const { id, ...rest } = e; await persistLore({ id, ...rest, plans: e.plans.map((p) => (p.status === 'open' && n - (p.n ?? n) > PROMISE_TTL ? { ...p, status: 'lapsed', settled: n } : p)) });
+  }
+}
+// ---------- 📱 they text you first ----------
+// Not just late at night: after a big moment together they're still thinking about it; if you've been spending all your
+// time with someone else they get jealous; if you've gone quiet for ages they miss you (or are annoyed); and if you broke
+// a promise, they want to know why. At most one every few passages, each person on their own cooldown.
+let evtBusy = false;
+const evtKey = () => `ff_evt_${S.char?.id}`;
+const narrPassages = () => S.messages.filter((m) => m.role === 'narrator' && !m.pending);
+function lastTogether(e) { const narr = narrPassages(); for (let k = narr.length - 1; k >= 0; k--) if ((narr[k].meta?.here || []).includes(e.name)) return k + 1; return 0; }
+const lastTextN = (e) => Math.max(-99, ...(e.texts || []).filter((m) => m.from !== 'sys').map((m) => m.n ?? -99));
+function warmTo(e) {
+  const st = npcStats(e) || {};
+  return (st.affection ?? 0) >= 7 || (st.trust ?? 0) >= 8 || (st.loyalty ?? 0) >= 8 || (st.obsession_with_user ?? 0) >= 6 || (st.attraction ?? 0) >= 7 || (desireOn(e) && desireOf(e) >= 45);
+}
+function jealousType(e) { const st = npcStats(e) || {}; return (st.jealousy ?? 0) >= 5 || (st.obsession_with_user ?? 0) >= 7 || (desireOn(e) && desireOf(e) >= 55); }
+function queueAfterScene(left = [], done = {}) {
+  const n = narratorCount(), place = sceneState()?.place || '';
+  const snippet = fillNames(String(done.narrative || ''), S.char.name).replace(/\s+/g, ' ').trim().slice(-420);
+  for (const name of left) {
+    const e = npcs().find((x) => x.name === name); if (!e || e.nudge) continue;
+    const st = npcStats(e) || {}, moved = Object.values(done.npcChanges?.[name] || {}).reduce((a, v) => a + Math.abs(Number(v) || 0), 0);
+    if (!(warmTo(e) || (st.hostility ?? 0) >= 6 || moved >= 2)) continue;
+    const { id, ...rest } = e;
+    persistLore({ id, ...rest, nudge: { kind: 'after', due: n + 1 + Math.floor(Math.random() * 3), why: `${e.name.split(/\s+/)[0]} and ${S.char.name} were just together${place ? ` (${place})` : ''} and went their separate ways. How it ended: "${snippet}" — it's still on their mind.` } }).catch(() => {});
+  }
+}
+async function maybeEventText({ force = false } = {}) {
+  if (evtBusy || !S.char || !S.key || !settings.eventTexts) return;
+  if (!force && (S.busy || S.live)) return;
+  const n = narratorCount(), charId = S.char.id;
+  let last = -99; try { last = Number(localStorage.getItem(evtKey()) ?? -99); } catch {}
+  const pool = npcs().filter((e) => !e.present);
+  const first = (e) => e.name.split(/\s+/)[0];
+  let pick = null, why = '';
+  const due = pool.filter((e) => e.nudge && (e.nudge.due ?? 0) <= n).sort((a, b) => (b.nudge.kind === 'stood') - (a.nudge.kind === 'stood'));
+  if (due.length && (force || due[0].nudge.kind === 'stood' || n - last >= 3)) { pick = due[0]; why = pick.nudge.why; }
+  if (!pick && (force || n - last >= 4)) {
+    const narr = narrPassages().slice(-3);
+    const withYou = narr.length === 3 ? narr.map((m) => new Set(m.meta?.here || [])).reduce((a, b) => new Set([...a].filter((x) => b.has(x)))) : new Set();
+    const rival = [...withYou].find((r) => npcs().some((x) => x.name === r));
+    const jealous = rival ? pool.filter((e) => e.name !== rival && jealousType(e) && n - (e.pinged ?? -99) >= 10 && n - lastTextN(e) >= 3) : [];
+    if (jealous.length && (force || Math.random() < 0.4)) {
+      pick = jealous[Math.floor(Math.random() * jealous.length)];
+      why = `${first(pick)} has a feeling ${S.char.name} has been spending a lot of time with ${rival} lately (they heard something, saw something, or just guessed) — and it stings. They're jealous or feel left out, in their own way.`;
+    }
+    if (!pick) {
+      const miss = pool.filter((e) => warmTo(e) && n - Math.max(lastTogether(e), lastTextN(e)) >= 10 && n - (e.pinged ?? -99) >= 10);
+      if (miss.length && (force || Math.random() < 0.35)) {
+        pick = miss[Math.floor(Math.random() * miss.length)];
+        why = `${first(pick)} hasn't seen or heard from ${S.char.name} in a while and misses them — or is annoyed at being forgotten, depending on who they are.`;
+      }
+    }
+  }
+  if (!pick) return;
+  evtBusy = true;
+  try {
+    try { localStorage.setItem(evtKey(), String(n)); } catch {}
+    { const { id, ...rest } = pick; await persistLore({ id, ...rest, nudge: null, pinged: n }); } // null, not left out: the copy in memory merges
+    const fresh = npcs().find((x) => x.name === pick.name) || pick;
+    const res = await aiFetch('/api/chapter', { method: 'POST', headers: authHeaders(), body: JSON.stringify(textBody(fresh, { initiate: true, reason: why, when: sceneState()?.time || '', ...(desireOn(fresh) ? { desire: desireOf(fresh) } : {}) })) });
+    const j = await res.json().catch(() => ({}));
+    if (!res.ok || S.char?.id !== charId) return;
+    await receiveTexts(fresh, { ...j, initiated: true }, n);
+  } catch {} finally { evtBusy = false; }
+}
+window.__ffEvt = (o) => maybeEventText(o); // test hook
 // ---------- 📱 Phone ----------
 // Text any character. They answer in their own voice from wherever they are; the narrator knows what was said.
 // Texts they send you on their own (from "the others keep living") show up in the same thread.
@@ -4477,7 +4599,8 @@ function textBody(fresh, extra = {}, skipT = null) {
       story: [st.place && `at ${st.place}`, st.time, ...S.messages.filter((m) => m.role === 'narrator' && m.text).slice(-1).map((m) => fillNames(m.text, S.char.name).slice(-900))].filter(Boolean).join('. '),
       facts: storyFacts().slice(0, 15), chapters: (chronicle()?.chapters || []).slice(-3).map((c) => `${c.n}. ${c.title} — ${fillNames(c.summary || '', S.char.name)}`),
       ...(S.traits.length ? { yourTraits: S.traits.map((t) => ({ name: t.name, value: t.value })) } : {}),
-      thread: phoneThread(fresh).filter((m) => m.t !== skipT && m.from !== 'sys').slice(-40).map((m) => ({ from: m.from, text: [m.photo ? `[sent a photo: ${m.photo}]` : m.voice ? `[voice message] ${m.voice}` : '', m.text || ''].filter(Boolean).join(' ') })),
+      thread: phoneThread(fresh).filter((m) => m.t !== skipT && m.from !== 'sys').slice(-40).map((m) => (m.unsent ? { from: 'them', unsent: m.unsent }
+        : { from: m.from, text: [m.photo ? `[sent a photo: ${m.photo}]` : m.voice ? `[voice message] ${m.voice}` : '', m.text || ''].filter(Boolean).join(' '), ...(m.react ? { react: m.react } : {}) })),
       character: { name: fresh.name, about: firstSentences(fillNames(fresh.text, S.char.name, fresh.name), 4), note: fresh.note ? fillNames(fresh.note, S.char.name, fresh.name) : '',
         speech: fresh.speech ? fillNames(fresh.speech, S.char.name, fresh.name).slice(0, 600) : '',
         ...(fresh.textStyle ? { textStyle: fresh.textStyle } : {}),
@@ -4513,7 +4636,25 @@ async function receiveTexts(e, j, n) {
     await sleep(wait === 'instant' ? 500 : between([900, 2000]));
     setSh({ status: 'read' });
   }
-  if (anything) await sleep(between(WAIT_MS[wait] || WAIT_MS.quick));
+  if (j.react && !j.initiated) { // a tapback on your last message
+    await sleep(between([500, 1300]));
+    const cur = npcs().find((x) => x.name === e.name);
+    const mine = (cur?.texts || []).filter((m) => m.from === 'you').at(-1);
+    if (mine) { const { id, ...rest } = cur; await persistLore({ id, ...rest, texts: cur.texts.map((m) => (m === mine ? { ...m, react: j.react } : m)) }); setSh({}); draw(); }
+    if (!isOpen()) S.notice = `📱 ${e.name.split(/\s+/)[0]} reacted ${j.react} to your message`;
+  }
+  if (anything || j.unsent) await sleep(between(WAIT_MS[wait] || WAIT_MS.quick));
+  if (j.hesitate && (anything || j.unsent)) { // typing… stops… starts again
+    setSh({ typing: true, status: null }); await sleep(between([1400, 2800]));
+    setSh({ typing: false }); await sleep(between([1300, 2600]));
+  }
+  if (j.unsent) { // they wrote something, then took it back — you only see that they did
+    setSh({ typing: true, status: null }); await sleep(between([1600, 3200]));
+    await add({ from: 'them', unsent: j.unsent, text: '', t: Date.now(), n });
+    setSh({ typing: false }); draw(); scrollThread();
+    if (!isOpen()) S.notice = `📱 ${e.name.split(/\s+/)[0]} unsent a message`;
+    await sleep(between([900, 1800]));
+  }
   for (const r of j.replies) {
     setSh({ typing: true, status: null });
     await sleep(Math.max(700, Math.min(4200, r.length * 55)) * (0.8 + Math.random() * 0.4));
@@ -4547,9 +4688,10 @@ async function receiveTexts(e, j, n) {
     if (cur) { const { id, ...rest } = cur; await persistLore({ id, ...rest, moments: [...(cur.moments || []), { ch: (chronicle()?.chapters || []).length + 1, text: `📱 ${j.moment}`, src: 'text' }].slice(-16) }).catch(() => {}); }
   }
   const first = e.name.split(/\s+/)[0];
+  if (j.plan) await addPlan(e, j.plan, n, add).catch(() => {});
   const parts = Object.entries(applied).map(([k, v]) => `${k.includes(' · ') ? `${first} · ${k.split(' · ')[1].replace(/_/g, ' ')}` : `You · ${k}`} ${v > 0 ? '+' : ''}${v}`);
   if (parts.length) await add({ from: 'sys', text: parts.join('   '), t: Date.now(), n });
-  if (!anything && wait === 'ignore') setSh({ status: 'read' }); // left on read
+  if (!anything && !j.unsent && wait === 'ignore') setSh({ status: 'read' }); // left on read
   draw(); scrollThread();
 }
 async function sendText(pic = null) {
@@ -4648,6 +4790,7 @@ function prepareVoice(text, who) {
 const voiceSecs = (t) => Math.max(2, Math.round(String(t).split(/\s+/).length / 2.6));
 function textBubble(m, e) {
   if (m.from === 'sys') return h('div', { class: 'txtsys' }, m.text);
+  if (m.unsent) return h('div', { class: 'txtunsent' }, `${e.name.split(/\s+/)[0]} unsent a message`);
   if (m.voice) return h('div', { class: 'txt them voicemsg' },
     h('button', { class: 'vplay', 'aria-label': 'Play voice message', onclick: () => readAloud(m.voice, { only: e.name }) }, '▶'),
     h('span', { class: 'vwave' }, '▁▃▅▂▆▃▁▄▂▅'), h('span', { class: 'small muted' }, `0:${String(voiceSecs(m.voice)).padStart(2, '0')}`),
@@ -4660,7 +4803,8 @@ function textBubble(m, e) {
         : h('div', { class: 'photowait small muted' }, m.pending ? '📷 Sending a photo…' : m.failed ? '📷 Photo didn’t load' : '📷 Photo'),
       m.text ? h('div', { class: 'pcap' }, me ? m.text : scrub(m.text)) : null);
   }
-  return h('div', { class: `txt ${m.from === 'you' ? 'me' : 'them'}${m.story ? ' fromstory' : ''}`, title: m.story ? 'Sent in the story' : '' }, m.from === 'you' ? m.text : scrub(m.text));
+  return h('div', { class: `txt ${m.from === 'you' ? 'me' : 'them'}${m.story ? ' fromstory' : ''}${m.react ? ' reacted' : ''}`, title: m.story ? 'Sent in the story' : '' }, m.from === 'you' ? m.text : scrub(m.text),
+    m.react ? h('span', { class: 'tapback', title: `${e.name.split(/\s+/)[0]} reacted` }, m.react) : null);
 }
 // 📎 Sending a picture: take one of yourself (painted like your story's pictures), pick one from the story, or upload one.
 // The character can't see pixels, so every picture goes with a short description of what's in it — that's what they react to.
@@ -4876,7 +5020,7 @@ async function saveCompanion(data) {
 let companionBusy = false;
 function companionPayload(kind, said, extra = {}) {
   const d = companionData(), you = S.char.name;
-  const texts = npcs().flatMap((e) => (e.texts || []).filter((t) => t.from !== 'sys').slice(-3).map((t) => ({ t: t.t || 0, line: `${t.from === 'you' ? `${you} → ${e.name}` : `${e.name} → ${you}`}: ${t.text || (t.photo ? `[photo: ${t.photo}]` : t.voice ? `[voice: ${t.voice}]` : '')}` })))
+  const texts = npcs().flatMap((e) => (e.texts || []).filter((t) => t.from !== 'sys' && !t.unsent).slice(-3).map((t) => ({ t: t.t || 0, line: `${t.from === 'you' ? `${you} → ${e.name}` : `${e.name} → ${you}`}: ${t.text || (t.photo ? `[photo: ${t.photo}]` : t.voice ? `[voice: ${t.voice}]` : '')}` })))
     .sort((a, b) => a.t - b.t).slice(-8).map((x) => x.line);
   return {
     action: 'companion', kind, said, protagonist: you, ...extra,
@@ -5076,7 +5220,7 @@ function scrollThread() { setTimeout(() => { const t = document.querySelector('.
 function phoneSheet() {
   const sh = S.sheet, e = sh.with ? npcs().find((x) => x.name === sh.with) : null;
   if (!e) {
-    const people = [...npcs()].map((x) => ({ x, last: phoneThread(x).filter((m) => m.from !== 'sys').at(-1) })).sort((a, b) => (b.last?.t || 0) - (a.last?.t || 0));
+    const people = [...npcs()].map((x) => ({ x, last: phoneThread(x).filter((m) => m.from !== 'sys' && !m.unsent).at(-1) })).sort((a, b) => (b.last?.t || 0) - (a.last?.t || 0));
     return sheet('📱 Phone',
       people.length ? h('div', { class: 'contacts' }, ...people.map(({ x, last }) => h('button', { class: 'contact', onclick: () => openPhone(x.name) },
         face(x.name), h('div', { class: 'grow' }, h('div', { class: 'row' }, h('strong', {}, x.name), x.present ? h('span', { class: 'muted small' }, ' · here') : null,
@@ -5091,6 +5235,7 @@ function phoneSheet() {
     h('div', { class: 'row phonehead' }, h('button', { class: 'ghost small', onclick: () => { S.sheet = { type: 'phone', with: null }; draw(); } }, '‹ All chats'),
       face(e.name), h('span', { class: 'grow small muted' }, e.present ? 'In the scene with you' : 'Not with you'),
       desireOn(e) ? h('span', { class: 'heatmeter', title: `Desire: ${desireOf(e)} — ${heatLabel(desireOf(e))}` }, '🌡️', h('i', {}, h('b', { style: `width:${desireOf(e)}%` })), h('span', { class: 'small' }, heatLabel(desireOf(e)))) : null),
+    (e.plans || []).some((p) => p.status === 'open') ? h('div', { class: 'txtplans' }, ...(e.plans || []).filter((p) => p.status === 'open').map((p) => h('div', { class: 'txtplan small' }, `📌 ${fillNames(p.what, S.char.name, e.name)}${p.when ? ` · ${p.when}` : ''}`))) : null,
     h('div', { class: 'phonethread' },
       thread.length ? thread.map((m) => textBubble(m, e))
         : h('p', { class: 'muted small center' }, `Say hi to ${first}.`),
@@ -6009,6 +6154,8 @@ function settingsSheet() {
     h('select', { id: 'surprise', onchange: (e) => { settings.surprise = Number(e.target.value); S.notice = 'Dice setting saved.'; draw(); } },
       ...[[0, 'Never — only when the narrator asks'], [10, 'Rarely (about 1 in 10)'], [20, 'Sometimes (about 1 in 5)'], [35, 'Often (about 1 in 3)'], [50, 'Very often (about 1 in 2)']]
         .map(([v, l]) => h('option', { value: v, selected: settings.surprise === v }, l))),
+    h('label', { class: 'muted small block' }, h('input', { type: 'checkbox', checked: settings.eventTexts, onchange: (e) => { settings.eventTexts = e.target.checked; draw(); } }),
+      ' 📱 Characters text you first — after a big moment together, when they’re jealous, when they miss you, or when you didn’t show up'),
     spicy() ? h('label', { class: 'muted small block' }, h('input', { type: 'checkbox', checked: settings.lateTexts, onchange: (e) => { settings.lateTexts = e.target.checked; draw(); } }),
       ' 🌙 Late-night texts — after 9 pm, characters who want you text first (bolder the higher their 🌡️ desire)') : null,
     h('h3', {}, '✦ Iris'),

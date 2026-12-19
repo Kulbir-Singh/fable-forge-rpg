@@ -129,6 +129,7 @@ async function offscreen(b) {
 // ---------- 📱 phone: texting a character ----------
 // They answer like a real text thread: short, in their own voice, from wherever they are and whatever they're doing.
 // What a texting exchange leaves behind: one line the story remembers, and a small nudge to how they feel (±1 per stat).
+export const TAPBACKS = ['❤️', '😂', '👍', '👎', '‼️', '❓', '😮', '😢', '🔥'];
 export function cleanTextMemory(j, { stats = {}, traits = [] } = {}) {
   const v = j || {};
   const you = {};
@@ -146,8 +147,20 @@ export function cleanTextMemory(j, { stats = {}, traits = [] } = {}) {
     const n = Math.round(Number(x));
     if (key in stats && Number.isFinite(n) && n && Object.keys(shift).length < 3) shift[key] = Math.max(-2, Math.min(2, n));
   }
+  const none = (x) => !x || /^(null|none|no|n\/a|false|nothing)\.?$/i.test(String(x).trim());
+  // 📌 a concrete arrangement made in the chat — the story will hold the protagonist to it
+  let plan = null;
+  const pv = v.plan && typeof v.plan === 'object' ? v.plan : typeof v.plan === 'string' ? { what: v.plan } : null;
+  if (pv && !none(pv.what)) {
+    const what = clip(String(pv.what).replace(/\s+/g, ' ').replace(/^["“]|["”]$/g, '').trim(), 140);
+    if (what.split(/\s+/).length >= 2) plan = { what, ...(!none(pv.when) ? { when: clip(String(pv.when).replace(/\s+/g, ' ').trim(), 40) } : {}) };
+  }
+  // small human touches: a tapback, a message typed and unsent, typing that stops and starts
+  const react = TAPBACKS.find((e) => String(v.react || '').trim().startsWith(e)) || null;
+  const unsent = none(v.unsent) ? '' : clip(String(v.unsent).replace(/\s+/g, ' ').replace(/^["“]|["”]$/g, '').trim(), 200);
   return { ...(moment && !/^(null|none|nothing)\.?$/i.test(moment) ? { moment: clip(moment, 200) } : {}), ...(Object.keys(shift).length ? { shift } : {}),
-    ...(Object.keys(you).length ? { you } : {}), ...(wait ? { wait } : {}), ...(style ? { style } : {}) };
+    ...(Object.keys(you).length ? { you } : {}), ...(wait ? { wait } : {}), ...(style ? { style } : {}), ...(plan ? { plan } : {}),
+    ...(react ? { react } : {}), ...(unsent ? { unsent } : {}), ...(v.hesitate === true || v.hesitate === 'true' ? { hesitate: true } : {}) };
 }
 export function cleanTexts(j, { name = '', you = '' } = {}) {
   const raw = Array.isArray(j?.replies) ? j.replies : typeof j?.reply === 'string' ? [j.reply] : [];
@@ -177,7 +190,9 @@ export function cleanMedia(j) {
 async function texting(b) {
   const you = clip(b.protagonist, 60) || 'the protagonist', c = b.character || {};
   const name = clip(c.name, 60) || 'them';
-  const thread = (Array.isArray(b.thread) ? b.thread : []).slice(-40).map((m) => `${m.from === 'you' ? you : name}: ${clip(m.text, 400)}`).join('\n');
+  const thread = (Array.isArray(b.thread) ? b.thread : []).slice(-40).map((m) => m.unsent
+    ? `(${name} typed "${clip(m.unsent, 200)}" and unsent it — ${you} never saw the words, only that a message was unsent)`
+    : `${m.from === 'you' ? you : name}: ${clip(m.text, 400)}${m.react ? ` [${m.from === 'you' ? name : you} reacted ${clip(m.react, 4)}]` : ''}`).join('\n');
   const sent = clip(String(b.photo || '').trim(), 400); // a photo the protagonist just sent
   const said = String(b.message || '').trim();
   const stats = c.stats && typeof c.stats === 'object' ? Object.entries(c.stats).filter(([, v]) => Number.isFinite(Number(v))).slice(0, 10) : [];
@@ -201,8 +216,13 @@ async function texting(b) {
       'Never narrate, never describe actions in asterisks, never speak for ' + you + '. ' +
       `${name} remembers: everything in the thread, the key moments between you, and what happened in the story — stay consistent with all of it, bring earlier things up when it's natural (a plan you made, a photo from before, something said in person), and never contradict it. ` +
       picRule +
-      (b.initiate ? `${name} texts ${you} FIRST, unprompted — it's ${clip(b.when, 40) || 'late at night'} and ${you} is on their mind. Start the conversation the way ${name} would: a callback to something between you, a "u up?", a tease, a confession, a question, or a photo. ` +
-        (b.adult ? `How bold they are follows their desire for ${you} (${Math.max(0, Math.min(100, Math.round(Number(b.desire) || 0)))}/100) and their personality: low = a sweet or playful check-in, middle = flirting and teasing, high = openly wanting ${you}, suggestive, maybe a revealing photo — in their own voice and style; never past their limits. ` : 'Keep it friendly and non-romantic. ') : '') +
+      (b.initiate ? (b.reason
+        ? `${name} texts ${you} FIRST, unprompted${b.when ? ` (${clip(b.when, 40)})` : ''}, because: ${clip(b.reason, 500)}. That's what's on their mind — open with it the way ${name} would (straight out, sideways, with a joke, a question, a jab, a photo, or by pretending it's about something else), true to how they feel about ${you}. ` +
+          (b.adult ? `If they want ${you}, it can show (their desire: ${Math.max(0, Math.min(100, Math.round(Number(b.desire) || 0)))}/100) — but if they're hurt, jealous or annoyed, that comes first. Never past their limits. ` : 'Keep it non-romantic. ')
+        : `${name} texts ${you} FIRST, unprompted — it's ${clip(b.when, 40) || 'late at night'} and ${you} is on their mind. Start the conversation the way ${name} would: a callback to something between you, a "u up?", a tease, a confession, a question, or a photo. ` +
+          (b.adult ? `How bold they are follows their desire for ${you} (${Math.max(0, Math.min(100, Math.round(Number(b.desire) || 0)))}/100) and their personality: low = a sweet or playful check-in, middle = flirting and teasing, high = openly wanting ${you}, suggestive, maybe a revealing photo — in their own voice and style; never past their limits. ` : 'Keep it friendly and non-romantic. ')) : '') +
+      `Small human touches, only when they fit (most replies have none, never more than one): "react" — one tapback on ${you}'s last message (${TAPBACKS.join(' ')}) when a reaction says it; "unsent" — the words of a message ${name} typed and then unsent (too honest, too much, said in the heat of the moment — ${you} only sees that something was unsent); "hesitate": true — ${name} starts typing, stops, starts again (nervous, rewriting, unsure). Typos only if that's how they text; fix one with a quick "*word" bubble. ` +
+      `If the two of you settle something concrete that should happen in the story — meet somewhere, come over, bring something, call later, keep a secret, do a favour — put it in "plan" so the story can hold ${you} to it. `+
       (sent ? `${you} just sent you a photo — you can see it (it's described in [brackets]). React to what's actually in it, the way ${name} would: notice details, tease, compliment, ask about it, or play it cool${b.adult ? '' : ', and keep it friendly and non-romantic'}. ` : '') +
       `They can also send ONE photo or ONE voice message with the reply — a photo when ${you} asks for one or it naturally fits (a selfie, where they are, what they're wearing, something they want to show), a voice message when they'd rather talk (teasing, emotional, a long story, they're busy) — but most replies are just text. ` +
       `Photos are taken by ${name} themselves${b.racy ? ' and can be as flirty or revealing as the thread has become (both adults)' : ', and stay tasteful — nothing sexual or revealing'}. ` +
@@ -210,7 +230,9 @@ async function texting(b) {
       `"moment": null or "ONE short past-tense line worth remembering for the story, naming both (a plan made, a promise, a confession, a fight, a secret, a photo sent and how it landed) — null for small talk", ` +
       `"shift": {} or {"stat": -2..2} — how this exchange changed how ${name} feels about ${you} (use the stat names given — e.g. trust, affection, attraction, tension — at most 3; 0 / {} for small talk), ` +
       `"you": {} or {"Trait": 1 or -1} — only if ${you} showed a trait in what they wrote (use ${you}'s trait names given; at most 2), ` +
-      `"wait": "instant|quick|slow|busy|ignore" — how soon ${name} answers, from their personality, mood and what they're doing (ignore = leaves it on read: then "replies" is [])` +
+      `"wait": "instant|quick|slow|busy|ignore" — how soon ${name} answers, from their personality, mood and what they're doing (ignore = leaves it on read: then "replies" is []), ` +
+      `"plan": null or {"what": "the arrangement, 4-16 words, who does what (e.g. ${you} meets ${name.split(/\s+/)[0]} at the pier)", "when": "e.g. 9 tonight, tomorrow after class — or \"\""} (only when something concrete was just agreed or promised), ` +
+      `"react": null or one emoji, "unsent": null or "the words", "hesitate": false` +
       `${c.textStyle ? '' : `, "style": "one sentence: how ${name} texts (caps, punctuation, emoji, length, speed, quirks)"`}}. "replies" may be empty if a photo or voice message says it all.`,
     user: `Who ${name} is: ${clip(c.about, 900) || '(little known)'}` +
       `${c.note ? `\nHow to play them: ${clip(c.note, 700)}` : ''}${c.speech ? `\nHow they talk: ${clip(c.speech, 600)}` : ''}` +

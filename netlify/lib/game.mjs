@@ -727,6 +727,15 @@ export function cleanState(j, { cast = [], protagonist = '' } = {}) {
   if (Array.isArray(j.threads)) out.threads = j.threads.map((t) => clip(String(t ?? '').trim(), 140)).filter((t) => t.length > 3).slice(0, 5);
   return Object.keys(out).length ? out : null;
 }
+// 📌 promises made by text: [{i, who, what, when, ago}] → numbered lines for the narrator and the bookkeeper
+export function promiseList(state = {}) {
+  return (Array.isArray(state?.promises) ? state.promises : []).slice(0, 6).map((p, k) => {
+    const i = Number.isInteger(p?.i) ? p.i : k + 1, who = clip(p?.who, 60), what = clip(p?.what, 140);
+    if (!who || !what) return null;
+    const when = clip(p?.when, 40), ago = Number(p?.ago);
+    return { i, line: `${who}: ${what}${when ? ` (when: ${when})` : ''}${Number.isFinite(ago) ? ` — agreed ${ago <= 0 ? 'just now' : ago === 1 ? '1 passage ago' : `${ago} passages ago`}` : ''}` };
+  }).filter(Boolean);
+}
 export function sceneLine(state = {}) {
   const doing = Object.entries(state.doing || {}).map(([n, v]) => `${n === '__you__' ? 'you' : n}: ${v}`).join('; ');
   return [state.place && `place: ${state.place}`, state.time && `time: ${state.time}`, state.mood && `mood: ${state.mood}`, doing && `doing — ${doing}`,
@@ -746,6 +755,8 @@ export function sceneGuide(state, { cast = [], protagonist = '', heroOutfit = ''
       ? 'The mood is flirty: adult characters who are drawn to the protagonist let it show in what they say — teasing, innuendo, bold or provocative lines in their own voice.\n' : '') +
     (Array.isArray(state.meanwhile) && state.meanwhile.length ? `Meanwhile, elsewhere (the protagonist does NOT know this unless they were told — use it for consequences they can run into, and let these characters bring it with them when they appear):\n${state.meanwhile.slice(-6).map((m) => `- ${clip(m, 220)}`).join('\n')}\n` : '') +
     (Array.isArray(state.inbox) && state.inbox.length ? `What reached the protagonist recently (they know this):\n${state.inbox.slice(-4).map((m) => `- ${clip(m, 300)}`).join('\n')}\n` : '') +
+    (promiseList(state).length ? `Promises made by text (both sides know them — the story holds the protagonist to them):\n${promiseList(state).map((p) => `- ${p.line}`).join('\n')}\n` +
+      'When the story reaches that time or place, the other person is there or expects it — and notices whether the protagonist shows up. If the protagonist goes somewhere else or lets the time pass, they are stood up, and it lands: they don\'t forget. Never settle one without the story showing it.\n' : '') +
     'Nobody changes clothes, place or what they hold without the story showing it.]';
 }
 
@@ -770,9 +781,10 @@ export function ledgerMessages({ protagonist, heroOutfit = '', cast = [], passag
       (state ? ' Also include "state": the scene record updated to how things stand at the END of this passage — {"place": "where they are, 2-8 words", "time": "time of day / when, 1-4 words", "mood": "the mood, 1-4 words", ' +
         '"doing": {"you": "what the protagonist is doing and holding, 3-10 words", "Name": "same for each character in the scene"}, "threads": ["unresolved situations, promises, questions or dangers still hanging — up to 5, one short line each"]}. ' +
         'Start from the current record below: keep what hasn\'t changed, change only what the passage changed, drop threads that got resolved, add new ones. Only people who are in the scene at the end go in "doing".' : '') +
+      (promiseList(state).length ? ' Also include "promises": {"<number>": "kept" or "broken"} for the text promises listed below that were clearly settled in this passage — kept (it happened: the protagonist showed up, did it, kept the secret) or broken (the protagonist clearly missed it, went elsewhere when it was due, let the time pass, or did the opposite). Leave out every one that is still open.' : '') +
       (surprise ? ` Also include "surprise": a short label (3-7 words, no emoji) naming what the planned surprise "${clip(surprise, 120)}" actually turned into in this passage (e.g. "Mindy texts a warning"), or "" if nothing like it happened.` : '') +
       (beats ? ` Also include "beats": [numbers of the planned events below that clearly happened in this passage (fully, even if in a different form than planned)], and "climax": true only if the chapter's decisive moment below was reached and resolved in this passage (won, lost or knocked sideways), else false.` : '') },
-    { role: 'user', content: `${state ? `Current scene record (before this passage): ${sceneLine(state)}\n\n` : ''}${beats ? `Planned events still to happen:\n${beats.pending.map((b) => `${b.i}. ${clip(b.text, 240)}`).join('\n') || '(none — all happened)'}\nThe chapter's decisive moment: ${clip(beats.climax, 300)}\n\n` : ''}Known characters:\n${list}\n${heroOutfit ? `The protagonist's clothes on record: ${clip(heroOutfit, 120)}\n` : ''}\n${action ? `Protagonist's action: ${clip(action, 500)}\n\n` : ''}Passage:\n${clip(passage, 3500)}\n\nJSON: /nothink` },
+    { role: 'user', content: `${state ? `Current scene record (before this passage): ${sceneLine(state)}\n\n` : ''}${promiseList(state).length ? `Promises made by text:\n${promiseList(state).map((p) => `${p.i}. ${p.line}`).join('\n')}\n\n` : ''}${beats ? `Planned events still to happen:\n${beats.pending.map((b) => `${b.i}. ${clip(b.text, 240)}`).join('\n') || '(none — all happened)'}\nThe chapter's decisive moment: ${clip(beats.climax, 300)}\n\n` : ''}Known characters:\n${list}\n${heroOutfit ? `The protagonist's clothes on record: ${clip(heroOutfit, 120)}\n` : ''}\n${action ? `Protagonist's action: ${clip(action, 500)}\n\n` : ''}Passage:\n${clip(passage, 3500)}\n\nJSON: /nothink` },
   ];
 }
 
@@ -836,8 +848,13 @@ export function sanitizeLedger(j, { cast = [], protagonist = '' } = {}) {
   }
   const state = cleanState(j?.state, { cast, protagonist });
   const surprise = typeof j?.surprise === 'string' ? j.surprise.replace(/["{}\[\]]/g, '').trim().slice(0, 60) : '';
+  const promisesDone = [];
+  for (const [k, v] of Object.entries(j?.promises && typeof j.promises === 'object' && !Array.isArray(j.promises) ? j.promises : {})) {
+    const i = Number(k), st = String(v || '').toLowerCase().trim();
+    if (Number.isInteger(i) && i >= 1 && i <= 6 && (st === 'kept' || st === 'broken') && !promisesDone.some((p) => p.i === i)) promisesDone.push({ i, status: st });
+  }
   const beatsDone = Array.isArray(j?.beats) ? [...new Set(j.beats.map(Number).filter((n) => Number.isInteger(n) && n >= 0 && n < 8))] : [];
-  return { entered, left, fresh, scene, here, ...(texts.length ? { texts } : {}), ...(extras.length ? { extras } : {}), ...(Object.keys(wearing).length ? { wearing } : {}), ...(beatsDone.length ? { beatsDone } : {}), ...(j?.climax === true ? { climax: true } : {}), ...(surprise ? { surprise } : {}), ...(state ? { state } : {}) };
+  return { entered, left, fresh, scene, here, ...(texts.length ? { texts } : {}), ...(extras.length ? { extras } : {}), ...(Object.keys(wearing).length ? { wearing } : {}), ...(beatsDone.length ? { beatsDone } : {}), ...(promisesDone.length ? { promisesDone } : {}), ...(j?.climax === true ? { climax: true } : {}), ...(surprise ? { surprise } : {}), ...(state ? { state } : {}) };
 }
 
 // A new scene replaces who's present: exactly the people named for it (plus anyone new), everyone else has left.
