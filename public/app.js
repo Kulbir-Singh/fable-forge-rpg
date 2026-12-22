@@ -2,6 +2,7 @@ import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import { deriveKey, encrypt, decrypt, newSalt, makeKeyCheck, verifyKeyCheck, openDataKey, rewrapForPassphrase, encryptBytes, decryptBytes, toB64, fromB64 } from './crypto.js';
 import { normalizeImport, summarize, EXAMPLE, fillNames, lenientParse } from './importer.js';
 import { mountBubbles } from './bubbles.js';
+import { loadAll, insertOnce } from './saving.js';
 import { scrubWords, revealing } from './wordfilter.js';
 import { icon, iconify, plainLabel } from './icons.js';
 import { cut, mend } from './emoji.js';
@@ -1034,24 +1035,26 @@ async function openCharacter(c) {
   S.importPreview = null;
   if (S.char?.id !== c.id && !S.keepIntro) S.pendingIntro = [];
   S.keepIntro = false;
-  S.busy = true; S.char = { ...c }; S.tab = 'story'; S.editing = null; S.error = ''; draw();
+  S.busy = true; S.unsaved = null; S.char = { ...c }; S.tab = 'story'; S.editing = null; S.error = ''; draw();
   setTimeout(() => { if (S.char?.id === c.id) hurryTexts(8000); }, 5000); // texts still waiting for an answer from last time
   if (!resumeAnimJobs.done) { resumeAnimJobs.done = true; setTimeout(resumeAnimJobs, 1500); }
   setTimeout(() => maybeLateText().catch(() => {}), 15000);
   try {
-    const q = (t, order = 'created_at') => S.sb.from(t).select('*').eq('character_id', c.id).order(order);
-    const [t, m, d, l, im] = await Promise.all([q('traits'), q('messages'), q('decisions'), q('lore_entries'),
-      S.sb.from('images').select('id,kind,message_id,created_at').eq('character_id', c.id).order('created_at')]);
-    for (const r of [t, m, d, l, im]) if (r.error) throw r.error;
+    const q = (t) => S.sb.from(t).select('*').eq('character_id', c.id).order('created_at');
+    // these grow with the story, past what one request returns
+    const every = (t, cols = '*') => loadAll((from, to) => S.sb.from(t).select(cols, { count: 'exact' }).eq('character_id', c.id).order('created_at').order('id').range(from, to));
+    const [t, m, d, l, im] = await Promise.all([q('traits'), every('messages'), every('decisions'), q('lore_entries'), every('images', 'id,kind,message_id,created_at')]);
+    for (const r of [t, l]) if (r.error) throw r.error;
     S.traits = t.data;
     S.char.backstory = await safeDecrypt(c.backstory_ct, c.backstory_iv);
     S.char.memory = await safeDecrypt(c.memory_ct, c.memory_iv);
     S.char.authorsNote = await safeDecrypt(c.authors_note_ct, c.authors_note_iv);
     S.char.appearance = await safeDecrypt(c.appearance_ct, c.appearance_iv);
-    S.messages = await Promise.all(m.data.map(async (r) => ({ ...r, meta: r.roll || {}, text: r.role === 'narrator' ? cleanPassage(await safeDecrypt(r.ciphertext, r.iv)) : await safeDecrypt(r.ciphertext, r.iv) })));
-    S.decisions = await Promise.all(d.data.map(async (r) => ({ ...r, summary: await safeDecrypt(r.summary_ct, r.summary_iv) })));
+    S.messages = await Promise.all(m.map(async (r) => ({ ...r, meta: r.roll || {}, text: r.role === 'narrator' ? cleanPassage(await safeDecrypt(r.ciphertext, r.iv)) : await safeDecrypt(r.ciphertext, r.iv) })));
+    S.decisions = await Promise.all(d.map(async (r) => ({ ...r, summary: await safeDecrypt(r.summary_ct, r.summary_iv) })));
     S.lore = (await Promise.all(l.data.map(async (r) => ({ id: r.id, ...(await unseal(r.data_ct, r.data_iv)) })))).filter((x) => x.name !== undefined);
-    S.images = im.data.map((r) => ({ id: r.id, kind: r.kind, message_id: r.message_id, url: null }));
+    S.images = im.map((r) => ({ id: r.id, kind: r.kind, message_id: r.message_id, url: null }));
+    S.unsaved = await keptTurn(c.id); // a passage that couldn't be saved last time
     const first = [...S.images.filter((i) => i.kind === 'portrait'), ...S.images.filter((i) => i.kind === 'scene').slice(-4)];
     // the words come first; pictures fill in behind them (and one unreadable picture never stops the story opening)
     for (const p of first) ensureImage(p).then(() => { clearTimeout(lazyDraw); lazyDraw = setTimeout(draw, 60); }).catch(() => {});
@@ -1393,6 +1396,7 @@ function drawStory() {
         h('button', { class: 'tool', disabled: !!S.painting, onclick: () => illustrate(m) }, '🎨 Plan a shot')]) : null)));
   }
 
+  if (S.unsaved && !S.live) doc.append(...unsavedPassage(S.unsaved));
   if (S.live) {
     doc.append(h('div', { class: 'seg narrator', id: 'liveseg' },
       h('div', { id: 'livehead' }, ...liveHead()),
@@ -1410,7 +1414,9 @@ function drawStory() {
       h('span', { class: 'muted', id: 'genlabel' }, S.live.roll ? '🎲 The dice have spoken…' : '✦ The narrator is writing…'),
       h('button', { class: 'stop', onclick: cancelGeneration }, '■ Stop'));
   } else if (S.busy) {
-    composer = h('div', { class: 'genbar' }, h('span', { class: 'muted' }, 'Working…'));
+    composer = h('div', { class: 'genbar' }, h('span', { class: 'muted' }, S.unsaved ? 'Saving…' : 'Working…'));
+  } else if (S.unsaved) {
+    composer = unsavedCard();
   } else if (!S.messages.length) {
     composer = h('div', {},
       (() => {
@@ -1599,6 +1605,7 @@ function vnView() {
       h('div', { class: 'vntext', key: `${v.msgId}:${v.beat}` }, b.text, b.tag ? h('span', { class: 'vntag' }, ` ${b.tag}`) : null),
       S.live ? h('div', { class: 'vnbar' }, h('span', { class: 'muted' }, '✦ The narrator is writing…'), h('button', { class: 'ghost small', onclick: cancelGeneration }, '■ Stop'))
       : S.busy ? h('div', { class: 'vnbar' }, h('span', { class: 'muted' }, 'Working…'))
+      : S.unsaved ? h('div', { class: 'vnbar' }, h('button', { onclick: () => { setVn(false); } }, 'A passage isn’t saved yet — see it'))
       : atEnd && pr ? h('div', { class: 'vnbar' }, h('button', { onclick: () => { setVn(false); } }, '🎲 A crucial moment — choose your move'))
       : atEnd ? h('div', { class: 'vnbar' },
           h('div', { class: 'vnmodes' }, ...[['do', 'Do'], ['say', 'Talk']].map(([k, l]) => h('button', { class: `chip pick${S.inputMode === k ? ' on' : ''}`, onclick: () => { S.draft = val('action'); S.inputMode = k; draw(); } }, l)),
@@ -1784,6 +1791,7 @@ function send() {
 
 // Player-written story text: saved straight into the story, optionally followed by the narrator.
 async function addStoryText(thenContinue) {
+  if (heldUp()) return;
   S.tray = false; document.getElementById('action')?.blur();
   const text = val('action').trim();
   if (!text) return thenContinue ? runTurn(S.messages.length ? 'continue' : 'begin') : null;
@@ -1847,7 +1855,8 @@ function cancelGeneration() {
 }
 
 async function runTurn(mode, opts = {}) {
-  if (S.busy) return;
+  if (S.busy || heldUp(opts.rawDraft)) return;
+  const charId = S.char.id;
   if (mode === 'begin' && !opts.introduce) {
     const cast = openingCast();
     if (cast.length) opts = { ...opts, introduce: cast };
@@ -1961,16 +1970,85 @@ async function runTurn(mode, opts = {}) {
     done.narrative = cleanPassage(done.narrative || ''); // whichever server wrote it
     if (!done.narrative && !done.rollRequest && !start?.roll) throw new Error('The narrator returned nothing. Try again.');
 
+    // From here on the passage exists: it's kept on this device until the database has it.
+    const { introduce, talkTo, dreamOf, pace, resumed, rawDraft } = opts;
+    const turn = { charId, mode, input, opts: { introduce, talkTo, dreamOf, pace, resumed, rawDraft }, start, done, cancelled, promises: S.promiseSnap || [],
+      narrId: crypto.randomUUID(), decisionId: crypto.randomUUID(), ...(playerMsg ? { playerId: crypto.randomUUID(), playerText, playerMeta: playerMsg.meta } : {}) };
+    await keepTurn(turn);
+    return await saveTurn(turn, playerMsg);
+  } catch (e) {
+    S.messages = S.messages.filter((m) => !m.pending);
+    S.abort = null;
+    stopStream();
+    if (opts.rawDraft) S.draft = opts.rawDraft;
+    fail(e);
+  }
+}
+
+// ---------- a finished passage that isn't saved yet ----------
+// It's kept on this device (encrypted, like everything else) from the moment it's written until the database has it. If
+// saving fails, the passage stays on screen with "Try saving again", also after closing the app. The ids are chosen before
+// the first try, so trying again never saves anything twice.
+const unsavedKey = (id) => `ff_unsaved_${id}`;
+async function keepTurn(turn) {
+  try { localStorage.setItem(unsavedKey(turn.charId), JSON.stringify(await sealed(turn))); turn.kept = true; } catch { turn.kept = false; } // (no room: it's still on screen)
+}
+async function keptTurn(charId) {
+  try {
+    const e = JSON.parse(localStorage.getItem(unsavedKey(charId)) || 'null'), turn = e && await unseal(e.data_ct, e.data_iv);
+    return turn?.narrId && turn.charId === charId ? { ...turn, kept: true } : null;
+  } catch { return null; }
+}
+const forgetTurn = (charId) => { try { localStorage.removeItem(unsavedKey(charId)); } catch {} };
+function heldUp(draft) { // nothing new until the waiting passage is saved or discarded, so the story stays in order
+  if (!S.unsaved) return false;
+  if (draft) S.draft = draft;
+  S.notice = 'The last passage isn’t saved yet. Save or discard it first.'; draw();
+  return true;
+}
+const isSaved = (id) => S.messages.some((m) => m.id === id);
+function unsavedPassage(t) {
+  return [t.playerId && !isSaved(t.playerId) ? h('div', { class: 'seg player' }, t.playerText) : null,
+    isSaved(t.narrId) ? null : h('div', { class: 'seg narrator', id: 'unsavedseg' },
+      t.start?.roll ? h('div', { class: `roll ${outcomeClass(t.start.roll.outcome)}` }, rollLine(t.start.roll)) : null,
+      h('div', { class: 'prose' }, displayText(t.done.narrative)))].filter(Boolean);
+}
+const unsavedCard = () => h('div', { class: 'card intro', id: 'unsavedcard', role: 'status' },
+  h('strong', {}, 'This passage isn’t saved yet'),
+  h('p', { class: 'muted small' }, S.unsaved.kept ? 'It’s kept safe on this device. Try again when you’re back online.' : 'Keep the app open and try again when you’re back online.'),
+  h('div', { class: 'row' }, h('button', { onclick: saveUnsaved }, 'Try saving again'), h('button', { class: 'ghost small', onclick: discardUnsaved }, 'Discard')));
+async function saveUnsaved() {
+  if (!S.unsaved || S.busy) return;
+  S.busy = true; S.error = ''; draw();
+  await saveTurn(S.unsaved);
+}
+window.addEventListener('online', () => { saveUnsaved(); });
+async function discardUnsaved() {
+  const t = S.unsaved;
+  if (!t || S.busy || !confirm('Discard this passage? It can’t be brought back.')) return;
+  // a try whose answer got lost may have saved it after all
+  for (const id of [t.narrId, t.playerId]) if (id && !isSaved(id)) await S.sb.from('messages').delete().eq('id', id).then(() => {}, () => {});
+  forgetTurn(t.charId); S.unsaved = null;
+  if (t.opts.rawDraft && !isSaved(t.playerId)) S.draft = t.opts.rawDraft;
+  draw();
+}
+
+async function saveTurn(turn, playerMsg = null) {
+  const { charId, mode, input, opts, start, done, cancelled } = turn;
+  const away = () => S.char?.id !== charId;
+  let narr = null, meta = null;
+  try {
+    if (away()) throw new Error('left the story'); // it's kept, and waits there for when the story is opened again
     // 1. save player's message
-    if (playerMsg) {
-      const e = await encrypt(S.key, playerText);
-      const { data, error } = await S.sb.from('messages')
-        .insert({ character_id: S.char.id, role: 'player', ciphertext: e.ct, iv: e.iv, roll: playerMsg.meta }).select().single();
-      if (error) throw error;
-      Object.assign(playerMsg, data, { meta: data.roll, pending: false });
+    if (turn.playerId && !isSaved(turn.playerId)) {
+      const e = await encrypt(S.key, turn.playerText);
+      const data = await insertOnce(S.sb, 'messages', { id: turn.playerId, character_id: charId, role: 'player', ciphertext: e.ct, iv: e.iv, roll: turn.playerMeta });
+      if (away()) throw new Error('left the story');
+      const saved = { ...data, text: turn.playerText, meta: data.roll, pending: false };
+      if (playerMsg) Object.assign(playerMsg, saved); else S.messages.push(saved);
     }
     // 2. save the passage
-    const meta = { mode, ...(mode !== 'dream' ? { before: await sealSnap(snapScene()) } : {}), ...(opts.introduce?.length ? { introduce: opts.introduce } : {}), roll: start?.roll || null, sig: start?.sig || null, event: (start?.event && !/^\p{Extended_Pictographic}/u.test(start.event) && done?.cast?.surprise) || start?.event || null, ...(start?.eventDetail ? { eventDetail: start.eventDetail } : {}),
+    meta = { mode, ...(mode !== 'dream' ? { before: await sealSnap(snapScene()) } : {}), ...(opts.introduce?.length ? { introduce: opts.introduce } : {}), roll: start?.roll || null, sig: start?.sig || null, event: (start?.event && !/^\p{Extended_Pictographic}/u.test(start.event) && done?.cast?.surprise) || start?.event || null, ...(start?.eventDetail ? { eventDetail: start.eventDetail } : {}),
       rollRequest: done.rollRequest || null, ...(cancelled ? { cancelled: true } : {}), ...(opts.talkTo ? { talkTo: opts.talkTo } : {}),
       ...(done.scene?.title ? { scene: { title: String(done.scene.title).slice(0, 80) } } : {}),
       ...(mode === 'dream' ? { dream: true, dreamOf: opts.dreamOf || null } : {}), ...(opts.pace ? { pace: opts.pace } : {}) };
@@ -1978,14 +2056,30 @@ async function runTurn(mode, opts = {}) {
       const from = opts.talkTo || (done.involved?.length === 1 ? done.involved[0] : null);
       if (from && S.lore.some((l) => l.name === from)) meta.selfieFrom = from;
     }
+    narr = S.messages.find((m) => m.id === turn.narrId) || null;
+    if (narr) narr.meta = meta;
+    else {
+      const en = await encrypt(S.key, done.narrative);
+      const nm = await insertOnce(S.sb, 'messages', { id: turn.narrId, character_id: charId, role: 'narrator', ciphertext: en.ct, iv: en.iv, roll: meta });
+      if (away()) throw new Error('left the story');
+      narr = { ...nm, meta, text: done.narrative };
+      S.messages.push(narr);
+    }
+  } catch (e) {
+    S.messages = S.messages.filter((m) => !m.pending);
+    stopStream();
+    S.live = null; S.abort = null; S.busy = false;
+    if (away()) return draw();
+    console.error(e);
+    S.unsaved = turn; S.scrollEnd = true;
+    S.error = `Couldn’t save the passage: ${e?.message || e}`;
+    return draw();
+  }
+  // the passage is safe; what follows is what it changed
+  forgetTurn(charId); S.unsaved = null;
+  try {
     const presentBefore = new Set(npcs().filter((l) => l.present).map((l) => l.name));
-    const en = await encrypt(S.key, done.narrative);
-    const { data: nm, error: ne } = await S.sb.from('messages')
-      .insert({ character_id: S.char.id, role: 'narrator', ciphertext: en.ct, iv: en.iv, roll: meta }).select().single();
-    if (ne) throw ne;
-    const narr = { ...nm, meta, text: done.narrative };
     if (done.continuity?.length) S.notice = `🧩 Continuity fixed: ${done.continuity.join('; ')}`;
-    S.messages.push(narr);
     // whoever you brought in joins first, so an exit in this same passage still sends them away.
     // (Talking to someone doesn't bring them: if they're away, the story shows a call, a text — or that they aren't there.)
     if (!done.scene) await setPresent((opts.introduce || []).filter((n) => !(done.cast?.left || []).includes(n)), true);
@@ -1995,7 +2089,7 @@ async function runTurn(mode, opts = {}) {
     if (offer.length && narr?.id) await setNewFaces(narr.id, offer).catch(() => {});
     const added = await applyCast(done.cast);
     await syncStoryTexts(done.cast?.texts || []).catch(() => {});
-    if (mode !== 'dream' && !cancelled) await settlePromises(done.cast?.promisesDone || [], S.promiseSnap || []).catch(() => {});
+    if (mode !== 'dream' && !cancelled) await settlePromises(done.cast?.promisesDone || [], turn.promises || []).catch(() => {});
     if (S.talkTo && (done.cast?.left || []).some((n) => n.toLowerCase() === S.talkTo.toLowerCase())) {
       if (!S.notice) S.notice = `${S.talkTo.split(/\s+/)[0]} left the scene — you’re not talking to them any more.`;
       S.talkTo = '';
@@ -2039,12 +2133,11 @@ async function runTurn(mode, opts = {}) {
       const r = meta.roll;
       const summary = mode === 'roll' ? (r?.reason || 'Crucial roll') : contChanges ? '(the story continued)' : input;
       const es = await encrypt(S.key, summary);
-      const { data: dd, error: de } = await S.sb.from('decisions').insert({
-        character_id: S.char.id, message_id: narr.id, summary_ct: es.ct, summary_iv: es.iv,
+      const dd = await insertOnce(S.sb, 'decisions', {
+        id: turn.decisionId, character_id: S.char.id, message_id: narr.id, summary_ct: es.ct, summary_iv: es.iv,
         d20: r?.d20 ?? null, modifier: r?.modifier ?? null, dc: r?.dc ?? null, total: r?.total ?? null,
         outcome: r?.outcome ?? (contChanges ? 'continue' : opts.talkTo ? 'conversation' : 'action'), trait_used: r?.trait ?? null, random_event: meta.event, trait_changes: applied,
-      }).select().single();
-      if (de) throw de;
+      });
       S.decisions.push({ ...dd, summary });
       if (!contChanges) {
         S.char.turn_count += 1;
@@ -2075,11 +2168,9 @@ async function runTurn(mode, opts = {}) {
       return runTurn('continue', { resume: done.narrative, resumed: (opts.resumed || 0) + 1, event: null });
     }
   } catch (e) {
-    S.messages = S.messages.filter((m) => !m.pending);
     S.abort = null;
     stopStream();
-    if (opts.rawDraft) S.draft = opts.rawDraft;
-    fail(e);
+    fail(new Error(`The passage is saved, but not everything it changed could be: ${e?.message || e}`));
   }
 }
 
@@ -2188,7 +2279,7 @@ async function removeNarrator(m) {
 }
 
 async function deleteMessage(m) {
-  if (!m || S.busy) return;
+  if (!m || S.busy || heldUp()) return;
   if (m !== lastMsg() && !confirm('Delete this part of the story?')) return;
   try {
     if (m.role === 'narrator') await removeNarrator(m);
@@ -2217,7 +2308,7 @@ async function captureRedo(m) {
 }
 const redoTop = () => { const r = S.redo?.at(-1); return r && r.charId === S.char?.id && r.after === (lastMsg()?.id || null) ? r : null; };
 async function redoLast() {
-  const r = redoTop(); if (!r || S.busy) return;
+  const r = redoTop(); if (!r || S.busy || heldUp()) return;
   S.busy = true; draw();
   try {
     const { id, user_id, created_at, updated_at, ...ch } = r.character;
@@ -2239,7 +2330,7 @@ async function redoLast() {
 // Undo the last step: a passage goes (and its stat, trait and scene changes are reversed); your own action comes back to the text box.
 async function undoLast() {
   const m = lastMsg();
-  if (!m || S.busy) return;
+  if (!m || S.busy || heldUp()) return;
   stopReading();
   const mine = m.role === 'player' && m.meta?.kind !== 'story' ? m.text : null;
   const snap = await captureRedo(m).catch(() => null);
@@ -2263,7 +2354,7 @@ async function undoLast() {
 
 async function retryLast() {
   const m = lastMsg();
-  if (!m || m.role !== 'narrator' || S.busy) return;
+  if (!m || m.role !== 'narrator' || S.busy || heldUp()) return;
   const meta = m.meta || {};
   try {
     await removeNarrator(m);
@@ -6812,7 +6903,7 @@ function storyBar() {
 async function rewindTo(m) {
   const idx = S.messages.indexOf(m);
   const after = S.messages.length - 1 - idx;
-  if (!after || S.busy) return;
+  if (!after || S.busy || heldUp()) return;
   if (!confirm(`Rewind to here? The ${after} passage${after > 1 ? 's' : ''} after this one will be deleted and the trait changes they caused undone.\n\nTip: “Branch” keeps the current story and starts a copy from here instead.`)) return;
   S.busy = true; S.notice = 'Rewinding…'; draw();
   try {
