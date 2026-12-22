@@ -5,7 +5,7 @@ import { mountBubbles } from './bubbles.js';
 import { scrubWords, revealing } from './wordfilter.js';
 import { icon, iconify, plainLabel } from './icons.js';
 import { cut, mend } from './emoji.js';
-import { dropTags, cleanPassage } from './tags.js';
+import { dropTags, cleanPassage, tidyProse } from './tags.js';
 import { noThink, isNarration, cleanThread, closing, replyPlan, replyDelay } from './textline.js';
 import { segmentSpeech, speechPlan, pickSeed, guessSex, SEED_POOLS, KOKORO, KOKORO_NARRATOR, kokoroLabel, pickKokoro, wav16 } from './voices.js';
 
@@ -1168,7 +1168,7 @@ const knownCharactersRaw = () => {
 const avoidOpts = () => ({ god: settings.avoidGod, words: settings.avoidWords });
 const scrub = (t) => scrubWords(t, avoidOpts());
 function liveText(raw) {
-  return dropTags(noThink(raw), { live: true }).trimStart().replace(/[\s\S]*/, (t) => scrub(t));
+  return dropTags(noThink(raw), { live: true }).replace(/[ \t]*\n\s*/g, '\n\n').trimStart().replace(/[\s\S]*/, (t) => scrub(t));
 }
 
 // ---- smooth streaming ----
@@ -1337,7 +1337,7 @@ function drawStory() {
     }
     if (m.meta?.kind === 'story') { // text the player wrote into the story
       doc.append(selectable(m, h('div', { class: 'seg narrator mine' },
-        editing ? editorFor(m) : h('div', { class: 'prose' }, displayText(m.text)),
+        editing ? editorFor(m) : h('div', { class: 'prose' }, displayText(m.text, true)),
         !editing ? passageTools(m, isLast, [h('span', { class: 'muted small' }, '✍ your text')]) : null)));
       return;
     }
@@ -2908,19 +2908,19 @@ function splitSentences(p) {
   if (buf.trim()) out.push(buf);
   return out;
 }
-function displayText(text) {
-  text = scrub(text);
-  if (settings.paragraphs !== 'short') return text;
+function displayText(text, own = false) {
+  text = own ? scrub(text) : tidyProse(scrub(text));
+  if (own || settings.paragraphs !== 'short') return text;
   return String(text || '').split(/\n/).map((para) => {
     const ss = splitSentences(para);
-    if (ss.length < 5) return para;
+    if (ss.length < 5 && (para.length < 420 || ss.length < 2)) return para;
     const chunks = []; let cur = [];
     for (const x of ss) {
       // a new speaker's line starts its own paragraph
       const quote = /^\s*["“]/.test(x);
       const prevTalk = cur.length && /["“”]/.test(cur.at(-1));
       // break before a new line of dialogue (not between two lines of the same speech), or after 3 sentences
-      if (cur.length && ((cur.length >= 3 && !(quote && prevTalk)) || (quote && !prevTalk && cur.length >= 2) || cur.length >= 5)) {
+      if (cur.length && ((cur.length >= 3 && !(quote && prevTalk)) || (cur.length >= 2 && !quote && !prevTalk && cur.join('').length + x.length > 340) || (quote && !prevTalk && cur.length >= 2) || cur.length >= 5)) {
         // "Bianca snorts." right before her line belongs with it
         const beat = quote && cur.length >= 2 && !/["“”]/.test(cur.at(-1)) && cur.at(-1).trim().length < 80 ? cur.pop() : null;
         chunks.push(cur.join('').trim()); cur = beat ? [beat] : [];

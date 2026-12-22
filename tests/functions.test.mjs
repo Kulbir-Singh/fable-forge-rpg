@@ -5,6 +5,7 @@ import zlib from 'node:zlib';
 
 globalThis.Netlify = { env: { get: (k) => ({ SUPABASE_URL: 'https://x.supabase.co', SUPABASE_ANON_KEY: 'anon', NOVELAI_API_KEY: 'pst-test', ...(globalThis.extraEnv || {}) })[k] } };
 let calls = [];
+if (new Date().getHours() === 3) process.env.TZ = `Etc/GMT${new Date().getTimezoneOffset() > 0 ? '-3' : '+3'}`; // the 3 a.m. easter egg would add itself to these
 let scripted = '';
 const sse = (text) => {
   const enc = new TextEncoder();
@@ -2209,7 +2210,7 @@ test('narrator notes without their brackets are still notes: used, and never sho
   const full = `${story}\n\nMOMENT: Serena Vance | heated\nACTIONS: Follow her | Stay`;
   for (let i = story.length; i <= full.length; i++) { const t = dropTags(full.slice(0, i), { live: true }).trim(); assert.ok(t === story, JSON.stringify(t.slice(-30))); }
   // capitals that are story stay
-  for (const t of ['The sign reads:\nSCENE: a locked room\nYou step back.', 'STOP: no entry.\nYou wait.', 'It was a moment: brief, bright.', 'The file says\nOPTIONS: none\nand nothing else.']) { assert.equal(parseSegment(t, [], []).narrative, t); assert.equal(cleanPassage(t), t); }
+  for (const t of ['The sign reads:\nSCENE: a locked room\nYou step back.', 'STOP: no entry.\nYou wait.', 'It was a moment: brief, bright.', 'The file says\nOPTIONS: none\nand nothing else.']) { assert.equal(parseSegment(t, [], []).narrative, t.replace(/\n/g, '\n\n')); assert.equal(cleanPassage(t), t); }
 });
 
 test('📱 labels the model writes for itself never become texts', async () => {
@@ -2237,4 +2238,32 @@ test('👀 a photo through your eyes: you are never in it, others stay dressed, 
     const body = JSON.parse(calls.find((c) => c.url.includes('generate-image')).opts.body), sent = JSON.stringify([body.input, body.parameters.v4_prompt]);
     assert.match(sent, /pov/); assert.doesNotMatch(sent, /black hair|Alex|\bnude\b|nsfw/); assert.equal(/red hair/.test(sent), people.length > 1); if (people.length === 1) assert.match(sent, /no humans/);
   }
+});
+
+test('story headers the model picked up in training are never part of the story: [Moment: ], [Style: prose], [Tags: ]', async () => {
+  const { parseSegment } = await import('../netlify/lib/game.mjs');
+  const { dropTags, cleanPassage, tidyProse } = await import('../public/tags.js');
+  const n = (t) => parseSegment(t, [], []).narrative;
+  assert.equal(n('[Moment: ]\nShe turns.[Style: prose]He nods.\n[Tags: ]\nRain falls.'), 'She turns.\n\nHe nods.\n\nRain falls.');
+  assert.equal(n('[ Author: X; Title: Y; Tags: a, b; Genre: c ][ S: 4 ]\n***\nThe door opens.\n[Style: '), 'The door opens.');
+  assert.equal(n('Style: prose\nShe smiles.'), 'She smiles.'); assert.equal(n('He leans [Tone: soft] closer.'), 'He leans closer.');
+  assert.equal(cleanPassage('She turns.\n[Style: prose]\nHe nods.'), 'She turns.\n\nHe nods.');
+  for (const t of ['The screen lights up.\n\n[Unknown number: where are you]', '[sighs] fine [1]', 'The note: bring cash. [REDACTED] file']) { assert.equal(n(t), t); assert.equal(cleanPassage(t), t); }
+  const full = 'She turns.\n[Style: prose]\nHe nods.'; for (let i = 1; i <= full.length; i++) assert.doesNotMatch(dropTags(full.slice(0, i), { live: true }), /\[|Sty|prose/);
+  // paragraphs keep a gap; sentences don't stick together
+  assert.equal(tidyProse('One day.\nTwo of them ran.She fell.\n\n\n“Go,” he said.“Now.” 3.5 miles.'), 'One day.\n\nTwo of them ran. She fell.\n\n“Go,” he said. “Now.” 3.5 miles.');
+});
+
+test('a passage ends when it is done: stopped when it runs on, and whatever begins after a new header is dropped', async () => {
+  const para = (k) => `Paragraph ${k} has the rain on the glass and her hand on the door, and nobody says a word for a while. She looks at you. You look away.`; // 29 words
+  const go = async (text, extra = {}) => { scripted = text; const ev = await readEvents(await turn(req('/api/turn', 'good', { mode: 'continue', traits: [], lore: [], length: 'short', surpriseChance: 0, ...extra }))); return ev.at(-1).narrative; };
+  const words = (t) => t.split(/\s+/).length;
+  const long = await go(Array.from({ length: 30 }, (_, i) => para(i)).join('\n\n')); // asked for ~150 words, wrote ~870
+  assert.ok(words(long) >= 200 && words(long) <= 290, String(words(long))); assert.match(long, /You look away\.$/);
+  const wall = await go(Array.from({ length: 30 }, (_, i) => para(i)).join(' ')); assert.ok(words(wall) <= 330 && /\.$/.test(wall), String(words(wall)));
+  const five = Array.from({ length: 5 }, (_, i) => para(i)).join('\n\n');
+  assert.equal(await go(`${five}\n\n[ Title: Other; Tags: ; Genre: romance ]\n***\n${para(77)} ${para(78)} ${para(79)}`), five);
+  assert.equal(await go(five), five); // a normal one is left alone
+  assert.equal(await go(`[Style: prose]\n${five}`), five); // a header at the start doesn't end anything
+  const body = JSON.parse(calls.filter((c) => c.url.includes('chat') && /You are the narrator/.test(c.opts.body)).at(-1).opts.body); assert.match(body.messages[0].content, /no \[Style: …\]/); assert.doesNotMatch(JSON.stringify(body.messages), /"Style: /);
 });

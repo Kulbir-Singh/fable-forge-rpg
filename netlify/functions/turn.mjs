@@ -2,7 +2,7 @@
 // modes: begin | act (player input) | continue | roll (resolve a roll the narrator asked for)
 // Server-side dice; rolls are HMAC-signed so a retry can reuse the same result but can't be faked.
 // Plaintext only passes through memory here (NovelAI must read it); nothing is logged or stored.
-import { boxTags } from '../../public/tags.js';
+import { boxTags, dropTags, newTextAt, countWords } from '../../public/tags.js';
 import { varietyInstruction } from '../lib/variety.mjs';
 import { env, json, verifyUser, rollSecret, naiHeaders, naiChat, replyText, writerModel, trackerModel, writerRefused, restWriter } from '../lib/common.mjs';
 import { readScene, maskQuotes } from '../lib/scene.mjs';
@@ -136,7 +136,7 @@ export default async (req) => {
     : mode === 'roll' ? involvedCharacters(`${roll?.reason || ''}`, null, lore) : [];
   // passage length (Settings): words to aim for, and enough room for them plus the end-of-passage tags
   // phone-friendly paragraphs: same amount of story, more breaks
-  const SHORT_PARAS = 'Paragraphs: short, like a light novel read on a phone — usually 2-3 sentences each, never more than 4. Start a new paragraph every time a different person speaks, and whenever the focus shifts. Now and then give a single striking line its own paragraph for impact, but don\'t make every paragraph one sentence.';
+  const SHORT_PARAS = 'Paragraphs: short, like a light novel read on a phone — usually 2-3 sentences each, never more than 4, with a blank line between them. Start a new paragraph every time a different person speaks, and whenever the focus shifts. Now and then give a single striking line its own paragraph for impact, but don\'t make every paragraph one sentence.';
   const LENGTHS = { short: ['1-2 paragraphs (about 150 words)', 800, 150], medium: ['3-4 paragraphs (about 300 words)', 1400, 300], long: ['5-7 paragraphs (about 550 words)', 2200, 550] };
   const length = LENGTHS[b.length] ? b.length : 'medium';
   const maxTokens = Number(env('NOVELAI_MAX_TOKENS', '0')) || LENGTHS[length][1];
@@ -199,7 +199,18 @@ export default async (req) => {
     async start(controller) {
       const send = (obj) => { try { controller.enqueue(enc.encode(`data: ${JSON.stringify(obj)}\n\n`)); } catch { upstream.abort(); } };
       send({ type: 'start', writer, ...(writerNote ? { writerNote } : {}), roll, sig, event, eventDetail, trimmed, ...(reward ? { reward } : {}) });
-      let full = '', buf = '', finish = null, cutByTime = false;
+      let full = '', buf = '', finish = null, cutByTime = false, enough = false, seenAt = 0;
+      // It should stop by itself; when it doesn't, it's stopped: at a paragraph break well past the length asked for, or as soon
+      // as it has finished the passage and begun a new text. The notes at the end are always let through.
+      const target = resumeOf ? 130 : LENGTHS[length][2];
+      const isEnough = () => {
+        if (full.length - seenAt < 40) return false; seenAt = full.length;
+        const at = newTextAt(full, target * 0.45);
+        if (at >= 0) return countWords(dropTags(full.slice(at))) > 25;
+        if (/\[\[[^\n]*$|\[\[[\s\S]*\]\]\s*$|(?:^|\n)[\s*[]*(?:ROLL|OPTIONS|TRAITS|NPC|SCENE|CAST|OUTFIT|MOMENT|ACTIONS)\b[^\n]*$/.test(full)) return false;
+        const n = countWords(dropTags(full));
+        return n > target * 1.9 || (n > target * 1.45 && /\n\s*\S{0,12}$/.test(full));
+      };
       const dec = new TextDecoder();
       const reader = ai.body.getReader();
       // Netlify stops a request at ~30 s: stop writing in time to save the passage (the app continues it in a new request)
@@ -222,14 +233,17 @@ export default async (req) => {
               const c = j.choices?.[0];
               const t = c?.delta?.content ?? c?.text ?? '';
               if (c?.finish_reason) finish = c.finish_reason;
-              if (t) { full += t; send({ type: 'text', t }); }
+              if (t && !enough) { full += t; send({ type: 'text', t }); if (isEnough()) enough = true; }
             } catch { /* ignore keep-alives */ }
           }
+          if (enough) { try { await reader.cancel(); } catch {} break; }
         }
         clearTimeout(timer); // (the narration stream was already closed; the bookkeeping below still runs)
         // ran out of room or time mid-way: keep it to the last complete sentence and let the app carry on
         // only carry on when it stopped clearly short of the length asked for (not when it's long enough already),
         // and never chain a continuation onto a continuation
+        { const at = newTextAt(full, target * 0.45); // what came after the end was the start of something else; only its notes count
+          if (at >= 0) full = `${full.slice(0, at)}\n${(boxTags(full.slice(at)).match(/\[\[[^\]]*\]\]/g) || []).join('\n')}`; else if (enough) full = trimToSentence(full); }
         full = boxTags(full);
         const words = full.replace(/\[\[[^\]]*\]\]?/g, '').split(/\s+/).filter(Boolean).length;
         const cut = (cutByTime || finish === 'length') && !resumeOf && words < LENGTHS[length][2] * 0.8;

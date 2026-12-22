@@ -3,7 +3,7 @@
 import { cut } from '../../public/emoji.js';
 import { readScene, maskQuotes } from './scene.mjs';
 import { noThink } from '../../public/textline.js';
-import { boxTags, dropTags } from '../../public/tags.js';
+import { boxTags, dropTags, tidyProse } from '../../public/tags.js';
 import { randomInt, createHmac, timingSafeEqual } from 'node:crypto';
 
 export const MAX_DELTA_PER_TURN = 2;
@@ -345,7 +345,7 @@ export function buildSystem({ character = {}, traits = [], lore = [], spice = nu
     spice ? spiceRules(spice, lore) : '',
     VOICES,
     `RULES:
-1. Continue the story as flowing prose, 3-6 paragraphs, then stop at a natural point where the protagonist could act. Never decide big choices for the protagonist.
+1. Continue the story as flowing prose, to the length asked for, then stop at a natural point where the protagonist could act. One passage only: when it's done, stop — don't start another. A blank line between paragraphs. Sentences of different lengths, none that runs on through comma after comma. Never decide big choices for the protagonist.
 2. Let the traits colour how the protagonist thinks, feels and is treated.
 3. CRUCIAL MOMENTS: when the outcome of something important is uncertain (a fight, a dangerous leap, persuading someone, sneaking, resisting magic), build up to the moment and then STOP mid-scene. On the final line write exactly:
 [[ROLL: TraitName | easy|normal|hard|extreme | what is being attempted]]
@@ -363,7 +363,7 @@ Traits move BOTH ways: acting against a trait lowers it (backing down lowers Cou
 listing every named character present in the new scene (leave it empty after the | if the protagonist is alone). Characters from the previous scene who aren't there are gone. Don't use this line while the scene continues.
 7. COMINGS AND GOINGS within a scene: whenever a named character arrives or leaves (walks out, is sent away, hangs up, falls asleep elsewhere…), end the passage with one line:
 [[CAST: +Full Name, -Full Name]]   (+ arrived, − left; only for changes in this passage)
-Never write anything else in double square brackets. No meta commentary, no other headings.${hasNpcStats ? `
+Never write anything else in square brackets, single or double: no [Style: …], [Tags: …], [Title: …] or [Moment: …] headers, before, between or after paragraphs. No meta commentary, no other headings.${hasNpcStats ? `
 8. Characters with Stats must behave according to them (e.g. high hostility = threatening, high loyalty = protective). EVERY time the protagonist interacts with a character (talks to them, acts toward them, helps or hurts them), the interaction changes both sides: end the passage with
 [[TRAITS: TraitName +1]] (at least one protagonist trait, reflecting how they behaved) AND
 [[NPC: Full Name stat +1, Full Name other_stat -1]] (at least one stat for EACH character interacted with AND every character present who reacts to what the protagonist did, reflecting how they now feel)
@@ -377,15 +377,15 @@ const describeRoll = (r) =>
 // Narrator style presets (Settings → Narrator style). Each sets tone, pacing and texture in a line.
 export const STYLES = {
   default: '',
-  slowburn: 'Style: slow-burn romance — lingering looks, unspoken tension, small touches that mean everything; let feelings build over many scenes.',
-  noir: 'Style: noir — terse, moody, first-person cynicism in the narration, rain and neon, moral greys, sharp dialogue.',
-  cozy: 'Style: cozy — warm, gentle and low-stakes; small comforts, found family, humour and kindness.',
-  horror: 'Style: horror — dread that builds slowly, the wrong detail in a familiar place, things half-seen; restraint over gore.',
-  epic: 'Style: epic adventure — vivid worlds, big stakes, momentum, set-pieces and heroic moments.',
-  comedy: 'Style: comedy — witty banter, comic timing, absurd situations played straight, characters who bounce off each other.',
-  gritty: 'Style: gritty realism — grounded, consequences stick, money and time matter, people are complicated.',
-  drama: 'Style: character drama — inner lives, secrets and loyalties, conversations that change relationships.',
-  steamy: 'Style: steamy romance — charged chemistry, flirtation and desire front and centre (within the romance rules).',
+  slowburn: 'Write it as slow-burn romance — lingering looks, unspoken tension, small touches that mean everything; let feelings build over many scenes.',
+  noir: 'Write it as noir — terse, moody, first-person cynicism in the narration, rain and neon, moral greys, sharp dialogue.',
+  cozy: 'Write it as cozy — warm, gentle and low-stakes; small comforts, found family, humour and kindness.',
+  horror: 'Write it as horror — dread that builds slowly, the wrong detail in a familiar place, things half-seen; restraint over gore.',
+  epic: 'Write it as epic adventure — vivid worlds, big stakes, momentum, set-pieces and heroic moments.',
+  comedy: 'Write it as comedy — witty banter, comic timing, absurd situations played straight, characters who bounce off each other.',
+  gritty: 'Write it as gritty realism — grounded, consequences stick, money and time matter, people are complicated.',
+  drama: 'Write it as character drama — inner lives, secrets and loyalties, conversations that change relationships.',
+  steamy: 'Write it as steamy romance — charged chemistry, flirtation and desire front and centre (within the romance rules).',
 };
 export const PACE = {
   slow: 'Slow this moment right down: stay in it — small gestures, glances, breathing, what goes unsaid. No time skip.',
@@ -679,7 +679,7 @@ export function parseSegment(raw, traits = [], lore = []) {
       if (delta) traitChanges[known.name] = delta;
     }
   }
-  text = dropTags(text).trim();
+  text = tidyProse(dropTags(text));
   return { narrative: text, rollRequest, traitChanges, npcChanges, scene, castMarks, outfits, moment, actions };
 }
 

@@ -9,8 +9,35 @@ const FITS = { ROLL: /\|/, OPTIONS: /\||\((?:\w[\w ]*),\s*(?:easy|normal|hard|ex
 const HEAD = new RegExp(`^[\\s>*_\`#\\-•]*(\\[{0,2})\\s*[*_]*(${N})[*_]*\\s*:\\s*[*_]*\\s*(.*)$`);
 const tidy = (v) => v.replace(/[\s*_`]+$/, '').replace(/\]{1,2}$/, '').replace(/[\s*_`]+$/, '').trim();
 
+// NovelAI's models are raised on stories that open with a header — "[ Author: …; Title: …; Tags: …; Genre: … ]", "[ S: 4 ]",
+// "[ Style: prose ]" — and now and then they write one themselves. It is never part of the story, and one that turns up
+// after a full passage means the passage is over and another text is beginning.
+const HEADER = "author|title|tags?|genres?|style|s|perspective|pov|tense|rating|word ?count|language|format|type|prose|narration|narrator|setting|mood|tone|atmosphere|theme|themes|characters?|chapter|part|synopsis|summary|instructions?|notes?|author'?s note|note to self|end|end of (?:passage|scene|chapter)|continue[ds]?|to be continued|style of writing|writing style|moment|actions?|scene|cast|options?|traits?|npc|roll|outfits?|stage|heat|pacing|focus|length|time|location|date|event|response|output|passage|story|knowledge|memory";
+const BRACKETED = new RegExp(`(?<!\\[)\\[\\s*(?:(?:${HEADER})\\s*(?:[:=][^\\[\\]\\n]*)?|[\\p{L}][\\p{L} '’_-]{0,28}\\s*[:=]\\s*)\\](?!\\])`, 'giu'); // "[Style: prose]", or any "[Label: ]" with nothing in it
+const BARE = /^[ \t*_]*(?:Author|Title|Tags|Genre|Style|Writing style|Word count)[*_]*:[ \t]*[^\n]{0,160}$/gm; // the same without brackets, on a line of its own
+const OPEN_END = new RegExp(`(?<!\\[)\\[\\s*(?:${HEADER})\\s*:[^\\]\\n]*$`, 'iu'); // cut off half-way through one
+const NEW_TEXT = /(?<!\[)\[\s*(?:author|title|tags?|genres?|style|s)\s*:[^\[\]\n]*\](?!\])/i;
+export const hasHeaders = (t) => { BRACKETED.lastIndex = 0; BARE.lastIndex = 0; return BRACKETED.test(t) || BARE.test(t); };
+export function dropHeaders(text) {
+  const s = String(text ?? '');
+  if (!s.includes('[') && !/^[ \t*_]*(?:Author|Title|Tags|Genre|Style|Writing style|Word count)[*_]*:/m.test(s)) return s;
+  return s.replace(BRACKETED, (m, at) => { // taken out of the middle of a line, what's left must not run together
+    const before = s.slice(0, at).replace(/[ \t]+$/, ''), after = s.slice(at + m.length);
+    return !before || /\n$/.test(before) || /^[ \t]*(?:\n|$)/.test(after) ? '' : /[.!?…]["”’)]*$/.test(before) ? '\n\n' : ' ';
+  }).replace(BARE, '').replace(OPEN_END, '');
+}
+export const countWords = (t) => (String(t).match(/\S+/g) || []).length;
+// where the passage really ends, if a new text was started after at least `min` words of story (-1: it wasn't)
+export function newTextAt(text, min = 80) {
+  const m = NEW_TEXT.exec(String(text)); if (!m) return -1;
+  return countWords(dropTags(text.slice(0, m.index))) >= min ? m.index : -1;
+}
+// layout: every line break is a paragraph, and no sentence is glued to the one before
+export const tidyProse = (t) => String(t ?? '').replace(/([\p{Ll}]{2}[.!?…]+["”’]?)(?=[“"]?\p{Lu}[\p{Ll}’' ])/gu, (m, a, at, all) => (/["]$/.test(a) || !/\S/.test(all[at + m.length] || ' ') ? m : `${a} `))
+  .replace(/[ \t]*\n\s*/g, '\n\n').replace(/[ \t]{2,}/g, ' ').replace(/^(?:\s*(?:\*\s*){3,}(?:\n|$))+|(?:\n\s*(?:\*\s*){3,})+\s*$/g, '').trim(); // and no scene divider with nothing on one side
+
 export function boxTags(text) {
-  const src = String(text ?? '');
+  const src = String(text ?? '').replace(new RegExp(`(?<!\\[)\\[\\s*(${N})\\s*:([^\\[\\]\\n]*)\\](?!\\])`, 'gi'), (all, k, v) => (FITS[k.toUpperCase()].test(v.trim()) ? `\n[[${k.toUpperCase()}:${v}]]\n` : all)); // [Moment: Serena | heated]
   if (!new RegExp(`(?:${N})[*_]*\\s*:`).test(src)) return src;
   const out = [], lines = src
     .replace(new RegExp(`\\[\\[\\s*(${N})\\s*:([^\\[\\]]*)\\]\\]`, 'gi'), (all, k, v) => `\n[[${k.toUpperCase()}:${v.replace(/\s*\n\s*/g, ' ')}]]\n`) // good ones, each on its own line
@@ -32,9 +59,9 @@ export function boxTags(text) {
 }
 // the story alone. `live`: the text is still arriving, so a note that has only just begun is held back too
 export function dropTags(text, { live = false } = {}) {
-  let t = boxTags(text).replace(/\[\[[\s\S]*?\]\]/g, '').replace(/\[\[[\s\S]*$/, '');
+  let t = dropHeaders(boxTags(text)).replace(/\[\[[\s\S]*?\]\]/g, '').replace(/\[\[[\s\S]*$/, '');
   if (live) t = t.replace(/\[[^\]]*$/, '').replace(/(^|\n)[\s*_#>[]*([A-Z]{1,7})[*_]*\s*:?[^\S\n]*$/, (all, nl, w) => (NAMES.some((n) => n.startsWith(w)) ? nl : all));
   return t.replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n');
 }
 // a passage saved before this: leave it be unless a note is showing in it
-export const cleanPassage = (text) => { const s = String(text ?? ''); return new RegExp(`(?:${N})[*_]*\\s*:`).test(s) && boxTags(s) !== s ? dropTags(s).trim() || s : s; };
+export const cleanPassage = (text) => { const s = String(text ?? ''); return hasHeaders(s) || (new RegExp(`(?:${N})[*_]*\\s*:`).test(s) && boxTags(s) !== s) ? tidyProse(dropTags(s)) || s : s; };
