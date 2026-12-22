@@ -57,7 +57,7 @@ Limits: (1) NovelAI must read the relevant text to write, illustrate or speak it
 ## Setup
 1. Supabase SQL Editor: run `supabase/migrations/001_init.sql` (if it isn't already run), then `002_story_engine.sql`.
 2. Netlify environment variables: `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `NOVELAI_API_KEY` (the persistent `pst-…` token). Then redeploy.
-3. Optional: `NOVELAI_MODEL` (glm-4-6), `NOVELAI_MAX_TOKENS` (900), `NOVELAI_CONTEXT_TOKENS` (26000), `NOVELAI_TEMPERATURE` (0.9), `NOVELAI_IMAGE_MODEL` (nai-diffusion-4-5-full), `ROLL_SECRET` (defaults to a hash of your NovelAI key).
+3. Optional: `NOVELAI_WRITER_MODEL` (xialong-v1: writes the story and texts), `NOVELAI_MODEL` (glm-4-6: stats, scenes, picture plans), `NOVELAI_MAX_TOKENS` (900), `NOVELAI_CONTEXT_TOKENS` (26000), `NOVELAI_TEMPERATURE` (0.9), `NOVELAI_IMAGE_MODEL` (nai-diffusion-4-5-full), `ROLL_SECRET` (defaults to a hash of your NovelAI key).
 
 ## Files
 - `public/app.js`: the app (plain JS, no build step). `public/crypto.js`: all the encryption.

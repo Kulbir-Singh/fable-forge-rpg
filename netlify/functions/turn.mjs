@@ -3,7 +3,7 @@
 // Server-side dice; rolls are HMAC-signed so a retry can reuse the same result but can't be faked.
 // Plaintext only passes through memory here (NovelAI must read it); nothing is logged or stored.
 import { varietyInstruction } from '../lib/variety.mjs';
-import { env, json, verifyUser, rollSecret, naiHeaders, naiChat, replyText } from '../lib/common.mjs';
+import { env, json, verifyUser, rollSecret, naiHeaders, naiChat, replyText, writerModel, trackerModel, writerRefused, restWriter } from '../lib/common.mjs';
 import { readScene, maskQuotes } from '../lib/scene.mjs';
 import { scrubWords, avoidInstruction } from '../../public/wordfilter.js';
 import { resolveRoll, signRoll, verifyRoll, maybeEvent, storyEvent, RANDOM_EVENT_CHANCE, buildSystem, instructionFor, buildMessages, chapterGuide, sceneGuide,
@@ -168,11 +168,12 @@ export default async (req) => {
     return typeof AbortSignal.any === 'function' ? AbortSignal.any([upstream.signal, AbortSignal.timeout(left)]) : upstream.signal;
   };
   // light penalties on repeated words keep the prose from looping; if NovelAI ever refuses them, ask again without
+  let writer = writerModel(b.writer), writerNote = null;
   const narrate = (penalties) => naiChat({
     method: 'POST', signal: upstream.signal,
     headers: naiHeaders(),
     body: JSON.stringify({
-      model: env('NOVELAI_MODEL', 'glm-4-6'),
+      model: writer,
       messages, stream: true, max_tokens: maxTokens,
       temperature: Number(env('NOVELAI_TEMPERATURE', '0.8')), top_p: 0.95,
       ...(penalties ? { frequency_penalty: Number(env('NOVELAI_FREQ_PENALTY', '0.3')), presence_penalty: Number(env('NOVELAI_PRESENCE_PENALTY', '0.25')) } : {}),
@@ -180,6 +181,12 @@ export default async (req) => {
   }, { priority: 3, tag: 'narrate' });
   let ai = await narrate(true);
   if (ai.status === 400 || ai.status === 422) ai = await narrate(false);
+  if (!ai.ok && writer !== trackerModel() && writerRefused(ai.status)) { // Xialong isn't available on this account: GLM tells the story instead
+    writerNote = `NovelAI refused Xialong (${ai.status}) — GLM-4.6 wrote this passage. Xialong needs an Opus plan.`;
+    await ai.text().catch(() => ''); restWriter(); writer = trackerModel();
+    ai = await narrate(true);
+    if (ai.status === 400 || ai.status === 422) ai = await narrate(false);
+  }
   if (!ai.ok || !ai.body) {
     const detail = (await ai.text()).slice(0, 400);
     return json({ error: `NovelAI error ${ai.status}`, detail }, 502);
@@ -190,7 +197,7 @@ export default async (req) => {
     cancel() { upstream.abort(); },
     async start(controller) {
       const send = (obj) => { try { controller.enqueue(enc.encode(`data: ${JSON.stringify(obj)}\n\n`)); } catch { upstream.abort(); } };
-      send({ type: 'start', roll, sig, event, eventDetail, trimmed, ...(reward ? { reward } : {}) });
+      send({ type: 'start', writer, ...(writerNote ? { writerNote } : {}), roll, sig, event, eventDetail, trimmed, ...(reward ? { reward } : {}) });
       let full = '', buf = '', finish = null, cutByTime = false;
       const dec = new TextDecoder();
       const reader = ai.body.getReader();
@@ -262,7 +269,7 @@ export default async (req) => {
         const judging = needTrait() || needNpc().length;
         const ledgerP = (trackCast && seg.narrative) || judging ? naiChat({
           method: 'POST', headers: naiHeaders(), signal: deadline(25000),
-          body: JSON.stringify({ model: env('NOVELAI_MODEL', 'glm-4-6'), max_tokens: 900, temperature: 0.3,
+          body: JSON.stringify({ model: trackerModel(), max_tokens: 900, temperature: 0.3,
             messages: trackCast
               ? ledgerMessages({ protagonist: character.name, heroOutfit: String(character.outfit || '').slice(0, 160), beats: planBeats, state: mode === 'dream' ? null : sceneState || {}, surprise: event && !/^\p{Extended_Pictographic}/u.test(event) ? event : '', cast, passage: seg.narrative, action: mode === 'roll' ? roll?.reason : input, judge: judging ? { traits: needTrait() ? traits : [], lore, names: needNpc(), optional: mode === 'continue' } : null })
               : judgeMessages({ input: mode === 'roll' ? roll?.reason : input, narrative: seg.narrative, roll, traits, lore, names: needNpc() }) }),
@@ -270,7 +277,7 @@ export default async (req) => {
         const continuityP = b.continuity !== false && seg.narrative && ['act', 'continue', 'roll'].includes(mode) ? (async () => {
           try {
             const r = await naiChat({ method: 'POST', headers: naiHeaders(), signal: deadline(22000),
-              body: JSON.stringify({ model: env('NOVELAI_MODEL', 'glm-4-6'), max_tokens: 700, temperature: 0.1,
+              body: JSON.stringify({ model: trackerModel(), max_tokens: 700, temperature: 0.1,
                 messages: continuityMessages({ passage: seg.narrative, facts, memory: String(character.memory || ''), state: sceneState, protagonist: character.name,
                   here: baseCast.filter((c) => c.present).map((c) => c.name), away: baseCast.filter((c) => !c.present).map((c) => c.name),
                   previous: [...history].reverse().find((h) => h.role === 'assistant')?.text || '' }) }) }, { priority: 2, tag: 'continuity' });
@@ -284,7 +291,7 @@ export default async (req) => {
           try {
             const r = await naiChat({
               method: 'POST', headers: naiHeaders(), signal: deadline(25000),
-              body: JSON.stringify({ model: env('NOVELAI_MODEL', 'glm-4-6'), max_tokens: 1200, temperature: 0.1,
+              body: JSON.stringify({ model: trackerModel(), max_tokens: 1200, temperature: 0.1,
                 messages: presenceMessages({ protagonist: character.name, cast: baseCast, passage: seg.narrative, action: actionText,
                   recent: history.slice(-3).map((h) => String(h.text || '')).filter(Boolean) }) }),
             });
@@ -368,7 +375,7 @@ export default async (req) => {
           try {
             const r = await naiChat({
               method: 'POST', headers: naiHeaders(), signal: deadline(12000),
-              body: JSON.stringify({ model: env('NOVELAI_MODEL', 'glm-4-6'), max_tokens: 300, temperature: 0.7,
+              body: JSON.stringify({ model: trackerModel(), max_tokens: 300, temperature: 0.7,
                 messages: optionsMessages({ passage: seg.narrative, request: seg.rollRequest, traits }) }),
             });
             if (r.ok) {

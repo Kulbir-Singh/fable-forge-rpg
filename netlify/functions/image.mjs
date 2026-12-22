@@ -2,9 +2,11 @@
 //  action 'tags'   → the protagonist's Appearance as image tags (the app saves these so you look the same every time)
 //  action 'plan'   → a shot plan for a moment: setting, camera, lighting, and per person position/pose/expression/action
 //  action 'render' → draws a plan (or, for portraits, a character) and returns the PNG
-// Scenes use V4.5 multi-character prompts with positions on, and source#/target#/mutual# action tags so people
-// actually interact. A precise reference (your portrait) is only used when you're the only person drawn.
-import { env, json, verifyUser, naiHeaders, firstFileFromZip, naiChat, replyText } from '../lib/common.mjs';
+// V5 (default) is described in plain sentences plus tags; V4.5 gets tags. Both use one prompt per person with positions
+// on, and source#/target#/mutual# action tags so people actually interact.
+// References (people's portraits) keep a face and outfit the same: for one person, or — V5, opt-in — two. Never in a
+// picture where anyone is undressed or anything sexual happens.
+import { env, json, verifyUser, naiHeaders, firstFileFromZip, naiChat, replyText, trackerModel } from '../lib/common.mjs';
 import { stripThink, sceneLine } from '../lib/game.mjs';
 import { characterCaption, countTags, planToPrompt, cleanPlan, SEX_TAGS, cleanPromptText, undress, cleanTags, isClose, applyFigure, DRESS_RANK, undressClothing } from '../lib/art.mjs';
 
@@ -59,7 +61,7 @@ async function glm(system, user, maxTokens = 400, temperature = 0.5) {
   // picture planning waits behind the story itself (priority 0), so painting never holds up your next passage
   const res = await naiChat({
     method: 'POST', headers: naiHeaders(),
-    body: JSON.stringify({ model: env('NOVELAI_MODEL', 'glm-4-6'), max_tokens: maxTokens, temperature,
+    body: JSON.stringify({ model: trackerModel(), max_tokens: maxTokens, temperature,
       messages: [{ role: 'system', content: system }, { role: 'user', content: `${user} /nothink` }] }),
   }, { priority: 0, tag: 'picture' });
   if (!res.ok) throw new Error(`NovelAI text error ${res.status}`);
@@ -83,7 +85,7 @@ async function revisePlan({ plan, instruction, character, cast, adults = null, s
   const out = await glm(
     'You edit the shot plan of ONE anime-style illustration for NovelAI Diffusion. Apply the requested change and keep everything else exactly as it is — same people, place, positions, clothes, ' +
     'camera and mood — unless the change says otherwise or needs it (e.g. "make it night" changes lighting and setting time; "she sits on his lap" changes both poses and positions). ' +
-    'Update "summary", "moment" and "natural" so they describe the new picture. You may add someone only from the allowed list (max 4 people) and remove someone if asked. ' +
+    'Update "summary", "moment", "natural" and each person\'s "does" so they describe the new picture. You may add someone only from the allowed list (max 4 people) and remove someone if asked. ' +
     (Array.isArray(adults) && adults.length ? `Only these adults may be undressed or intimate: ${adults.join(', ')}; everyone else stays fully clothed and non-sexual. ` : 'Everyone stays fully clothed and non-sexual. ') +
     'Tags are danbooru-style and concrete (no sentences); faces get 4-6 expression tags; hands do at most one or two things. Reply with the COMPLETE plan as JSON in exactly the same format, nothing else.',
     `Allowed people: ${roster}\nCurrent plan:\n${clip(JSON.stringify(plan), 6000)}\n\nChange: ${clip(instruction, 400)}`, 1100, 0.35);
@@ -115,7 +117,7 @@ async function planShot({ character, moment, passage, cast, only, present = null
     '{"summary": "step 1", "moment": "one sentence: exactly what is happening", "setting": "tags: place, time of day, weather, key props", "camera": "tags: shot type and angle (e.g. cowboy shot, from side, close-up)", ' +
     '"moved": false, "lighting": "tags", "mood": "tags", "motion": "tags: movement in the frame (e.g. wind, floating hair, flying sweatdrops, motion lines, falling petals, steam) or empty", "natural": "one plain sentence describing the composition and who does what", ' +
     '"lines": [{"who": "name from people", "text": "their exact words", "how": "talk|shout|whisper|thought|shaky"}], ' +
-    '"people": [{"name": "", "position": "far left|left|center|right|far right", "gaze": "tags: where they look (e.g. looking at another, looking at viewer, looking away, eyes closed)", "dress": "dressed|partly|underwear|topless|bottomless|towel|nude|covered", "clothing": "tags: what they are wearing right now (empty if nude)", "pose": "tags: body language — posture, what the hands are doing, movement", "expression": "tags: the face — emotion, eyes, eyebrows, mouth, cheeks", "action": {"tag": "hug", "role": "source|target|mutual", "with": "name"} or null}]}\n' +
+    '"people": [{"name": "", "position": "far left|left|center|right|far right", "gaze": "tags: where they look (e.g. looking at another, looking at viewer, looking away, eyes closed)", "dress": "dressed|partly|underwear|topless|bottomless|towel|nude|covered", "clothing": "tags: what they are wearing right now (empty if nude)", "does": "one plain sentence, under 25 words: what this person is doing with their body and hands and how they feel, naming the others where it matters", "pose": "tags: body language — posture, what the hands are doing, movement", "expression": "tags: the face — emotion, eyes, eyebrows, mouth, cheeks", "action": {"tag": "hug", "role": "source|target|mutual", "with": "name"} or null}]}\n' +
     'State of dress: read the passage carefully — if someone has taken clothes off, been undressed, is in the shower, in bed under the sheets, in a towel or only in underwear, say so ("dress"), and list only what they still wear ("clothing"). Otherwise "dressed", with their current outfit. Keep track of what came off earlier in the passage. ' +
     (spicy ? '' : '') + 'Rules: only people from the allowed list, max 4, only those actually visible in this moment. Interactions use one shared action tag (e.g. hug, holding hands, pointing at another, grabbing another\'s wrist, slapping, kissing cheek, looking at another): the one doing it is "source", the one receiving it is "target", both doing it is "mutual". Put characters who face each other on opposite sides. FACES AND LIFE — this matters most: give every person a specific, vivid face that matches exactly what they feel at this instant in the passage, never a neutral one. "expression" = 4-6 tags covering the emotion plus eyes, eyebrows, mouth and cheeks, e.g. happy: smile, :d, open mouth, sparkling eyes, laughing; shy: blush, averting eyes, embarrassed, closed-mouth smile, nose blush; angry: furrowed brow, glaring, clenched teeth, v-shaped eyebrows, angry; sad: frown, downturned eyes, teary eyes, tears, trembling lips; surprised: wide-eyed, open mouth, raised eyebrows, surprised, constricted pupils; smug: smirk, half-closed eyes, raised eyebrow; nervous: sweatdrop, nervous smile, wavy mouth, flustered; tender: gentle smile, soft eyes, light blush; determined: serious, narrowed eyes, determined; aroused: heavy breathing, half-closed eyes, parted lips, blush, drooling. "pose" = 3-5 tags of body language that shows the feeling and the action: what the hands do (hand on own chest, hand to mouth, hands clasped, clenched fist, pointing, waving, reaching out, arms crossed, hand on hip, hand in hair), posture (leaning forward, leaning back, head tilt, slouching, turning around, mid-stride, jumping, looking back), and contact with others. Prefer candid, mid-action moments and dynamic angles over people standing stiffly facing the camera. "lines": the last one or two things said out loud (or clearly thought) at this moment, in story order, each by someone in "people" — use the exact words from the passage (trim to under 90 characters), and work out carefully who actually said each one ("you"/"I" lines belong to the protagonist); "how" is shout for yelling, whisper for whispering or murmuring, thought for unspoken thoughts, shaky for gasping/stammering/sobbing, otherwise talk. Empty list if nobody speaks. No physical appearance details (hair, eyes, body) — those are added separately. Tags are danbooru-style: specific, concrete, no sentences (e.g. "sitting on bed", "hand on another\'s cheek", "holding umbrella", "rain", "classroom", "night", "window"). Every tag must match the summary. Before answering, check: the right people are in "people" (nobody who has left, nobody who is only mentioned or remembered, everyone who is visibly there doing something); each person\'s hands are doing only one or two things a body can do at once; "dress" and "clothing" agree with the summary; the setting is the place they are in NOW.',
     nsfwGuide.trim() + (nsfwGuide ? '\n' : '') + (outfits ? `What they were last wearing: ${outfits}\n` : '') +
@@ -124,7 +126,7 @@ async function planShot({ character, moment, passage, cast, only, present = null
     (only?.length ? `The picture MUST show exactly: ${only.join(', ')}\n` : '') +
     (!only?.length && present?.length ? `In the scene right now: ${present.join(', ')}. Show those visible at this instant (usually everyone who is together there); leave out anyone who has left or is only talked about.\n` : '') +
     `Who's who: ${roster}\n` +
-    `Moment to draw: ${clip(moment, 800) || '(the moment the passage ends on — where everyone is and what they are doing as it closes)'}\n${passage ? `Passage for context:\n${clip(passage, 3500)}` : ''}`, 1100, 0.4);
+    `Moment to draw: ${clip(moment, 800) || '(the moment the passage ends on — where everyone is and what they are doing as it closes)'}\n${passage ? `Passage for context:\n${clip(passage, 3500)}` : ''}`, 1300, 0.4);
   const parsed = parseJson(out);
   if (!parsed || !Array.isArray(parsed.people)) {
     // the planner's reply couldn't be read: draw who the scene is about (the protagonist and whoever was asked for)
@@ -150,10 +152,10 @@ export const tallShot = (plan) => !!plan && ((plan.people || []).length <= 1 || 
 // V4.5 reads ~512 T5 tokens over the base and all characters together; past that it silently drops the end.
 // Keep well inside: first the scene sentence goes, then the extra style words, then the least important look tags.
 const estTok = (t) => Math.ceil(String(t || '').length / 3.2);
-export function fitBudget(input, chars, budget = 480) {
+export function fitBudget(input, chars, budget = 480, { keepProse = false } = {}) {
   const total = () => estTok(input) + chars.reduce((n, c) => n + estTok(c.caption), 0);
   if (total() <= budget) return input;
-  input = input.replace(/\.\s[^,]*?(?=, )/, ''); // the natural-language sentence
+  if (!keepProse) input = input.replace(/\.\s[^,]*?(?=, )/, ''); // the natural-language sentence
   for (let guard = 0; total() > budget && guard < 200; guard++) {
     const c = [...chars].sort((a, b) => b.caption.length - a.caption.length)[0];
     if (!c) break;
@@ -168,7 +170,7 @@ export function fitBudget(input, chars, budget = 480) {
   return input;
 }
 
-async function render({ input, chars, kind, ref, model, positions, nsfw = false, style = 'anime', seed: fixed = null, tall = false }) {
+async function render({ input, chars, kind, refs = [], v45 = null, model, positions, nsfw = false, style = 'anime', seed: fixed = null, tall = false }) {
   // lifeless faces and mannequin poses are what make pictures feel dead (kept off unless a picture asks for a blank face)
   const lifeless = chars.some((c) => /expressionless|blank stare|empty eyes/i.test(c.caption || '')) ? '' : 'expressionless, blank stare, empty eyes, stiff pose, mannequin, ';
   // manga deliberately uses screentones/halftone: don't forbid them there
@@ -178,40 +180,45 @@ async function render({ input, chars, kind, ref, model, positions, nsfw = false,
   const [width, height] = kind === 'portrait' || tall ? [832, 1216] : [1216, 832];
   const seed = fixed ?? Math.floor(Math.random() * 4294967295);
   const useCoords = !!positions && chars.length > 1;
-  const body = (withRef, modelId) => JSON.stringify({
-    input, model: modelId, action: 'generate',
-    parameters: {
-      params_version: 3, width, height, scale: 5, sampler: 'k_euler_ancestral', steps: 28, seed, // 28 = the most Opus generates for free at this size: cleaner faces and hands
-      n_samples: 1, ucPreset: 0, qualityToggle: true, noise_schedule: 'karras',
-      cfg_rescale: 0, dynamic_thresholding: false, sm: false, sm_dyn: false, use_coords: useCoords,
-      negative_prompt: NEG,
-      characterPrompts: chars.map((c) => ({ prompt: c.caption, uc: c.uc || '', center: { x: c.x ?? 0.5, y: c.y ?? 0.5 }, enabled: true })),
-      v4_prompt: { caption: { base_caption: input, char_captions: chars.map((c) => ({ char_caption: c.caption, centers: [{ x: c.x ?? 0.5, y: c.y ?? 0.5 }] })) },
-        use_coords: useCoords, use_order: true },
-      v4_negative_prompt: { caption: { base_caption: NEG, char_captions: chars.map((c) => ({ char_caption: c.uc || '', centers: [{ x: c.x ?? 0.5, y: c.y ?? 0.5 }] })) },
-        legacy_uc: false },
-      ...(withRef ? {
-        director_reference_images: [ref],
-        director_reference_descriptions: [{ caption: { base_caption: 'character&style', char_captions: [] }, legacy_uc: false }],
-        director_reference_information_extracted: [1],
-        director_reference_strength_values: [1],
-        director_reference_secondary_strength_values: [1],
-      } : {}),
-    },
-  });
+  const isV5 = (id) => /diffusion-5/.test(id);
+  const body = (withRef, modelId) => {
+    // V4.5 gets its own tag-only prompt when a V5 picture falls back to it
+    const v5 = isV5(modelId), use = !v5 && v45 ? v45 : { input, chars };
+    const cs = use.chars.map((c) => ({ c, at: { x: c.x ?? 0.5, y: c.y ?? 0.5 } }));
+    return JSON.stringify({
+      input: use.input, model: modelId, action: 'generate',
+      parameters: {
+        params_version: v5 ? 4 : 3, width, height, scale: 5, sampler: 'k_euler_ancestral', steps: 28, seed, // 28 = the most Opus generates for free at this size: cleaner faces and hands
+        n_samples: 1, noise_schedule: 'karras', cfg_rescale: 0, dynamic_thresholding: false, use_coords: useCoords,
+        ...(v5 ? { legacy_uc: false, prefer_brownian: true, deliberate_euler_ancestral_bug: false, normalize_reference_strength_multiple: true, image_format: 'png' }
+          : { ucPreset: 0, qualityToggle: true, sm: false, sm_dyn: false }),
+        negative_prompt: NEG,
+        characterPrompts: cs.map(({ c, at }) => ({ prompt: c.caption, uc: c.uc || '', center: at, enabled: true })),
+        v4_prompt: { caption: { base_caption: use.input, char_captions: cs.map(({ c, at }) => ({ char_caption: c.caption, centers: [at] })) }, use_coords: useCoords, use_order: true },
+        v4_negative_prompt: { caption: { base_caption: NEG, char_captions: cs.map(({ c, at }) => ({ char_caption: c.uc || '', centers: [at] })) }, legacy_uc: false },
+        ...(withRef ? {
+          director_reference_images: refs.map((r) => r.image),
+          director_reference_descriptions: refs.map((r) => ({ caption: { base_caption: v5 ? (r.sameOutfit ? 'character_mainoutfit' : 'character') : 'character&style', char_captions: [] }, legacy_uc: false })),
+          director_reference_information_extracted: refs.map(() => 1),
+          director_reference_strength_values: refs.map(() => 1),
+          director_reference_secondary_strength_values: refs.map(() => 0), // 1 − fidelity: 0 = stay as close to the portrait as possible
+        } : {}),
+      },
+    });
+  };
   const call = (withRef, modelId) => fetch('https://image.novelai.net/ai/generate-image', { method: 'POST', headers: naiHeaders(), body: body(withRef, modelId) });
   const notes = [];
   let modelId = model === 'v5' ? env('NOVELAI_IMAGE_MODEL_V5', MODELS.v5) : env('NOVELAI_IMAGE_MODEL', MODELS.v45);
-  let res = await call(!!ref, modelId);
-  if (!res.ok && model === 'v5') { // V5's API name/parameters aren't documented — fall back to V4.5
-    notes.push(`V5 unavailable (NovelAI ${res.status}: ${(await res.text()).slice(0, 120)}) — used V4.5`);
-    modelId = env('NOVELAI_IMAGE_MODEL', MODELS.v45);
-    res = await call(!!ref, modelId);
-  }
-  let usedRef = !!ref;
-  if (!res.ok && ref) {
+  let usedRef = refs.length > 0;
+  let res = await call(usedRef, modelId);
+  if (!res.ok && usedRef) { // not enough Anlas, or this model won't take it: draw without
     notes.push(`Reference skipped (NovelAI ${res.status}: ${(await res.text()).slice(0, 120)})`);
     usedRef = false;
+    res = await call(false, modelId);
+  }
+  if (!res.ok && model === 'v5') { // V5 used up for now, or refused: V4.5 draws it (from its own kind of prompt)
+    notes.push(`V5 unavailable (NovelAI ${res.status}: ${(await res.text()).slice(0, 120)}) — used V4.5`);
+    modelId = env('NOVELAI_IMAGE_MODEL', MODELS.v45);
     res = await call(false, modelId);
   }
   if (!res.ok) throw Object.assign(new Error(`NovelAI image error ${res.status}`), { detail: (await res.text()).slice(0, 300) });
@@ -229,7 +236,10 @@ export default async (req) => {
   const cast = (Array.isArray(b.cast) ? b.cast : []).slice(0, 12)
     .map((c) => ({ name: clip(c.name, 80), prompt: clip(c.imagePrompt || c.prompt || '', 1200), text: clip(c.text, 400), outfit: clip(c.outfit || '', 160), figure: clip(c.figure || '', 30), about: clip(c.about || '', 600) })).filter((c) => c.name);
   const only = Array.isArray(b.only) ? b.only.map((n) => clip(n, 80)) : null;
-  let ref = typeof b.reference === 'string' && b.reference.length < 5_000_000 ? b.reference.replace(/^data:[^,]+,/, '') : null;
+  const okImage = (x) => typeof x === 'string' && x.length > 0 && x.length < 5_000_000;
+  let refs = (Array.isArray(b.references) ? b.references : okImage(b.reference) ? [{ name: character.name, image: b.reference }] : [])
+    .filter((r) => r && okImage(r.image)).slice(0, 4).map((r) => ({ name: clip(r.name, 80), image: r.image.replace(/^data:[^,]+,/, '') }));
+  const v5 = model === 'v5';
 
   try {
     if (action === 'tags') return json({ tags: await appearanceTags(character) });
@@ -254,12 +264,12 @@ export default async (req) => {
     }
     if (action === 'plan') return json({ plan: keepPlace(await planShot({ character, moment: b.moment || description, passage: text, cast, only, present, adults, explicit: !!b.nsfw, place: scene.setting, record, sexes }), scene) });
 
-    let input, chars = [], plan = null, heldBack = null;
+    let input, chars = [], plan = null, heldBack = null, v45 = null;
     if (kind === 'portrait') {
       const t = given ? clip(given, 1200) : (b.looks?.[character.name] || await appearanceTags(character));
       const c = characterCaption(applyFigure(t, { figure: b.figure, text: `${character.appearance || ''}`, adult: Number(ages[character.name]) >= 18 }));
       input = `${countTags([c.sex])}, solo, portrait, upper body, looking at viewer, ${c.caption.replace(/^(girl|boy|other),\s*/, '')}, ${styleOf(b.artStyle).tags}, very aesthetic, masterpiece, no text`;
-      ref = null;
+      refs = [];
     } else {
       plan = b.plan ? cleanPlan(b.plan, [character.name, ...cast.map((c) => c.name)])
         : await planShot({ character, moment: (b.moment || description) + (b.intimate && b.nsfw ? ' (an intimate, sexual moment is under way — draw it explicitly)' : ''), passage: text, cast, only, present, adults, explicit: !!b.nsfw, place: scene.setting, record, sexes });
@@ -308,7 +318,9 @@ export default async (req) => {
       }
       if (plan.extra) plan.extra = cleanPromptText(plan.extra, { explicit: explicitOk, max: 400 });
       if (wantedBare.length && !explicitOk) heldBack = !b.nsfw ? (b.spicy ? 'pictures-off' : 'not-spicy') : 'age';
-      const built = planToPrompt(plan, looks, { nsfw: explicitOk, protagonist: character.name });
+      const allAdult = plan.people.every((p) => Number(ages[p.name]) >= 18);
+      if (!allAdult) for (const p of plan.people) if (p.action && /\b(?:kiss\w*|french|grop\w*|caress\w*|lap|straddl\w*|undress\w*|sex\w*|breast|ass|thigh)\b/i.test(p.action.tag)) p.action = null; // romance between people shown needs every age confirmed
+      const built = planToPrompt(plan, looks, { nsfw: explicitOk, protagonist: character.name, allAdult });
       chars = built.chars;
       // rating first, then who/what, then quality (the order NovelAI responds to best)
       const quality = `${plan.setting ? 'location, ' : ''}${QUALITY}`;
@@ -319,23 +331,33 @@ export default async (req) => {
       const styleTags = explicitOk ? styleOf(b.artStyle).tags.replace(/,?\s*official art/g, '') : styleOf(b.artStyle).tags;
       // after "1girl, 1boy" (who's in it comes first), before the rest
       const withBare = bareTag ? built.base.replace(/^((?:(?:\d\+?(?:girls?|boys?|others?)|solo|no humans),\s*)*)/i, `$1${bareTag}, `) : built.base;
+      const lead = (base) => (explicitOk ? `nsfw, ${bareTag ? base.replace(/^((?:(?:\d\+?(?:girls?|boys?|others?)|solo|no humans),\s*)*)/i, `$1${bareTag}, `) : base}` : base);
       input = fitBudget(explicitOk ? `nsfw, ${withBare}, ${styleTags}, ${quality}` : `${built.base}, ${styleTags}, ${quality}`, chars);
-      if (!(chars.length === 1 && chars[0].name === character.name)) ref = null; // references blend into everyone
-      if (plan.people.some((p) => p.dress && p.dress !== 'dressed')) ref = null; // the portrait reference would paint their usual clothes back on
+      if (v5) { // V5 gets the scene in plain sentences; the tag version is kept in case V4.5 has to step in
+        v45 = { input, chars };
+        const five = planToPrompt(plan, looks, { nsfw: explicitOk, protagonist: character.name, v5: true, allAdult });
+        chars = five.chars;
+        input = fitBudget(`${lead(five.base)}, ${styleTags}, ${QUALITY}${five.prose ? `. ${five.prose}` : ''}`, chars, 1100, { keepProse: true });
+      }
+      // whose portrait helps: one person alone — or, on V5 when asked for, up to two people (their looks can still mix)
+      const clothed = !plan.sex && plan.people.every((p) => !p.dress || p.dress === 'dressed'); // never for anyone undressed or anything sexual
+      const inShot = refs.filter((r) => chars.some((c) => c.name === r.name)).slice(0, 2);
+      refs = !clothed || !(chars.length === 1 || (v5 && b.refEveryone && chars.length === 2)) ? []
+        : inShot.map((r) => ({ ...r, sameOutfit: !outfitOf(r.name) }));
       // the player edited the full prompt: use their text (still adults-only, still no banned tags)
       if (b.edited && typeof b.edited === 'object') {
-        const base = cleanPromptText(b.edited.base, { explicit: explicitOk });
-        if (base) input = base;
+        const base = cleanPromptText(b.edited.base, { explicit: explicitOk, max: 2400 });
+        if (base) { input = base; v45 = null; }
         for (const c of chars) {
           const e = (Array.isArray(b.edited.characters) ? b.edited.characters : []).find((x) => x && x.name === c.name);
-          if (e && typeof e.caption === 'string') c.caption = cleanPromptText(e.caption, { explicit: explicitOk, max: 900 }) || c.caption;
+          if (e && typeof e.caption === 'string') c.caption = cleanPromptText(e.caption, { explicit: explicitOk, max: 1300 }) || c.caption;
         }
       }
       if (action === 'build') return json({ prompt: input, nsfw: explicitOk, plan, tall: tallShot(plan), characters: chars.map((c) => ({ name: c.name, caption: c.caption, x: c.x })) });
     }
     const shown = kind === 'portrait' ? [character.name] : chars.map((c) => c.name);
     const nsfw = !!b.nsfw && kind !== 'portrait' && shown.length > 0 && shown.every((n) => Number(ages[n]) >= 18);
-    const out = await render({ input, chars, kind, ref, model, positions: true, nsfw, style: b.artStyle, seed: kind === 'portrait' ? null : Number.isInteger(b.seed) && b.seed >= 0 && b.seed < 4294967295 ? b.seed : scene.seed, tall: kind !== 'portrait' && tallShot(plan) });
+    const out = await render({ input, chars, kind, refs, v45, model, positions: true, nsfw, style: b.artStyle, seed: kind === 'portrait' ? null : Number.isInteger(b.seed) && b.seed >= 0 && b.seed < 4294967295 ? b.seed : scene.seed, tall: kind !== 'portrait' && tallShot(plan) });
     const notAdult = b.nsfw && kind !== 'portrait' ? shown.filter((n) => !(Number(ages[n]) >= 18)) : [];
     return json({ ...out, nsfw, ...(notAdult.length ? { notAdult } : {}), ...(heldBack ? { heldBack } : {}), prompt: input, plan, characters: chars.map((c) => ({ name: c.name, caption: c.caption, x: c.x })),
       who: kind === 'portrait' ? [character.name] : chars.map((c) => c.name),

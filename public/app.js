@@ -3,6 +3,7 @@ import { deriveKey, encrypt, decrypt, newSalt, makeKeyCheck, verifyKeyCheck, ope
 import { normalizeImport, summarize, EXAMPLE, fillNames, lenientParse } from './importer.js';
 import { mountBubbles } from './bubbles.js';
 import { scrubWords, revealing } from './wordfilter.js';
+import { icon, iconify, plainLabel } from './icons.js';
 import { segmentSpeech, speechPlan, pickSeed, guessSex, SEED_POOLS, KOKORO, KOKORO_NARRATOR, kokoroLabel, pickKokoro, wav16 } from './voices.js';
 
 // ---------- backend: the Netlify copy sends its /api calls to Render (no 30-second limit) when it's awake ----------
@@ -113,14 +114,22 @@ const settings = {
   set autoPicture(v) { try { localStorage.setItem('ff_autopic', v); } catch {} },
   get artStyle() { try { return localStorage.getItem('ff_artstyle') || 'anime'; } catch { return 'anime'; } },
   set artStyle(v) { try { localStorage.setItem('ff_artstyle', v); } catch {} },
-  get imageModel() { try { return localStorage.getItem('ff_imgmodel') || 'v45'; } catch { return 'v45'; } },
-  set imageModel(v) { try { localStorage.setItem('ff_imgmodel', v); } catch {} },
-  get useReference() { try { return localStorage.getItem('ff_ref') !== '0'; } catch { return true; } },
-  set useReference(v) { try { localStorage.setItem('ff_ref', v ? '1' : '0'); } catch {} },
+  // V5 since December 2026: whoever was on V4.5 is moved over once; choosing V4.5 again after that sticks
+  get imageModel() { try { if (!localStorage.getItem('ff_v5moved')) { localStorage.setItem('ff_v5moved', '1'); localStorage.setItem('ff_imgmodel', 'v5'); } return localStorage.getItem('ff_imgmodel') || 'v5'; } catch { return 'v5'; } },
+  set imageModel(v) { try { localStorage.setItem('ff_v5moved', '1'); localStorage.setItem('ff_imgmodel', v); } catch {} },
+  // whose words you read: Xialong (NovelAI's storytelling model) or GLM-4.6
+  get writer() { try { return localStorage.getItem('ff_writer') || 'xialong'; } catch { return 'xialong'; } },
+  set writer(v) { try { localStorage.setItem('ff_writer', v); } catch {} },
+  // portraits as references: 'solo' (one person in the picture), 'all' (up to two, V5), 'off'
+  get refMode() { try { return localStorage.getItem('ff_refmode') || (localStorage.getItem('ff_ref') === '0' ? 'off' : 'solo'); } catch { return 'solo'; } },
+  set refMode(v) { try { localStorage.setItem('ff_refmode', v); } catch {} },
 };
 const $app = document.getElementById('app');
 
 // ---------- DOM helper (textContent only → no HTML injection) ----------
+// Controls, headings and help text show line icons; story text, chats and people's own words are never touched.
+const ICON_TAGS = new Set(['button', 'summary', 'label', 'h1', 'h2', 'h3', 'h4']);
+const ICON_CLASS = /(?:^|\s)(?:muted|ticon|spin|sbbusy|heatnum|awayhint|barctx|chip|vnpos|irisname|event|roll|achicon|txtsys|txtplan)(?:\s|$)/;
 function h(tag, attrs = {}, ...kids) {
   const el = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs || {})) {
@@ -132,7 +141,13 @@ function h(tag, attrs = {}, ...kids) {
     else if (k === 'keep') el.dataset.keep = v === true ? '1' : String(v);
     else el.setAttribute(k, v === true ? '' : v);
   }
-  for (const kid of kids.flat(Infinity)) if (kid != null && kid !== false) el.append(kid instanceof Node ? kid : String(kid));
+  const icons = ICON_TAGS.has(tag) || (attrs?.class && ICON_CLASS.test(attrs.class));
+  for (const kid of kids.flat(Infinity)) if (kid != null && kid !== false) {
+    if (kid instanceof Node) el.append(kid);
+    else if (icons) { const parts = iconify(kid); el.append(...(tag === 'label' && parts.length > 1 ? [h('span', {}, ...parts)] : parts)); } // one piece, so a label's layout can't split it
+    else el.append(tag === 'option' ? plainLabel(kid) : String(kid));
+  }
+  if (tag === 'button' && el.querySelector('svg.ic') && !el.textContent.trim()) { el.classList.add('icononly'); if (!el.hasAttribute('aria-label') && attrs?.title) el.setAttribute('aria-label', attrs.title); }
   return el;
 }
 // a section that opens on tap and stays the way you left it across redraws
@@ -1246,14 +1261,14 @@ function drawStory() {
         // always-visible quick actions under a scene picture
         !m.meta?.selfies?.[p.id] ? h('div', { class: 'pictools' },
           h('button', { class: 'tool', disabled: !!S.painting, title: 'Paint a new version of this picture',
-            onclick: (ev) => { ev.stopPropagation(); pictureScene(m, { replaceId: p.id, quiet: true }); } }, S.paintingFor === m.id ? '🎨 Painting…' : '↻ Redo'),
+            onclick: (ev) => { ev.stopPropagation(); pictureScene(m, { replaceId: p.id, quiet: true }); } }, S.paintingFor === m.id ? '⏳' : '↻'),
           h('button', { class: 'tool', disabled: !!S.painting, title: 'Say what to change — “make it night”, “she’s laughing”, “closer”',
             onclick: (ev) => { ev.stopPropagation(); openQuickPic('edit', m, p); } }, '✏️ Edit'),
           h('button', { class: `tool${hasAnim(p.id) || animJobs[p.id] ? ' on' : ''}`, title: 'Bring this picture to life (WaveSpeedAI)',
             onclick: (ev) => { ev.stopPropagation(); if (ev.currentTarget.closest('.veiled')) return; openAnimate(m, p); } }, animJobs[p.id] ? '✨ Animating…' : hasAnim(p.id) ? '▶ Animated' : '✨ Animate'),
           hasSpeech(m) ? h('button', { class: `tool${bubblesOff(p.id) ? '' : ' on'}`, title: 'Show or hide speech bubbles on this picture',
-            onclick: (ev) => { ev.stopPropagation(); toggleBubbles(p.id); } }, bubblesOff(p.id) ? '💬 Bubbles' : '💬 Hide bubbles') : null,
-          h('button', { class: 'tool', 'aria-label': 'Full size', onclick: (ev) => { ev.stopPropagation(); if (ev.currentTarget.closest('.veiled')) return; S.lightbox = { url: p.url, caption: 'Scene',
+            onclick: (ev) => { ev.stopPropagation(); toggleBubbles(p.id); } }, '💬') : null,
+          h('button', { class: 'tool', 'aria-label': 'Full size', title: 'Full size', onclick: (ev) => { ev.stopPropagation(); if (ev.currentTarget.closest('.veiled')) return; S.lightbox = { url: p.url, caption: 'Scene',
             actions: [['✏️ Quick edit', () => openQuickPic('edit', m, p)], ['✨ Animate', () => { S.lightbox = null; openAnimate(m, p); }], ['✎ Adjust the shot', () => { S.lightbox = null; illustrate(m, p.id); }]] }; draw(); } }, '⤢')) : null,
         S.selected === m.id && !S.busy && !S.painting ? h('div', { class: 'tools' },
           h('button', { class: 'tool', onclick: () => { S.lightbox = { url: p.url, caption: 'Scene' }; draw(); } }, '⤢ View'),
@@ -1531,6 +1546,7 @@ const autosize = (el) => { if (!el) return; el.style.height = 'auto'; el.style.h
 const keepFocus = (e) => { if (document.activeElement?.id === 'action') e.preventDefault(); }; // tapping a bar button keeps the keyboard up
 function syncSendBtn() {
   const b = document.getElementById('sendbtn'), has = !!(val('action') || '').trim();
+  document.querySelector('.composer')?.classList.toggle('hastext', has);
   if (!b) return;
   b.textContent = has ? '➤' : '➜';
   b.setAttribute('aria-label', has ? (S.inputMode === 'story' ? 'Add to the story' : 'Send') : 'Continue the story');
@@ -1548,10 +1564,10 @@ function composerTray() {
     return l && !l.present ? h('div', { class: 'awayhint small' }, `${first(l.name)} isn’t in the scene — say you call, text or go to them, or `,
       h('button', { class: 'linkish', onclick: async () => { try { await setPresent([l.name], true); await saveHereSnapshot().catch(() => {}); S.notice = `${first(l.name)} is in the scene now.`; draw(); } catch (e) { fail(e); } } }, 'they’re actually here')) : null;
   })();
-  const tool = (label, onclick, cls = '') => h('button', { class: `chip pick ${cls}`, onclick }, label);
+  const tile = (ic, label, onclick, { cls = '', disabled = false, badge = 0 } = {}) => h('button', { class: `tile ${cls}`, disabled, onclick: () => { S.draft = val('action'); S.tray = false; onclick(); } }, h('span', { class: 'ticon' }, ic), h('span', {}, label), badge ? h('i', { class: 'dotn' }, String(badge)) : null);
   return h('div', { class: 'tray' },
-    h('div', { class: 'traymodes' }, ...MODES.map(([k, icon, label]) => h('button', { class: `chip pick${S.inputMode === k ? ' on' : ''}`, onpointerdown: keepFocus,
-      onclick: () => { S.draft = val('action'); S.inputMode = k; draw(); } }, `${icon} ${label}`))),
+    h('div', { class: 'traymodes', role: 'group', 'aria-label': 'What the box does' }, ...MODES.map(([k, ic, label]) => h('button', { class: S.inputMode === k ? 'on' : '', 'aria-pressed': String(S.inputMode === k), onpointerdown: keepFocus,
+      onclick: () => { S.draft = val('action'); S.inputMode = k; draw(); } }, `${ic} ${label}`))),
     S.inputMode !== 'story' && chars.length ? h('div', { class: 'withrow' },
       h('span', { class: 'muted small' }, S.inputMode === 'say' ? 'To' : 'With'),
       h('div', { class: 'withchips' }, ...chars.slice(0, 12).map((c) => {
@@ -1564,41 +1580,40 @@ function composerTray() {
         oninput: (e) => { S.talkTo = e.target.value.trim(); } }),
       h('datalist', { id: 'charlist' }, ...chars.map((c) => h('option', { value: c })))) : null,
     away,
-    h('div', { class: 'traytools' },
-      ...(spicy() && !S.moment ? [['slow', '🐢 Slow down'], ['linger', '🕯 Linger'], ['skip', '⏩ Skip ahead'], ['fade', '🌑 Fade out']] : [])
-        .map(([k, l]) => h('button', { class: 'chip pick', disabled: !S.messages.length, onclick: () => { S.tray = false; runTurn('continue', { pace: k }); } }, l)),
-      spicy() && !S.moment && presentAdults().length ? tool('🔥 In the moment', () => { S.tray = false; startMoment(presentAdults().map((l) => l.name), 'building', true); }) : null,
-      tool('💭 Dream', () => { S.tray = false; S.sheet = { type: 'dream' }; draw(); }),
-      tool('📍 Scene', () => { S.tray = false; S.sheet = { type: 'wardrobe' }; draw(); }),
-      tool('👗 Wardrobe', () => { S.tray = false; S.sheet = { type: 'wardrobe', focus: 'clothes' }; draw(); setTimeout(() => document.querySelector('.sheet .wardrow')?.scrollIntoView({ block: 'start' }), 60); }),
-      npcs().length ? tool(phoneUnreadAll() ? `📱 ${phoneUnreadAll()} new` : '📱 Phone', () => { S.tray = false; openPhone(); }, phoneUnreadAll() || unread() ? 'hot' : '') : null,
-      tool(Object.keys(animJobs).length ? '⏳ Video' : '🎬 Video', () => { S.tray = false; openVideo(); }),
-      redoTop() ? tool('↷ Redo', () => { S.tray = false; redoLast(); }) : null,
-      speaking ? tool('■ Stop reading', () => { stopReading(); draw(); }) : null,
-      hasCharm() ? h('span', { class: 'chip charm', title: 'Lucky charm: +2 on your next roll' }, '🍀 +2') : null),
+    spicy() && !S.moment && S.messages.length ? h('div', { class: 'traymodes pace', role: 'group', 'aria-label': 'Pace' }, ...[['slow', 'Slow down'], ['linger', 'Linger'], ['skip', 'Skip'], ['fade', 'Fade out']]
+      .map(([k, l]) => h('button', { onclick: () => { S.tray = false; runTurn('continue', { pace: k }); } }, l))) : null,
+    h('div', { class: 'tiles' },
+      npcs().length ? tile('📱', 'Phone', () => openPhone(), { badge: phoneUnreadAll() }) : null,
+      S.messages.length ? tile(S.painting === 'scene' ? '⏳' : '📸', 'Picture', () => pictureScene(), { disabled: !!S.painting || S.busy }) : null,
+      tile('🎨', 'Describe', () => openQuickPic('describe', lastNarrator()), { disabled: !!S.painting }),
+      tile(Object.keys(animJobs).length ? '⏳' : '🎬', 'Video', () => openVideo()),
+      tile('📍', 'Scene', () => { S.sheet = { type: 'wardrobe' }; draw(); }),
+      tile('👗', 'Clothes', () => { S.sheet = { type: 'wardrobe', focus: 'clothes' }; draw(); setTimeout(() => document.querySelector('.sheet .wardrow')?.scrollIntoView({ block: 'start' }), 60); }),
+      tile('💭', 'Dream', () => { S.sheet = { type: 'dream' }; draw(); }),
+      spicy() && !S.moment && presentAdults().length ? tile('🔥', 'Moment', () => startMoment(presentAdults().map((l) => l.name), 'building', true)) : null,
+      redoTop() ? tile('↷', 'Redo', () => redoLast()) : null,
+      speaking ? tile('■', 'Stop voice', () => { stopReading(); draw(); }) : null),
+    hasCharm() ? h('div', { class: 'muted small' }, '🍀 Lucky charm: +2 on your next roll') : null,
     S.inputMode === 'story' ? h('button', { class: 'ghost small', onclick: () => { S.tray = false; addStoryText(false); } }, 'Add my text without continuing') : null);
 }
 function composerBox() {
   const mode = MODES.find(([k]) => k === S.inputMode) || MODES[0];
-  const next = MODES[(MODES.indexOf(mode) + 1) % MODES.length];
   const draft = S.draft || '', to = S.talkTo ? S.talkTo.split(/\s+/)[0] : '';
   const placeholder = S.inputMode === 'say' ? (to ? `Say something to ${to}…` : 'Say something…')
     : S.inputMode === 'story' ? 'Write the next lines yourself…' : (to ? `What do you do with ${to}?` : 'What do you do?');
-  return h('div', { class: 'composer' },
+  return h('div', { class: `composer${draft.trim() ? ' hastext' : ''}` },
     irisPopup(),
     momentPanel(),
     S.tray ? composerTray() : null,
-    to && S.inputMode !== 'story' && !S.tray ? h('div', { class: 'barctx small' }, `${S.inputMode === 'say' ? '💬 Talking to' : '✋ With'} ${to}`,
-      h('button', { class: 'x', 'aria-label': `Stop talking to ${to}`, onpointerdown: keepFocus, onclick: () => { S.draft = val('action'); S.talkTo = ''; draw(); } }, '×')) : null,
+    !S.tray && (to || S.inputMode !== 'do') ? h('div', { class: 'barctx small' }, S.inputMode === 'story' ? '✍ Writing the story yourself' : S.inputMode === 'say' ? `💬 Talking${to ? ` to ${to}` : ''}` : `✋ With ${to}`,
+      h('button', { class: 'x', 'aria-label': 'Back to normal', onpointerdown: keepFocus, onclick: () => { S.draft = val('action'); S.talkTo = ''; S.inputMode = 'do'; draw(); } }, '×')) : null,
     h('div', { class: 'bar' },
-      h('button', { class: `barbtn${S.tray ? ' on' : ''}`, 'aria-label': S.tray ? 'Close the options' : 'Options: talk to someone, tools, mode', onpointerdown: keepFocus,
+      h('button', { class: `barbtn${S.tray ? ' on' : ''}${!S.tray && phoneUnreadAll() ? ' dot' : ''}`, 'aria-label': S.tray ? 'Close the options' : 'Options: talk to someone, tools, mode', onpointerdown: keepFocus,
         onclick: () => { S.draft = val('action'); S.tray = !S.tray; draw(); } }, S.tray ? '×' : '＋'),
-      h('button', { class: 'barbtn mode', title: `${mode[2]} — tap for ${next[2]}`, 'aria-label': `Mode: ${mode[2]}. Tap to switch to ${next[2]}`, onpointerdown: keepFocus,
-        onclick: () => { S.draft = val('action'); S.inputMode = next[0]; draw(); } }, mode[1]),
       h('textarea', { id: 'action', rows: 1, value: draft, placeholder, enterkeyhint: S.inputMode === 'story' ? 'enter' : 'send',
         oninput: (e) => { S.draft = e.target.value; autosize(e.target); syncSendBtn(); },
         onkeydown: (e) => { if (e.key === 'Enter' && !e.shiftKey && S.inputMode !== 'story') { e.preventDefault(); sendOrContinue(); } } }),
-      S.messages.length ? h('button', { class: 'barbtn', 'aria-label': 'Undo', title: 'Undo the last step', onpointerdown: keepFocus, onclick: undoLast }, '↶') : null,
+      S.messages.length ? h('button', { class: 'barbtn undo', 'aria-label': 'Undo', title: 'Undo the last step', onpointerdown: keepFocus, onclick: undoLast }, '↶') : null,
       h('button', { id: 'sendbtn', class: `barbtn${draft.trim() || !S.messages.length ? ' primary' : ''}`, 'aria-label': draft.trim() ? 'Send' : 'Continue the story', onpointerdown: keepFocus,
         onclick: sendOrContinue }, draft.trim() ? '➤' : '➜')));
 }
@@ -1727,7 +1742,7 @@ async function runTurn(mode, opts = {}) {
       const res = await fetch('/api/turn', {
         method: 'POST', headers: authHeaders(), signal: S.abort.signal,
         body: JSON.stringify({
-          mode, input, request: opts.request, fixedRoll: opts.fixedRoll, talkTo: opts.talkTo,
+          writer: settings.writer, mode, input, request: opts.request, fixedRoll: opts.fixedRoll, talkTo: opts.talkTo,
           surpriseChance: settings.surprise, noSurprise: !!opts.noSurprise, facts: storyFacts(), naturalBreak: naturalBreak(), continuity: settings.continuity, avoid: avoidOpts(),
           ...(settings.chapters && chronicle()?.plan && mode !== 'dream' ? { chapterPlan: { ...chronicle().plan, arc: chronicle().arc || '' } } : {}),
           ...(mover ? { makeMove: mover.name } : {}),
@@ -1759,6 +1774,7 @@ async function runTurn(mode, opts = {}) {
         if (ev.type === 'start') {
           start = ev; S.live.roll = ev.roll; S.live.event = ev.event;
           if (ev.roll) showDice(ev.roll);
+          if (ev.writerNote && !S.saidWriter) { S.saidWriter = true; S.notice = ev.writerNote; syncToast(); }
           document.getElementById('livehead')?.replaceChildren(...liveHead());
           const gl = document.getElementById('genlabel'); if (gl && ev.roll) gl.textContent = ev.roll.surprise ? '🎲 Fate steps in…' : '🎲 The dice have spoken…';
           if (ev.roll) animateDice(ev.roll);
@@ -2262,11 +2278,11 @@ async function imageApi(body) {
     ...(S.moment && spicy() ? { intimate: true, stage: S.moment.stage } : {}), ...(youAge() ? { protagonistAge: youAge() } : {}), ...(youAdult() && youFigure() ? { figure: youFigure() } : {}),
     ages: Object.fromEntries(npcs().filter((l) => l.age != null && l.age !== '').map((l) => [l.name, Number(l.age)])) };
   if (body.kind !== 'portrait' && ['plan', 'render', 'build'].includes(body.action || 'render') && S.char) { const sc = sceneArt(); if (sc.setting || sc.seed != null) extra.scene = sc; if (sceneState()) extra.sceneState = sceneState(); }
-  const res = await fetch('/api/image', { method: 'POST', headers: authHeaders(), body: JSON.stringify({ model: settings.imageModel, artStyle: settings.artStyle, ...extra, ...body }) });
+  const res = await fetch('/api/image', { method: 'POST', headers: authHeaders(), body: JSON.stringify({ model: imageModelNow(), artStyle: settings.artStyle, ...extra, ...body }) });
   const j = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error((j.error || `Error ${res.status}`) + (j.detail ? ` — ${j.detail}` : ''));
   if (j.plan && body.kind !== 'portrait') rememberPlace(j.plan);
-  if (body.action === 'render') explainSfw(j);
+  if (body.action === 'render') { afterRender(j); explainSfw(j); }
   return j;
 }
 // Even with the wardrobe off, being out of their clothes always reaches the picture (the wardrobe setting is about outfits, not nudity).
@@ -2425,13 +2441,19 @@ const SEX_KEY = { acts: 'act', positions: 'position', details: 'details', camera
 function applyPreset(name) {
   readPlanForm();
   const p = S.sheet.plan, pr = SEX_PRESETS[name];
+  delete p.summary; for (const x of p.people) delete x.does; p.natural = ''; p.moment = '';
   p.sex = { act: pr.act, position: pr.position, details: pr.details, ...(p.sex?.camera ? { camera: p.sex.camera } : {}) };
   for (const x of p.people) if (!x.dress || x.dress === 'dressed') x.dress = name === 'Making out' ? 'partly' : 'nude';
   draw();
 }
 
 function readPlanForm() {
-  const p = S.sheet.plan;
+  const p = S.sheet.plan, before = JSON.stringify(p);
+  readPlanFields(p);
+  // the description was written for the old plan: V5 follows sentences closely, so it goes by the fields you changed
+  if (JSON.stringify(p) !== before) { delete p.summary; for (const x of p.people) delete x.does; }
+}
+function readPlanFields(p) {
   const g = (id) => document.getElementById(id)?.value ?? '';
   for (const k of ['moment', 'setting', 'camera', 'lighting', 'mood', 'natural']) if (document.getElementById(`sp_${k}`)) p[k] = g(`sp_${k}`);
   if (document.getElementById('sp_extra')) p.extra = g('sp_extra');
@@ -2452,20 +2474,15 @@ async function renderShot(variation) {
     const names = plan.people.map((p) => p.name);
     const heroIn = names.includes(S.char.name);
     const look = heroIn ? await ensureLook() : '';
-    const portrait = currentPortrait();
-    const useRef = heroIn && names.length === 1 && portrait && settings.useReference;
     const edited = sh.step === 'prompt' && sh.edited ? sh.edited : null;
     const j = await imageApi({ action: 'render', kind: 'scene', plan, character: heroInfo(), cast: castPayload(names.filter((n) => n !== S.char.name)),
-      looks: heroIn ? { [S.char.name]: look } : {}, reference: useRef ? await referenceFrom(portrait.url) : undefined, ...(edited ? { edited } : {}) });
+      looks: heroIn ? { [S.char.name]: look } : {}, ...(await refsFor(names)), ...(edited ? { edited } : {}) });
     const saved = await saveImage('scene', msg?.id, j.image, sh.result?.imageId || sh.replaceId);
     picSpots(saved?.id, j.characters, j.plan?.lines, { plan: j.plan, seed: j.seed });
     achieve('picture');
     S.sheet.result = { imageId: saved.id, url: saved.url, who: j.who, model: j.model, prompt: j.prompt, characters: j.characters };
     S.sheet.replaceId = null;
     S.sheet.step = 'result';
-    if (j.modelNote) S.notice = j.modelNote;
-    if (j.referenceNote) S.error = j.referenceNote;
-    if (j.usedReference) fetchAnlas();
   } catch (e) { S.error = e.message; }
   if (S.sheet) S.sheet.busy = null; draw();
 }
@@ -2543,7 +2560,7 @@ function shotSheet() {
         h('button', { class: 'ghost', disabled: !!sh.busy, onclick: () => { readPlanForm(); sh.step = 'moment'; draw(); } }, '← Moment'),
         h('button', { class: 'ghost', disabled: !!sh.busy, onclick: () => buildPrompt() }, '✎ Edit full prompt'),
         h('button', { class: 'big grow', disabled: !!sh.busy, onclick: () => renderShot(false) }, sh.result ? '🎨 Repaint' : '🎨 Paint it')),
-      h('p', { class: 'muted small' }, settings.imageModel === 'v5' ? 'Model: V5 (falls back to V4.5 if unavailable)' : 'Model: V4.5'));
+      h('p', { class: 'muted small' }, settings.imageModel === 'v5' ? 'Model: V5' : 'Model: V4.5'));
   }
   const r = sh.result;
   return sheet('Picture', busy,
@@ -2600,10 +2617,39 @@ async function openPicture(ct, iv) {
   const [, mime, body] = String(ct).match(/^b1:([^:]+):(.*)$/s) || [];
   try { return `data:${mime};base64,${toB64(await decryptBytes(S.key, body, iv))}`; } catch { return null; }
 }
-// NovelAI wants references at 1024x1536 / 1536x1024 / 1472x1472, padded with black.
+// V5's free pictures on Opus come out of a limit that refills over a week. When it's used up V5 would start costing Anlas,
+// so V4.5 (always free at this size) draws until there's room again.
+const imageModelNow = () => (settings.imageModel === 'v5' && S.anlas?.v5 && (S.anlas.v5.over || S.anlas.v5.percent <= 0) && Date.now() - S.anlas.at < 3600000 ? 'v45' : settings.imageModel);
+// The portraits to send with a picture, so faces and outfits stay the same (5 Anlas each).
+async function refsFor(names) {
+  const mode = settings.refMode, v5 = imageModelNow() === 'v5';
+  if (mode === 'off' || Date.now() < (S.refRest || 0) || !(names.length === 1 || (mode === 'all' && v5 && names.length === 2))) return {};
+  const out = [];
+  for (const n of names) {
+    const url = n === S.char.name ? currentPortrait()?.url : npcs().find((x) => x.name === n)?.portrait;
+    if (url) { const image = await referenceFrom(url).catch(() => null); if (image) out.push({ name: n, image }); }
+  }
+  return out.length ? { references: out, refEveryone: mode === 'all' } : {};
+}
+// NovelAI said no to a reference (usually: not enough Anlas): say it once and leave references out for half an hour
+function afterRender(j) {
+  if (j?.referenceNote) { S.refRest = Date.now() + 1800000; S.notice = 'NovelAI didn’t take the portrait reference (often: not enough Anlas), so this picture was drawn without it.'; }
+  if (/^V5 unavailable/.test(j?.modelNote || '')) S.notice = j.modelNote;
+  S.sinceAnlas = (S.sinceAnlas || 0) + 1;
+  if (!S.anlas || j?.usedReference || j?.modelNote || S.sinceAnlas >= ((S.anlas?.v5?.percent ?? 100) < 15 ? 1 : 10)) { // nearly out of free V5: check every time, so it never slips into paid pictures
+    S.sinceAnlas = 0; fetchAnlas(); }
+}
+// V5: cut to one of its own sizes. V4.5: 1024x1536 / 1536x1024 / 1472x1472, padded with black.
 async function referenceFrom(dataUrl) {
   const img = await loadImg(dataUrl);
   const r = img.width / img.height;
+  if (imageModelNow() === 'v5') {
+    const [W, H] = r < 0.83 ? [832, 1216] : r > 1.2 ? [1216, 832] : [1024, 1024];
+    const s = Math.max(W / img.width, H / img.height), w = img.width * s, hh = img.height * s;
+    const c = document.createElement('canvas'); c.width = W; c.height = H;
+    c.getContext('2d').drawImage(img, (W - w) / 2, (H - hh) / 2, w, hh);
+    return c.toDataURL('image/png').split(',')[1];
+  }
   const [W, H] = r < 0.83 ? [1024, 1536] : r > 1.2 ? [1536, 1024] : [1472, 1472];
   const s = Math.min(W / img.width, H / img.height);
   const w = Math.round(img.width * s), hh = Math.round(img.height * s);
@@ -2620,16 +2666,14 @@ function sceneCast(text) {
     .slice(0, 6).map((n) => ({ name: n.name, imagePrompt: n.imagePrompt || '', text: n.imagePrompt ? '' : fillNames(n.text, S.char.name, n.name).slice(0, 400) }));
 }
 async function generateImage(kind, message, { replaceId, only, description } = {}) {
-  const portrait = currentPortrait();
-  const useRef = kind === 'scene' && portrait && settings.useReference;
   const res = await fetch('/api/image', {
     method: 'POST', headers: authHeaders(),
-    body: JSON.stringify({ kind, text: message?.text || '', model: settings.imageModel, artStyle: settings.artStyle,
+    body: JSON.stringify({ kind, text: message?.text || '', model: imageModelNow(), artStyle: settings.artStyle,
       looks: kind === 'portrait' ? { [S.char.name]: await ensureLook() } : undefined,
       cast: only ? npcs().filter((n) => only.includes(n.name)).map((n) => ({ name: n.name, imagePrompt: n.imagePrompt || '', text: n.imagePrompt ? '' : fillNames(n.text, S.char.name, n.name).slice(0, 400) }))
         : sceneCast(message?.text),
       only, description,
-      reference: useRef ? await referenceFrom(portrait.url) : undefined,
+      ...(kind === 'scene' ? await refsFor(only?.length === 1 ? only : []) : {}),
       character: { name: S.char.name, genre: S.char.genre, appearance: S.char.appearance, backstory: S.char.backstory } }),
   });
   const j = await res.json().catch(() => ({}));
@@ -2647,8 +2691,8 @@ async function generateImage(kind, message, { replaceId, only, description } = {
     await S.sb.from('images').delete().in('id', stale);
     S.images = S.images.filter((i) => !stale.includes(i.id));
   }
-  if (j.referenceNote) S.error = j.referenceNote;
-  if (useRef && j.usedReference) fetchAnlas().then(() => { if (S.anlas && !S.anlas.error) { S.notice = `Picture done. Anlas left: ${S.anlas.anlas.toLocaleString()}`; syncToast(); } });
+  afterRender(j);
+  if (j.usedReference) fetchAnlas().then(() => { if (S.anlas && !S.anlas.error) { S.notice = `Picture done. Anlas left: ${S.anlas.anlas.toLocaleString()}`; syncToast(); } });
   return j;
 }
 
@@ -2696,20 +2740,17 @@ async function pictureScene(msg = lastNarrator(), { plan: givenPlan = null, repl
     const names = plan.people.map((p) => p.name);
     const heroIn = names.includes(S.char.name);
     const look = heroIn ? await ensureLook() : '';
-    const portrait = currentPortrait();
-    const useRef = heroIn && names.length === 1 && portrait && settings.useReference;
     const j = await imageApi({ action: 'render', kind: 'scene', plan, character: heroInfo(), cast: castPayload(names.filter((n) => n !== S.char.name)),
-      looks: heroIn ? { [S.char.name]: look } : {}, reference: useRef ? await referenceFrom(portrait.url) : undefined });
+      looks: heroIn ? { [S.char.name]: look } : {}, ...(await refsFor(names)) });
     const saved = await saveImage('scene', msg.id, j.image, replaceId);
     picSpots(saved?.id, j.characters, j.plan?.lines, { plan: j.plan, seed: j.seed });
     achieve('picture');
     S.painting = null; S.paintingFor = null;
     if (quiet) { draw(); return; } // automatic picture: it just appears under its passage
-    S.notice = j.modelNote || null;
+    S.notice = null;
     S.lightbox = { url: saved.url, caption: plan.moment || (j.who || []).join(', ') || 'This scene',
       actions: [['✏️ Quick edit', () => { S.lightbox = null; openQuickPic('edit', msg, { id: saved.id, url: saved.url }); }], ['✨ Animate', () => { S.lightbox = null; openAnimate(msg, { id: saved.id, url: saved.url }); }], ['↻ Another take', () => pictureScene(msg, { plan, replaceId: saved.id })],
         ['✎ Adjust', () => { S.lightbox = null; openShot(msg, { replaceId: saved.id }); S.sheet.plan = plan; S.sheet.step = 'plan'; draw(); }]] };
-    if (j.usedReference) fetchAnlas();
   } catch (e) { S.painting = null; S.paintingFor = null; if (quiet) { draw(); return; } S.notice = null; fail(e); return; }
   draw();
 }
@@ -2846,14 +2887,11 @@ async function renderPlan(msg, plan, { replaceId = null, seed } = {}) {
   const heroIn = names.includes(S.char.name);
   const look = heroIn ? await ensureLook() : '';
   await Promise.all(npcs().filter((l) => names.includes(l.name)).map((e) => ensureNpcLook(e).catch(() => '')));
-  const portrait = currentPortrait();
-  const useRef = heroIn && names.length === 1 && portrait && settings.useReference;
   const j = await imageApi({ action: 'render', kind: 'scene', plan, character: heroInfo(), cast: castPayload(names.filter((n) => n !== S.char.name)),
-    looks: heroIn ? { [S.char.name]: look } : {}, reference: useRef ? await referenceFrom(portrait.url) : undefined, ...(Number.isInteger(seed) ? { seed } : {}) });
+    looks: heroIn ? { [S.char.name]: look } : {}, ...(await refsFor(names)), ...(Number.isInteger(seed) ? { seed } : {}) });
   const saved = await saveImage('scene', msg?.id ?? null, j.image, replaceId);
   picSpots(saved?.id, j.characters, j.plan?.lines, { plan: j.plan, seed: j.seed });
   achieve('picture');
-  if (j.usedReference) fetchAnlas();
   if (j.notAdult?.length) S.notice = `🔞 Kept clothed: ${j.notAdult.join(', ')} — no confirmed adult age on their card.`;
   return { saved, j };
 }
@@ -2996,6 +3034,7 @@ const hasSpeech = (m) => /["“”]/.test(m.text || '');
 // Automatic pictures (Settings → Auto-picture): after a passage, paint it in the background.
 function autoPicture(msg, done) {
   const mode = settings.autoPicture;
+  if (mode !== 'off' && !done?.dream) setTimeout(() => paintMissingFace().catch(() => {}), 60000); // after this passage's own picture
   if (mode === 'off' || !msg?.id || done?.cut || done?.dream) return;
   const narr = S.messages.filter((m) => m.role === 'narrator').length;
   const big = !!(done?.scene || S.moment || done?.moment || /^[🍀🎁✨💌🌟🪄]/u.test(String(done?.event || '')));
@@ -3576,9 +3615,7 @@ function drawCharacter() {
       portrait ? h('img', { class: 'art portrait', src: portrait.url, alt: `${S.char.name} portrait`, onclick: () => { S.lightbox = { url: portrait.url, caption: `${S.char.name} — portrait` }; draw(); } }) : h('p', { class: 'muted' }, 'No portrait yet.'),
       h('p', { class: 'muted small' }, S.char.appearance ? 'Drawn from your Appearance below. You also appear this way in scene pictures.' : 'Tip: describe your Appearance below first — portraits and scene pictures are drawn from it.'),
       h('button', { class: 'ghost', disabled: !!S.painting, onclick: makePortrait }, S.painting === 'portrait' ? 'Painting…' : portrait ? '↻ Regenerate portrait' : '🎨 Generate portrait'),
-      h('label', { class: 'muted small block' }, h('input', { type: 'checkbox', checked: settings.useReference,
-        onchange: (e) => { settings.useReference = e.target.checked; draw(); } }),
-        'Use this portrait as a reference for scene art (keeps the character consistent; NovelAI charges extra Anlas per picture for references)'),
+      h('p', { class: 'muted small' }, settings.refMode === 'off' ? 'Scene pictures don’t use portraits as references (Settings → Pictures).' : 'Scene pictures use this portrait to keep your face and outfit the same.'),
       anlasLine()),
     h('div', { class: 'card' }, h('h2', {}, 'Profile'),
       h('div', { class: 'row' },
@@ -3898,7 +3935,7 @@ async function planNextChapter({ manual = false, wish = null, mid = false } = {}
     if (mid) S.notice = '🗺 The story took its own turn — the rest of this chapter now builds on what really happened.';
     else if (wish) { S.peekPlan = true; S.chWish = ''; } // you asked for it, so it's written out for you
     if (!mid) S.notice = wish ? `🗺 Chapter ${plan.n}: “${plan.title}” is planned around what you asked for.`
-      : `🗺 Chapter ${plan.n}: “${plan.title}” is planned. (See the Character tab → Chronicle; the plan stays hidden unless you peek.)`;
+      : `🗺 Chapter ${plan.n}: “${plan.title}” is planned.`;
   } catch (e) { if (manual) S.error = `Couldn’t plan the chapter: ${e.message}`; }
   finally { planBusy = false; }
   draw();
@@ -4051,7 +4088,7 @@ function achieve(id) {
   // a quiet one-liner at the bottom, never on top of a notice
   const pop = () => {
     if (document.getElementById('toast')?.classList.contains('show')) { achQueueEnd = Math.max(achQueueEnd, Date.now() + 1500); return setTimeout(pop, 1500); }
-    const el = h('div', { class: 'achpop', role: 'status', title: a[2] }, h('span', { class: 'achicon' }, a[0]), h('span', {}, h('span', { class: 'muted' }, 'Achievement · '), h('strong', {}, a[1])));
+    const el = h('div', { class: 'achpop', role: 'status', title: a[2] }, h('span', { class: 'achicon' }, '🏆'), h('span', {}, h('span', { class: 'muted' }, 'Achievement · '), h('strong', {}, a[1])));
     document.body.append(el);
     requestAnimationFrame(() => el.classList.add('show'));
     setTimeout(() => { el.classList.remove('show'); setTimeout(() => el.remove(), 400); }, 2400);
@@ -4089,8 +4126,8 @@ function rewardsFrom(start, done) {
 }
 function achievementsList() {
   const got = earned();
-  return h('div', { class: 'achlist' }, ...Object.entries(ACHIEVEMENTS).map(([id, [icon, title, text]]) =>
-    h('div', { class: `ach ${got[id] ? 'got' : ''}` }, h('span', { class: 'achicon' }, got[id] ? icon : '🔒'), h('div', {}, h('strong', {}, got[id] ? title : '???'), h('div', { class: 'muted small' }, got[id] ? text : 'Keep playing…')))));
+  return h('div', { class: 'achlist' }, ...Object.entries(ACHIEVEMENTS).map(([id, [, title, text]]) =>
+    h('div', { class: `ach ${got[id] ? 'got' : ''}` }, h('span', { class: 'achicon' }, got[id] ? '🏆' : '🔒'), h('div', {}, h('strong', {}, got[id] ? title : '???'), h('div', { class: 'muted small' }, got[id] ? text : 'Keep playing…')))));
 }
 
 // ---------- "In the moment": opens by itself when an intimate scene is under way (adults only) ----------
@@ -4282,22 +4319,30 @@ async function suggestLines(e, btn) {
   draw();
 }
 
-async function paintNpc(e) {
+async function paintNpc(e, { quiet = false } = {}) {
   if (S.painting) return;
   const prompt = e.imagePrompt || '';
-  S.painting = `npc:${e.id}`; S.notice = `🎨 Painting ${e.name}… (about 15–30 seconds)`; draw();
+  S.painting = `npc:${e.id}`; if (!quiet) { S.notice = `🎨 Painting ${e.name}… (about 15–30 seconds)`; draw(); }
   try {
     const res = await fetch('/api/image', { method: 'POST', headers: authHeaders(), body: JSON.stringify({
-      kind: 'portrait', prompt: prompt || undefined, text: e.text, model: settings.imageModel, artStyle: settings.artStyle,
+      kind: 'portrait', prompt: prompt || undefined, text: e.text, model: imageModelNow(), artStyle: settings.artStyle,
       ...(isAdult(e) ? { figure: e.figure || undefined, ages: { [e.name]: Number(e.age) } } : {}),
       character: { name: e.name, genre: S.char.genre, appearance: prompt || (e.appearance || e.text).slice(0, 600), backstory: '' } }) });
     const j = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error((j.error || `Error ${res.status}`) + (j.detail ? ` — ${j.detail}` : ''));
     const { id, ...rest } = S.lore.find((l) => l.id === e.id);
     await persistLore({ id, ...rest, portrait: await toJpegDataUrl(j.image, 640) });
-    S.notice = '';
-  } catch (err) { S.notice = ''; S.error = err.message; }
+    if (!quiet) S.notice = '';
+  } catch (err) { if (!quiet) { S.notice = ''; S.error = err.message; } }
   S.painting = null; draw();
+}
+// Someone in the scene without a portrait gets one quietly, one per passage: it's their face in the app and what keeps
+// them looking the same in pictures.
+async function paintMissingFace() {
+  if (!settings.paintNew || S.painting || S.busy) return;
+  const e = npcs().find((x) => x.present && !x.portrait && x.imagePrompt && !(S.faceTried ||= new Set()).has(x.id));
+  if (!e) return;
+  S.faceTried.add(e.id); await paintNpc(e, { quiet: true });
 }
 
 // ---------- the scene record ----------
@@ -4594,7 +4639,7 @@ async function markThreadRead(name) {
 // what a character needs to text in character (shared by your messages and the ones they start)
 function textBody(fresh, extra = {}, skipT = null) {
   const st = sceneState() || {};
-  return { action: 'text', protagonist: S.char.name, genre: S.char.genre,
+  return { action: 'text', writer: settings.writer, protagonist: S.char.name, genre: S.char.genre,
       ...extra, avoid: avoidOpts(), present: !!fresh.present, adult: spicy() && isAdult(fresh) && youAdult(), racy: explicitPics() && isAdult(fresh) && youAdult(),
       story: [st.place && `at ${st.place}`, st.time, ...S.messages.filter((m) => m.role === 'narrator' && m.text).slice(-1).map((m) => fillNames(m.text, S.char.name).slice(-900))].filter(Boolean).join('. '),
       facts: storyFacts().slice(0, 15), chapters: (chronicle()?.chapters || []).slice(-3).map((c) => `${c.n}. ${c.title} — ${fillNames(c.summary || '', S.char.name)}`),
@@ -5008,7 +5053,7 @@ function animateSheet() {
 // each chapter's end. She never changes the story. Her notes live in their own (encrypted) record, never sent to the narrator.
 const COMPANION_NAME = 'Iris';
 const MOOD_FACE = { proud: '🥹', impressed: '🤩', amused: '😏', teasing: '😜', worried: '😟', disappointed: '😞', hurt: '💔', angry: '😠', shocked: '😳', neutral: '🙂' };
-const SCORE_LABELS = [['kindness', '💗 Kindness'], ['honesty', '🤞 Honesty'], ['loyalty', '🤝 Loyalty'], ['courage', '🔥 Courage']];
+const SCORE_LABELS = [['kindness', 'Kindness'], ['honesty', 'Honesty'], ['loyalty', 'Loyalty'], ['courage', 'Courage']];
 const freshCompanion = () => ({ scores: { kindness: 50, honesty: 50, loyalty: 50, courage: 50 }, log: [], last: 0, seen: 0 });
 const companionEntry = () => S.lore.find((l) => l.companion);
 function companionData() { const e = companionEntry(); return e?.data ? { ...freshCompanion(), ...e.data } : freshCompanion(); }
@@ -5082,8 +5127,7 @@ function irisPopup() {
   return h('div', { class: 'irispop', role: 'status', onclick: () => openCompanion() },
     h('div', { class: 'irisface' }, MOOD_FACE[e.mood] || '✦'),
     h('div', { class: 'grow' },
-      h('div', { class: 'irisname small' }, `✦ ${COMPANION_NAME}`, e.grade ? h('span', { class: 'irisgrade' }, e.grade) : null),
-      h('div', { class: 'irisline' }, e.line)),
+      h('div', { class: 'irisline' }, h('strong', {}, `${COMPANION_NAME}${e.grade ? ` · ${e.grade}` : ''}: `), e.line)),
     h('button', { class: 'x', 'aria-label': 'Dismiss', onclick: (ev) => { ev.stopPropagation(); S.irisPop = null; draw(); } }, '×'));
 }
 function companionSheet() {
@@ -5881,11 +5925,14 @@ function applyPrefs() {
 let toastFor = null, toastTimer = null;
 function syncToast() {
   let t = document.getElementById('toast');
-  if (!t) { t = h('div', { id: 'toast', class: 'toast', role: 'status', onclick: () => { S.notice = ''; syncToast(); } }); document.body.append(t); }
+  if (!t) { t = h('div', { id: 'toast', class: 'toast', role: 'status', onclick: () => {
+    // a long one opens up on the first tap; any other tap puts it away
+    if (!t.dataset.full && t.scrollHeight > t.clientHeight + 4) { t.dataset.full = '1'; t.classList.add('full'); clearTimeout(toastTimer); return; }
+    S.notice = ''; syncToast(); } }); document.body.append(t); }
   if (!S.notice) { t.className = 'toast'; toastFor = null; return; }
-  t.textContent = S.notice; t.className = 'toast show';
+  t.replaceChildren(h('span', {}, ...iconify(S.notice))); t.className = `toast show${toastFor === S.notice && t.dataset.full ? ' full' : ''}`;
   if (toastFor !== S.notice) {
-    toastFor = S.notice; clearTimeout(toastTimer);
+    toastFor = S.notice; clearTimeout(toastTimer); delete t.dataset.full; t.classList.remove('full');
     const shown = S.notice;
     toastTimer = setTimeout(() => { if (S.notice === shown) { S.notice = ''; syncToast(); } }, Math.min(6000, 3000 + shown.length * 20));
   }
@@ -6173,6 +6220,9 @@ function settingsSheet() {
     h('label', { class: 'muted small block' }, h('input', { type: 'checkbox', checked: settings.paintNew, onchange: (e) => { settings.paintNew = e.target.checked; } }),
       'Paint a portrait for each new character automatically (free on Opus; otherwise uses Anlas)'),
     S.char ? [
+      h('h3', {}, 'Writer'),
+      segmented(settings.writer, [['xialong', 'Xialong'], ['glm', 'GLM-4.6']], (v) => { settings.writer = v; S.saidWriter = false; draw(); }),
+      h('p', { class: 'muted small' }, settings.writer === 'xialong' ? 'NovelAI’s storytelling model writes the story and everyone’s texts (Opus). GLM-4.6 keeps track of stats, scenes and promises.' : 'GLM-4.6 writes everything. Switch back any time — it applies from the next passage.'),
       h('h3', {}, 'Narrator style (this story)'),
       h('select', { onchange: (ev) => { setStoryStyle(ev.target.value); S.notice = 'Narrator style saved — it applies from the next passage.'; draw(); } },
         ...STYLES.filter(([k]) => k !== 'steamy' || spicy()).map(([k, l]) => h('option', { value: k, selected: storyStyle() === k }, l))),
@@ -6203,12 +6253,15 @@ function settingsSheet() {
       ...[['anime', 'Anime (clean, vibrant)'], ['screencap', 'Anime screencap (TV look)'], ['soft', 'Soft anime illustration'], ['vivid', 'Anime game CG (dramatic light)'],
         ['manga', 'Manga (black & white)'], ['semireal', 'Semi-realistic']].map(([v, l]) => h('option', { value: v, selected: settings.artStyle === v }, l))),
     h('div', { class: 'muted small' }, 'Image model'),
-    segmented(settings.imageModel, [['v45', 'V4.5 (proven)'], ['v5', 'V5 (newest)']], (v) => { settings.imageModel = v; draw(); }),
+    segmented(settings.imageModel, [['v5', 'V5 (best)'], ['v45', 'V4.5']], (v) => { settings.imageModel = v; draw(); }),
     h('p', { class: 'muted small' }, settings.imageModel === 'v5'
-      ? 'V5 understands plain language and positions better. Its API isn’t documented yet, so if NovelAI rejects it the picture is made with V4.5 instead (you’ll see a note).'
-      : 'V4.5 Full — free on Opus at the sizes this app uses.'),
-    h('label', { class: 'muted small block' }, h('input', { type: 'checkbox', checked: settings.useReference, onchange: (e) => { settings.useReference = e.target.checked; } }),
-      'Use the protagonist’s portrait as a reference for scene art (more consistent; costs Anlas per picture)'),
+      ? 'Sharper faces and backgrounds, and it follows the scene in plain sentences. Free on Opus up to a limit that refills over about a week; when that runs out, V4.5 takes over so nothing costs Anlas.'
+      : 'Free on Opus with no limit, but less detailed and looser about who is doing what.'),
+    h('div', { class: 'muted small' }, 'Keep faces and outfits the same (uses portraits)'),
+    segmented(settings.refMode, [['solo', 'One person'], ['all', 'Two people'], ['off', 'Off']], (v) => { settings.refMode = v; S.refRest = 0; draw(); }),
+    h('p', { class: 'muted small' }, settings.refMode === 'off' ? 'No Anlas used. Looks come from the character’s description only.'
+      : settings.refMode === 'all' ? 'Up to two portraits per picture, 5 Anlas each. V5 only, and experimental: the two looks can blend into each other.'
+        : 'When one person is in the picture, their portrait guides it: 5 Anlas per picture. Not used when anyone is undressed.'),
     anlasLine()),
     fold('s_voice', 'sect setgroup', '🔊 Voice & music', false,
     segmented(settings.ttsEngine, [['novelai', 'NovelAI'], ['kokoro', 'Natural (free)'], ['device', 'Phone']], (v) => { settings.ttsEngine = v; draw(); }),
@@ -6264,7 +6317,7 @@ function anlasLine() {
   const a = S.anlas;
   return h('div', { id: 'anlas', class: 'muted small anlas' },
     !a ? 'Anlas: checking…' : a.error ? `Anlas: unavailable (${a.error})`
-      : `Anlas balance: ${a.anlas.toLocaleString()}${a.tier ? ` · ${a.tier}` : ''}${a.tier === 'Opus' ? ' — portraits & scenes without a reference are free' : ''}`);
+      : `Anlas balance: ${a.anlas.toLocaleString()}${a.tier ? ` · ${a.tier}` : ''}${a.tier === 'Opus' ? ' — pictures without a portrait reference are free' : ''}${a.v5 ? ` · V5 limit: ${a.v5.over ? 'used up, refilling' : `${a.v5.percent}% left`}` : ''}`);
 }
 
 // ---------- dice overlay ----------
@@ -6310,17 +6363,17 @@ function storyBar() {
       settings.companion ? h('button', { class: `irisorb${companionUnread() ? ' new' : ''}${companionBusy ? ' busy' : ''}`, 'aria-label': 'Iris, your companion', title: 'Iris — what she thinks of you', onclick: () => openCompanion() },
         companionBusy ? '…' : MOOD_FACE[companionData().log.at(-1)?.mood] || '✦') : null,
       S.painting === 'scene' ? h('span', { class: 'sbbusy', title: 'Painting…' }, '🎨') : null,
-      h('button', { class: `tool sbtools${S.toolsOpen ? ' on' : ''}`, 'aria-label': 'Story tools', 'aria-expanded': String(!!S.toolsOpen), onclick: () => { S.toolsOpen = !S.toolsOpen; S.barOpen = false; draw(); } }, '⋯'),
-      h('button', { class: 'tool sbmenu', 'aria-label': 'Show menu and tabs', onclick: () => setReading(false) }, '☰')),
+      h('button', { class: `tool sbtools${S.toolsOpen ? ' on' : ''}`, 'aria-label': 'Menu', 'aria-expanded': String(!!S.toolsOpen), onclick: () => { S.toolsOpen = !S.toolsOpen; S.barOpen = false; draw(); } }, S.toolsOpen ? '✕' : '☰')),
     S.toolsOpen ? h('div', { class: 'tmenu' },
-      tool(S.painting === 'scene' ? '⏳' : '📸', 'Picture this scene', () => pictureScene(), !!S.painting || S.busy),
-      tool('🖼', 'Describe a picture', () => openQuickPic('describe', lastNarrator()), !!S.painting),
-      S.messages.length ? tool('🎬', 'Visual-novel mode', () => { settings.vn = true; S.vn = null; draw(); }) : null,
-      tool('📱', `Phone${phoneUnreadAll() ? ` (${phoneUnreadAll()} new)` : ''}`, () => openPhone()),
-      settings.companion ? tool('✦', `Iris — what she thinks of you${companionUnread() ? ' (new)' : ''}`, () => openCompanion()) : null,
-      tool('🗺', 'This chapter (plan it)', () => { S.sheet = { type: 'chapter' }; draw(); }),
-      tool('📊', S.barOpen ? 'Hide traits' : 'Traits & who’s here', () => { S.barOpen = !S.barOpen; draw(); }),
-      tool('＋', 'Add a character', () => openAddCharacter())) : null,
+      S.messages.length ? tool('🎬', 'Novel view', () => { settings.vn = true; S.vn = null; draw(); }) : null,
+      tool('🗺', 'This chapter', () => { S.sheet = { type: 'chapter' }; draw(); }),
+      tool('📊', S.barOpen ? 'Hide traits' : 'Traits', () => { S.barOpen = !S.barOpen; draw(); }),
+      tool('＋', 'Add a character', () => openAddCharacter()),
+      tool('👤', 'Your character', () => { S.tab = 'character'; draw(); if (!S.anlas || Date.now() - S.anlas.at > 60000) fetchAnlas(); }),
+      tool('🌍', 'World', () => { S.tab = 'world'; draw(); }),
+      tool('📖', 'Journal', () => { S.tab = 'journal'; draw(); }),
+      tool('⚙', 'Settings', () => { S.sheet = 'settings'; draw(); }),
+      tool('🏠', 'All stories', () => { stopReading(); S.moment = null; ambience(); document.body.classList.remove('inmoment'); S.char = null; S.selected = null; loadCharacters(); })) : null,
     S.barOpen ? h('div', { class: 'sbpanel' },
       h('div', { class: 'sidebar-traits' }, ...S.traits.map(traitBar)),
       onStage.length ? h('div', { class: 'stage' }, h('span', { class: 'muted small' }, 'In scene:'),

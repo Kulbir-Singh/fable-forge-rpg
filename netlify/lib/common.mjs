@@ -132,15 +132,26 @@ export function replyText(j) {
 }
 export const finishOf = (j) => j?.choices?.[0]?.finish_reason || '?';
 
+// ---------- two models, two jobs ----------
+// Xialong (NovelAI's storytelling model, Opus) writes what you read: the story and people's texts.
+// GLM keeps the books: who's in the scene, stats, promises, picture plans — things that must come back as clean data.
+export const trackerModel = () => env('NOVELAI_MODEL', 'glm-4-6');
+let writerDownUntil = 0; // Xialong refused (not on this plan, renamed…): don't knock on every message
+export const writerModel = (want) => (want === 'glm' || Date.now() < writerDownUntil ? trackerModel() : env('NOVELAI_WRITER_MODEL', 'xialong-v1'));
+export const writerRefused = (status) => [400, 401, 402, 403, 404, 422].includes(status);
+export const restWriter = (ms = 600000) => { writerDownUntil = Date.now() + ms; };
+
 // Ask for JSON: one call, and if nothing usable comes back, one more with more room and a firmer instruction.
-export async function naiJson({ system, user, maxTokens = 900, temperature = 0.7, tag = 'json', parse }) {
-  const model = env('NOVELAI_MODEL', 'glm-4-6');
+export async function naiJson({ system, user, maxTokens = 900, temperature = 0.7, tag = 'json', parse, writer = null }) {
+  let model = writer ? writerModel(writer) : trackerModel();
   const t0 = Date.now();
   for (let attempt = 0; attempt < 2; attempt++) {
     if (attempt && Date.now() - t0 > 12000) break; // no time for a second try inside the request limit
+    if (attempt) model = trackerModel(); // the writer didn't give clean data: the bookkeeper will
     const sys = attempt ? `${system}\nIMPORTANT: do not think out loud or explain. Output the JSON object immediately and nothing else.` : system;
     const res = await naiChat({ method: 'POST', headers: naiHeaders(), body: JSON.stringify({ model, temperature, max_tokens: attempt ? Math.max(1600, maxTokens * 2) : maxTokens,
       messages: [{ role: 'system', content: sys }, { role: 'user', content: user }] }) }, { tag });
+    if (!res.ok && model !== trackerModel() && writerRefused(res.status)) { restWriter(); await res.text().catch(() => ''); continue; }
     if (!res.ok) return { error: `NovelAI error ${res.status}`, detail: (await res.text()).slice(0, 300), status: res.status };
     const j = await res.json().catch(() => null);
     const text = replyText(j);

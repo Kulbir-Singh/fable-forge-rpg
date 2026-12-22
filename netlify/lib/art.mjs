@@ -274,22 +274,43 @@ function describe(look, sex) {
 }
 export function naturalMoment(text, people = [], protagonist = '') {
   let s = String(text || '');
+  const plain = people.map((p) => describe(p.look, p.sex));
+  const side = (x) => (x == null ? '' : x < 0.45 ? ' on the left' : x > 0.55 ? ' on the right' : ' in the middle');
+  const nameOf = (p) => { const d = describe(p.look, p.sex); return plain.filter((x) => x === d).length > 1 ? d + side(p.x) : d; };
   for (const p of people) {
-    const d = describe(p.look, p.sex), first = String(p.name).split(/\s+/)[0];
+    const d = nameOf(p), first = String(p.name).split(/\s+/)[0];
     for (const n of [p.name, first].filter((x) => x && x.length > 1)) s = s.replace(new RegExp(`\\b${n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:'s)?\\b`, 'g'), (m) => (m.endsWith("'s") ? `${d}'s` : d));
   }
   const me = people.find((p) => p.name === protagonist);
-  const you = me ? describe(me.look, me.sex) : 'the protagonist';
+  const you = me ? nameOf(me) : 'the protagonist';
   const STOP = /^(and|at|in|on|to|with|from|for|as|while|into|onto|by|of|the|a|an|too|both|all|again|back|close|there|here|now)$/i;
   s = s.replace(/\byourself\b/gi, 'themselves').replace(/\byour\b/gi, `${you}'s`)
     .replace(/\byou\s+(are|were|have|do)\b/gi, (m, v) => `${you} ${({ are: 'is', were: 'was', have: 'has', do: 'does' })[v.toLowerCase()]}`)
     .replace(/\byou\s+([a-z]+)\b/gi, (m, v) => (STOP.test(v) || /(?:s|ed|ing|ly)$/i.test(v) ? `${you} ${v}` : `${you} ${v}${/(?:sh|ch|x|z|o)$/i.test(v) ? 'es' : 's'}`))
     .replace(/\byou\b/gi, you);
-  return s.replace(/\bthe the\b/gi, 'the').replace(/^the /, 'The ');
+  return s.replace(/\bthe the\b/gi, 'the').replace(/(^|[.!?]\s+)([a-z])/g, (m, a, c) => a + c.toUpperCase());
 }
 
-export function planToPrompt(plan, looks = {}, { nsfw = false, protagonist = '' } = {}) {
+// ---------- V5 reads plain language ----------
+// Sentences that may be shown to the picture model: nothing child-like or non-consensual ever; nothing sexual or undressed
+// unless explicit is allowed; no kissing or touching when someone shown isn't a confirmed adult; and when somebody is out of
+// their clothes, no sentence that puts clothes back on. Spoken lines are cut (V5 would write them into the picture).
+const INTIMATE = /\b(?:kiss\w*|make out|making out|caress\w*|fondl\w*|grop\w*|seduc\w*|sensual\w*|lust\w*|arous\w*|moan\w*|cleavage|thighs?|in bed together|on (?:his|her|their) lap)\b/i;
+export function safeProse(text, { explicit = false, bare = false, allAdult = true, tender = false, max = 700 } = {}) {
+  const t = String(text || '').replace(/["“][^"”]*["”]/g, '').replace(/\s+/g, ' ').replace(/\s+([,.;!?])/g, '$1').trim();
+  let out = '';
+  for (const raw of t.split(/(?<=[.!?])\s+/)) {
+    const x = raw.trim();
+    if (!x || /^\W*(?:(?:she|he|they|you|i|[A-Z]\w+) )?(?:says?|asks?|whispers?|murmurs?|shouts?|replies|adds?|mutters?)\W*$/i.test(x) || BANNED.test(x) || (!explicit && NSFW_WORDS.test(x)) || (!allAdult && INTIMATE.test(x)) || (bare && WORN.test(x)) || (tender && (DISTRESS.test(x) || /\b(?:resist\w*|against (?:his|her|their) will|begs?|pleads?|trapped|held down)\b/i.test(x)))) continue;
+    if (out && out.length + x.length + 1 > max) break;
+    out = `${out} ${x}`.trim().slice(0, max);
+  }
+  return out;
+}
+
+export function planToPrompt(plan, looks = {}, { nsfw = false, protagonist = '', v5 = false, allAdult = true } = {}) {
   const people = placePeople((plan.people || []).filter((p) => p && p.name).slice(0, 6));
+  const sexual = nsfw && (!!plan.sex || people.some((p) => p.dress && p.dress !== 'dressed')); // nothing that reads as unwilling next to anything intimate
   const chars = people.map((p) => {
     const close = isClose(plan.camera);
     const rawLook = faceless(undress(looks[p.name] || p.look || '', p.dress));
@@ -303,7 +324,9 @@ export function planToPrompt(plan, looks = {}, { nsfw = false, protagonist = '' 
       weigh(dressTags(p.dress, { explicit: nsfw, sex: look.sex }), 1.3), ...tags(undressClothing(p.clothing, p.dress)), weigh(tags(p.pose).join(', '), 1.15), act].filter(Boolean).join(', ');
     // dressed people in an explicit picture keep their clothes on (each character has its own negative prompt)
     const uc = nsfw && (!p.dress || p.dress === 'dressed') ? 'nude, naked, topless, bottomless, nipples, exposed breasts, pussy, penis, undressing' : clothesUc(p.dress);
-    return { name: p.name, sex: look.sex, caption: dedupeTags(caption).slice(0, 1000), uc, x: p.x, y: 0.5, look: rawLook };
+    // V5: tags for how they look, then a plain sentence for what they're doing
+    const doing = v5 ? safeProse(p.does, { tender: sexual, explicit: nsfw, bare: !!p.dress && p.dress !== 'dressed' && p.dress !== 'partly', allAdult, max: 260 }) : '';
+    return { name: p.name, sex: look.sex, does: doing, caption: dedupeTags(caption).slice(0, 1000), uc, x: p.x, y: 0.5, look: rawLook };
   });
   const actionTags = [...new Set(people.map((p) => p.action?.tag && clip(p.action.tag, 40).trim()).filter(Boolean))];
   const penetrative = nsfw && plan.sex && /\b(sex|vaginal|anal|penetration|penis in vagina|cowgirl sex|missionary sex|doggystyle sex|pronebone sex)\b/.test(String(plan.sex.act));
@@ -317,8 +340,15 @@ export function planToPrompt(plan, looks = {}, { nsfw = false, protagonist = '' 
     ...actionTags.map((t) => weigh(t, 1.15)), ...tags(plan.setting), ...tags(plan.camera), ...tags(plan.lighting), ...tags(plan.mood), ...tags(plan.motion),
   ].filter(Boolean).join(', ');
   const bare = people.some((p) => ['underwear', 'topless', 'bottomless', 'towel', 'nude', 'covered'].includes(p.dress));
-  const natural = bare && WORN.test(plan.natural || plan.moment || '') ? '' : naturalMoment(clip(plan.natural || plan.moment || '', 300).replace(/\s+/g, ' ').trim(), chars.map((c) => ({ name: c.name, sex: c.sex, look: c.look })), protagonist);
-  for (const c of chars) delete c.look;
+  if (v5) {
+    const who = chars.map((c) => ({ name: c.name, sex: c.sex, look: c.look, x: c.x }));
+    for (const c of chars) { if (c.does) c.caption = `${c.caption}. ${naturalMoment(c.does, who, protagonist)}`.slice(0, 1300); }
+    const prose = naturalMoment(safeProse(plan.summary || [plan.natural, plan.moment].filter(Boolean).join(' '), { explicit: nsfw, bare, allAdult, tender: sexual }), who, protagonist);
+    for (const c of chars) { delete c.look; delete c.does; }
+    return { base: dedupeTags(base), prose, chars };
+  }
+  const natural = bare && WORN.test(plan.natural || plan.moment || '') ? '' : naturalMoment(clip(plan.natural || plan.moment || '', 300).replace(/\s+/g, ' ').trim(), chars.map((c) => ({ name: c.name, sex: c.sex, look: c.look, x: c.x })), protagonist);
+  for (const c of chars) { delete c.look; delete c.does; }
   const clean = dedupeTags(base);
   return { base: natural ? `${clean}. ${natural}` : clean, chars };
 }
@@ -352,6 +382,7 @@ export function cleanPlan(raw, allowed = []) {
       pose: cleanTags(normTags(x.pose, { names: allowed }, 6), 220), expression: cleanTags(normTags(x.expression, { names: allowed }, 6), 160),
       clothing: cleanTags(normTags(x.clothing, { names: allowed }, 10), 160), gaze: cleanTags(normTags(x.gaze, { names: allowed }, 2), 80),
       dress: normDress(x.dress),
+      ...(x.does && !BANNED.test(x.does) ? { does: clip(String(x.does).replace(/\s+/g, ' ').trim(), 260) } : {}),
       action: a?.tag && !BANNED.test(a.tag) ? { tag: clip(normTag(a.tag, { names: allowed }), 40), role: ROLES.includes(a.role) ? a.role : 'mutual', with: clip(a.with, 60) } : null,
     });
     if (people.length >= 4) break;

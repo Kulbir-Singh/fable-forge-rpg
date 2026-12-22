@@ -847,3 +847,56 @@ body.typing .toast, body.trayopen .toast { opacity: 0 !important; pointer-events
 .txtunsent { align-self: flex-start; font-size: 12px; font-style: italic; color: var(--muted); padding: 2px 6px; }
 .txtplans { display: flex; flex-direction: column; gap: 4px; margin: 0 0 6px; }
 .txtplan { background: rgba(212,166,74,.12); border: 1px solid rgba(212,166,74,.35); border-radius: 10px; padding: 5px 10px; }
+
+/* ---------- v50: one icon style, nothing on top of the story, controls that fit ---------- */
+.ic { width: 1.15em; height: 1.15em; flex: 0 0 auto; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; vertical-align: -.2em; }
+.barbtn .ic, .sbtools .ic, .tile .ic { width: 22px; height: 22px; vertical-align: middle; }
+button.icononly { display: inline-grid; place-items: center; }
+.spin .ic { animation: icspin 1.8s linear infinite; } @keyframes icspin { to { transform: rotate(360deg); } }
+
+/* messages take the top bar's place for a moment instead of covering what you're reading */
+.toast, .achpop { top: calc(max(4px, env(safe-area-inset-top)) + 4px) !important; bottom: auto !important; left: 12px !important; right: 12px !important; width: auto; max-width: 640px !important;
+  min-height: 54px; z-index: 80; display: flex; align-items: center; transform: translateY(-140%) !important; padding: 8px 14px !important; font-size: .9rem; line-height: 1.35;
+  border: 1px solid color-mix(in srgb, var(--gold) 45%, var(--line)); border-radius: 12px !important; background: var(--panel); white-space: normal; }
+.toast.show, .achpop.show { transform: none !important; }
+.toast > span { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.toast { max-height: 56px; overflow: hidden; } .toast.full { max-height: 60vh; overflow-y: auto; } .toast.full > span { display: block; }
+.achpop .achicon { color: var(--gold); font-size: 20px !important; }
+/* with a panel open its own buttons are up there, so messages go to the bottom edge */
+body:has(.overlay) .toast, body:has(.overlay) .achpop { top: auto !important; bottom: calc(env(safe-area-inset-bottom) + 12px) !important; transform: translateY(140%) !important; }
+body:has(.overlay) .toast.show, body:has(.overlay) .achpop.show { transform: none !important; }
+body.typing .toast, body.trayopen .toast { opacity: 1 !important; pointer-events: auto !important; }
+.irispop { top: calc(max(4px, env(safe-area-inset-top)) + 4px); left: 12px; right: 12px; max-width: 640px; min-height: 54px; align-items: center; padding: 6px 6px 6px 12px; margin: 0 auto; }
+.irispop .irisline { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; font-size: .9rem; line-height: 1.35; }
+.irispop .x { color: #fff; min-width: 40px; min-height: 40px; }
+
+/* the writing bar: ＋, the box, undo (while it's empty), send */
+.barbtn { width: 46px; height: 46px; } .composer .bar textarea { min-height: 46px; }
+.composer.hastext .barbtn.undo { display: none; }
+.barbtn.undo { background: none; border-color: transparent; color: var(--muted); width: 40px; }
+.barbtn.dot { position: relative; } .barbtn.dot::after { content: ''; position: absolute; top: 6px; right: 6px; width: 9px; height: 9px; border-radius: 50%; background: var(--down); border: 2px solid var(--panel); }
+.barctx .ic { margin-right: 5px; }
+/* ＋ menu */
+.tray { max-height: 52vh; gap: 12px; padding: 12px; }
+.tray .traymodes { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 0; flex-wrap: nowrap; padding: 3px; border-radius: 12px; background: var(--bg); border: 1px solid var(--line); }
+.tray .traymodes button { background: none; border: 0; border-radius: 9px; color: var(--muted); min-height: 38px; padding: 4px 6px; font-weight: 500; font-size: .92rem; display: flex; align-items: center; justify-content: center; gap: 6px; }
+.tray .traymodes button.on { background: color-mix(in srgb, var(--gold) 24%, var(--panel)); color: var(--ink); }
+.tray .traymodes.pace button { font-size: .84rem; padding: 4px 2px; color: var(--ink); }
+.tray .withrow { display: grid; grid-template-columns: auto 1fr; align-items: start; gap: 8px; } .tray .withrow > .muted { padding-top: 9px; }
+.tray .withchips { flex-wrap: wrap; overflow: visible; } .tray .withchips .chip { padding: 3px 11px 3px 4px; }
+.tiles { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+.tile { position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 5px; min-height: 64px; padding: 8px 2px; border-radius: 12px; background: var(--bg); border: 1px solid var(--line);
+  color: var(--ink); font-weight: 500; font-size: .8rem; line-height: 1.1; }
+.tile .ticon { color: var(--gold); line-height: 0; } .tile:disabled { opacity: .45; } .tile:active { background: var(--panel); }
+.dotn { position: absolute; top: 6px; right: 10px; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 99px; background: var(--down); color: #fff; font: 600 11px/18px Inter, sans-serif; text-align: center; }
+/* the menu */
+.tmenu-item { background: none; border-color: transparent; } .tmenu-item .ticon { color: var(--gold); line-height: 0; } .tmenu-item .ticon .ic { width: 20px; height: 20px; }
+.sbtools { display: inline-grid; place-items: center; }
+/* one row under a picture */
+.pictools { display: flex; flex-wrap: nowrap; gap: 6px; justify-content: center; } .pictools .tool { flex: 0 1 auto; white-space: nowrap; } .pictools .tool.icononly { min-width: 42px; padding: 6px; }
+.tool .ic, .chip .ic, summary .ic, h2 .ic, h3 .ic, label .ic { margin-right: 2px; } h2 .ic, h3 .ic, summary .ic { color: var(--gold); }
+.tool.icononly .ic, .chip.icononly .ic { margin: 0; }
+.row > div > label.muted { display: block; margin-bottom: 4px; }
+.txtsys .ic, .txtplan .ic { margin-right: 4px; color: var(--gold); }
+.toast:not(.show), .achpop:not(.show) { opacity: 0 !important; box-shadow: none; }
+.barbtn.on, .sbtools.on { color: var(--ink); } .sbtools.on { background: color-mix(in srgb, var(--gold) 24%, var(--panel)); border-color: var(--gold); }

@@ -107,6 +107,7 @@ const mockFetch = async (url, opts = {}) => {
   throw new Error(`unexpected fetch ${url}`);
 };
 globalThis.fetch = async (url, opts = {}) => {
+  if (globalThis.noXialong && String(url).includes('chat/completions') && JSON.parse(opts.body).model === 'xialong-v1') { calls.push({ url: String(url), opts }); return new Response('model not available on your plan', { status: 403 }); }
   const res = await mockFetch(url, opts);
   let streamed = false; try { streamed = String(url).includes('chat/completions') && JSON.parse(opts.body).stream; } catch {}
   return streamed ? asStream(res) : res;
@@ -142,7 +143,7 @@ test('act streams text, hides markers, returns roll request + trait changes', as
   assert.deepEqual(options, [{ text: 'Leap the gap', trait: 'Courage', difficulty: 'hard' }]); // no options from the model → the moment itself
   assert.deepEqual(done.traitChanges, { Courage: 1 }); // the narrator tagged a trait, so keywords don't stack on top
   const sent = JSON.parse(calls.find((c) => c.url.includes('chat/completions')).opts.body);
-  assert.equal(sent.stream, true); assert.equal(sent.model, 'glm-4-6');
+  assert.equal(sent.stream, true); assert.equal(sent.model, 'xialong-v1'); assert.equal(ev[0].writer, 'xialong-v1');
 });
 
 test('roll mode rolls server-side; retry with signed roll keeps the same dice; forged roll is ignored', async () => {
@@ -2024,4 +2025,73 @@ test('📌 promises made by text: the narrator is told, the bookkeeper says whic
   const out = sanitizeLedger({ promises: { 1: 'broken', 2: 'KEPT', 3: 'maybe', 9: 'kept' } }, { cast: [{ name: 'Mindy Lee' }], protagonist: 'Jake' });
   assert.deepEqual(out.promisesDone, [{ i: 1, status: 'broken' }, { i: 2, status: 'kept' }]);
   assert.equal(sanitizeLedger({}, { cast: [] }).promisesDone, undefined);
+});
+
+test('two models: Xialong writes the story and texts, GLM keeps the books; refused → GLM writes, with a note', async () => {
+  const { default: chapter } = await import('../netlify/functions/chapter.mjs');
+  const { restWriter } = await import('../netlify/lib/common.mjs');
+  const models = () => calls.filter((c) => c.url.includes('chat/completions')).map((c) => JSON.parse(c.opts.body).model);
+  scripted = 'You wait by the gate.';
+  calls = []; await readEvents(await turn(req('/api/turn', 'good', { mode: 'continue', traits, trackCast: true, cast: [{ name: 'Mindy Lee', present: true }], lore: [] })));
+  assert.equal(models()[0], 'xialong-v1'); assert.ok(models().length > 1 && models().slice(1).every((m) => m === 'glm-4-6'), models().join());
+  calls = []; await readEvents(await turn(req('/api/turn', 'good', { mode: 'continue', writer: 'glm', traits })));
+  assert.equal(models()[0], 'glm-4-6');
+  globalThis.textReply = { replies: ['hey'] };
+  calls = []; await chapter(req('/api/chapter', 'good', { action: 'text', message: 'hi', protagonist: 'Jake', character: { name: 'Mindy Lee' } }));
+  assert.equal(models()[0], 'xialong-v1');
+  globalThis.noXialong = true;
+  calls = []; const r = await chapter(req('/api/chapter', 'good', { action: 'text', message: 'hi', protagonist: 'Jake', character: { name: 'Mindy Lee' } }));
+  assert.deepEqual((await r.json()).replies, ['hey']); assert.deepEqual(models(), ['xialong-v1', 'glm-4-6']);
+  restWriter(0);
+  calls = []; const ev = await readEvents(await turn(req('/api/turn', 'good', { mode: 'continue', traits })));
+  assert.match(ev[0].writerNote, /needs an Opus plan/); assert.equal(ev.at(-1).narrative, 'You wait by the gate.');
+  calls = []; await readEvents(await turn(req('/api/turn', 'good', { mode: 'continue', traits }))); assert.equal(models()[0], 'glm-4-6'); // doesn't keep knocking
+  restWriter(0); globalThis.noXialong = false; globalThis.textReply = null;
+});
+
+const V5PLAN = { summary: 'Rain falls on the quad at dusk. Mindy stands on the left holding an umbrella over Jake. "Get under here," she says. Jake laughs, soaked.', setting: 'campus quad, rain, dusk', camera: 'cowboy shot',
+  people: [{ name: 'Mindy Lee', position: 'left', expression: 'grin', does: 'She holds the umbrella over Jake and grins.' }, { name: 'Jake', position: 'right', expression: 'laughing', does: 'You laugh, dripping wet.' }] };
+const v5req = (over = {}) => image(req('/api/image', 'good', { action: 'render', kind: 'scene', model: 'v5', plan: V5PLAN, character: { name: 'Jake' }, looks: { Jake: 'boy, brown hair, hoodie' },
+  cast: [{ name: 'Mindy Lee', imagePrompt: '1girl, blonde hair, yellow raincoat' }], ages: { 'Mindy Lee': 21, Jake: 22 }, ...over }));
+const pics = () => calls.filter((c) => c.url.includes('generate-image')).map((c) => JSON.parse(c.opts.body));
+
+test('V5 pictures: plain sentences without names or quotes, its own request shape, V4.5 gets the tag prompt if it steps in', async () => {
+  calls = []; let j = await (await v5req()).json();
+  let p = pics()[0];
+  assert.equal(j.model, 'nai-diffusion-5-full'); assert.equal(p.parameters.params_version, 4); assert.equal(p.parameters.ucPreset, undefined);
+  assert.match(p.input, /^1girl, 1boy, campus quad, rain, dusk, cowboy shot, .*very aesthetic, masterpiece, no text\. Rain falls on the quad at dusk\. The blonde-haired woman stands on the left holding an umbrella over the brown-haired man\. The brown-haired man laughs, soaked\.$/);
+  assert.doesNotMatch(p.input, /Get under here|Mindy|Jake/);
+  assert.match(p.parameters.v4_prompt.caption.char_captions[0].char_caption, /yellow raincoat, .*\. She holds the umbrella over the brown-haired man and grins\.$/);
+  globalThis.rejectModel = 'nai-diffusion-5-full'; calls = []; j = await (await v5req()).json(); globalThis.rejectModel = null;
+  p = pics()[1]; assert.equal(p.model, 'nai-diffusion-4-5-full'); assert.equal(p.parameters.params_version, 3);
+  assert.match(p.input, /location, very aesthetic/); assert.doesNotMatch(p.parameters.v4_prompt.caption.char_captions[0].char_caption, /She holds/);
+});
+
+test('portrait references: one person by default, two on V5 when asked, same outfit or not, never when anyone is undressed', async () => {
+  const refs = [{ name: 'Mindy Lee', image: 'data:image/png;base64,TUlORFk=' }, { name: 'Jake', image: 'SkFLRQ==' }];
+  const solo = { ...V5PLAN, people: [V5PLAN.people[0]] };
+  const kinds = () => (pics()[0].parameters.director_reference_descriptions || []).map((d) => d.caption.base_caption);
+  calls = []; let j = await (await v5req({ plan: solo, references: refs })).json();
+  assert.equal(j.usedReference, true); assert.deepEqual(pics()[0].parameters.director_reference_images, ['TUlORFk=']); assert.deepEqual(kinds(), ['character_mainoutfit']);
+  assert.deepEqual(pics()[0].parameters.director_reference_secondary_strength_values, [0]);
+  calls = []; await v5req({ plan: solo, references: refs, cast: [{ name: 'Mindy Lee', imagePrompt: '1girl, blonde hair, yellow raincoat', outfit: 'black dress' }] }); assert.deepEqual(kinds(), ['character']); // changed clothes
+  calls = []; await v5req({ references: refs }); assert.deepEqual(kinds(), []);
+  calls = []; await v5req({ references: refs, refEveryone: true }); assert.equal(kinds().length, 2);
+  calls = []; await v5req({ references: refs, refEveryone: true, model: 'v45' }); assert.deepEqual(kinds(), []); // V4.5 blends them
+  for (const plan of [{ ...solo, people: [{ ...solo.people[0], dress: 'nude' }] }, { ...solo, people: [{ ...solo.people[0], dress: 'towel' }] }]) {
+    calls = []; await v5req({ plan, references: refs, nsfw: true, spicy: true }); assert.deepEqual(kinds(), []);
+  }
+});
+
+test('V5 sentences keep the same limits as the tags: adults only, nothing unwilling, clothed unless allowed', async () => {
+  const { safeProse } = await import('../netlify/lib/art.mjs');
+  const t = 'They are in the kitchen. She is naked on the counter. He kisses her neck. She is crying. She smiles.';
+  assert.equal(safeProse(t), 'They are in the kitchen. He kisses her neck. She is crying. She smiles.');
+  assert.equal(safeProse(t, { allAdult: false }), 'They are in the kitchen. She is crying. She smiles.');
+  assert.doesNotMatch(safeProse(t, { explicit: true, tender: true }), /crying/);
+  assert.equal(safeProse('A schoolgirl waits. The lamp is on.', { explicit: true }), 'The lamp is on.');
+  assert.equal(safeProse('She unbuttons her blouse. The lamp is on.', { explicit: true, bare: true }), 'The lamp is on.');
+  // someone without a confirmed age: no kissing in tags or sentences, even with explicit pictures on
+  calls = []; await v5req({ nsfw: true, spicy: true, ages: { Jake: 22 }, plan: { summary: 'They stand by the gate. She kisses him.', setting: 'gate', people: [{ name: 'Mindy Lee', does: 'She kisses him.', action: { tag: 'kiss', role: 'source' } }, { name: 'Jake', action: { tag: 'kiss', role: 'target' } }] } });
+  assert.doesNotMatch(JSON.stringify(pics()[0]).replace(/"(?:uc|negative_prompt|base_caption)":"lowres[^"]*"/g, ''), /kiss/i);
 });
