@@ -755,8 +755,6 @@ details.qptags { margin: 4px 0; } details.qptags > summary { font-size: .9rem; c
 .animwait { position: absolute; left: 0; right: 0; bottom: 0; padding: .55em .8em; background: linear-gradient(transparent, rgba(0,0,0,.8)); color: #fff; font-size: .9em; }
 .animlabel { display: flex; flex-direction: column; gap: .3em; }
 .animlabel textarea { width: 100%; }
-.animopts { justify-content: space-between; gap: .5em; flex-wrap: wrap; }
-.animopts .chip:not(.on) { background: transparent; color: inherit; border: 1px solid rgba(255,255,255,.22); }
 .animsave { gap: .5em; justify-content: center; }
 /* 🎬 make a video */
 .videotabs { display: flex; gap: .4em; margin-bottom: .5em; flex-wrap: wrap; }
@@ -949,3 +947,31 @@ button.working { position: relative; overflow: hidden; } button.working::after {
 .txt.me.more + .txt.me { border-top-right-radius: 7px; } .txt.them.more + .txt.them { border-top-left-radius: 7px; }
 .phonethread .txt + .txt.them, .phonethread .txt.me + .txt.me { margin-top: 0; }
 .txtlater { align-self: center; font-size: .74rem; color: var(--muted); padding: 8px 0 2px; }
+
+/* ---------- ✨ clips that play inside the story ---------- */
+.moving { position: absolute; left: 0; top: 6px; width: 100%; height: calc(100% - 12px); object-fit: cover; border-radius: 12px; opacity: 0; transition: opacity .28s ease; pointer-events: none; }
+.moving.on { opacity: 1; }
+.veiled .moving, .veiled .clipsound { display: none; }
+.moving.vnpic { left: 0; top: 0; width: 100%; height: 100%; object-fit: contain; object-position: center top; border-radius: 0; }
+.clipsound { display: none; position: absolute; right: 8px; top: 14px; z-index: 3; width: 38px; height: 38px; padding: 0; border-radius: 50%; border: 0; background: rgba(0,0,0,.55); color: #fff; place-items: center; }
+.clipsound.has { display: grid; }
+.clipsound.vnhold { top: calc(110px + env(safe-area-inset-top)); right: 12px; }
+.clipsound.vnsound { top: calc(64px + env(safe-area-inset-top)); right: 12px; }
+.lightbox video { max-width: 100%; max-height: 80vh; border-radius: 12px; display: block; margin: 0 auto; }
+.animrow { display: grid; grid-template-columns: 4.6em 1fr; align-items: center; gap: .5em; margin: .35em 0; }
+.animrow .chips { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; margin: 0; }
+.animrow .chips::-webkit-scrollbar { display: none; }
+.animrow .chip { flex: none; }
+.animrow .chip:not(.on) { background: transparent; color: inherit; border: 1px solid rgba(255,255,255,.22); }
+:root[data-theme] .animrow .chip:not(.on) { color: var(--ink); border-color: var(--line); }
+.animstage { z-index: 0; }
+.sheet .sheethead { z-index: 2; }
+.animwish { gap: .5em; margin: .5em 0 .8em; flex-wrap: nowrap; }
+.animwish input { flex: 1; min-width: 0; }
+.animwish button { flex: none; }
+.animscript { align-self: stretch; width: 100%; position: relative; overflow: hidden; border-radius: 12px; }
+.animscript.directing textarea { opacity: .55; }
+.animscript.directing::after { content: ''; position: absolute; inset: 0; background: linear-gradient(100deg, transparent 30%, rgba(255,255,255,.12) 50%, transparent 70%); animation: directing 1.3s linear infinite; }
+@keyframes directing { from { transform: translateX(-100%); } to { transform: translateX(100%); } }
+@media (prefers-reduced-motion: reduce) { .animscript.directing::after { animation: none; } }
+.animlabel .animscript textarea { display: block; width: 100%; margin: 0; }

@@ -1,32 +1,40 @@
-// POST /api/animate — ✨ brings a story picture to life with WaveSpeedAI (Wan 2.2 image-to-video).
-//   { action: 'start', image: 'data:image/jpeg;base64,…', prompt, racy, duration, resolution } → { id }
+// POST /api/animate — ✨ brings a story picture to life with WaveSpeedAI (image-to-video).
+//   { action: 'start', image: 'data:image/jpeg;base64,…', prompt, racy, adults, duration, resolution, sound, loop } → { id, model }
 //   { action: 'poll', id } → { status: 'processing' | 'completed' | 'failed', url?, error? }
 //   { action: 'fetch', url } → the video bytes (only when the browser can't download WaveSpeed's link itself)
-// The key (WAVESPEED_API_KEY) stays on the server. The picture is uploaded to WaveSpeed, then animated. The adults-only
-// "spicy" model is used only when the app says the picture is cleared for it (everyone in it confirmed 18+, explicit
-// pictures on); everything else gets the regular Wan 2.2 model with nudity kept out.
+// The key (WAVESPEED_API_KEY) stays on the server. The picture is uploaded to WaveSpeed, then animated by Wan 3.0 (longer
+// shots, sound, a chosen last frame). The adults-only "spicy" model is used only when the app says the picture is cleared
+// for it (everyone in it confirmed 18+, explicit pictures on); it's a Wan 2.2 model, so those clips are 5 or 8 silent seconds.
 import { env, json, verifyUser } from '../lib/common.mjs';
+import { cutUnsafe } from '../lib/art.mjs';
+import { KEEP, clipSeconds } from '../lib/motion.mjs';
 
 const API = 'https://api.wavespeed.ai/api/v3';
 export const MODELS = {
+  main: 'alibaba/wan-3.0/image-to-video',
   spicy: 'wavespeed-ai/wan-2.2-spicy/image-to-video',
-  safe480: 'wavespeed-ai/wan-2.2/i2v-480p',
+  safe480: 'wavespeed-ai/wan-2.2/i2v-480p', // only if WaveSpeed ever drops the main one
   safe720: 'wavespeed-ai/wan-2.2/i2v-720p',
 };
 const SAFE_NEG = 'nudity, naked, nsfw, exposed breasts, nipples, genitals, sexual content, underwear';
 const BASE_NEG = 'blurry, low quality, distorted face, extra limbs, deformed hands, flicker, jitter, morphing, text, watermark';
 
-// which model, and what we send it (the picture's link is filled in after upload)
-export function animateJob(b = {}) {
+// which model, and what we send it (the picture's link is filled in after upload; `loop` makes it the last frame too)
+export function animateJob(b = {}, { old = false } = {}) {
   const racy = b.racy === true;
-  const resolution = b.resolution === '720p' ? '720p' : '480p';
-  const duration = Number(b.duration) === 8 ? 8 : 5;
-  let prompt = String(b.prompt || '').replace(/\s+/g, ' ').trim().slice(0, 800) || 'subtle natural motion, breathing, blinking, hair moving gently, slow camera push-in';
-  const seed = Number.isInteger(b.seed) ? b.seed : -1;
-  if (racy) return { model: MODELS.spicy, body: { prompt, resolution, duration, seed } };
-  prompt += ', fully clothed';
-  return { model: resolution === '720p' ? MODELS.safe720 : MODELS.safe480, body: { prompt, negative_prompt: `${BASE_NEG}, ${SAFE_NEG}`, duration, seed } };
+  const typed = cutUnsafe(String(b.prompt || '').slice(0, 1600), { explicit: racy, adults: racy || b.adults === true }) || 'They breathe, blink and shift their weight; hair and cloth stir. Camera: slow push-in.';
+  const prompt = /[.!?"”]$/.test(typed) ? typed : `${typed}.`;
+  const seed = Number.isInteger(b.seed) && b.seed >= 0 ? b.seed : null;
+  if (racy || old) {
+    const resolution = b.resolution === '480p' || !b.resolution ? '480p' : '720p', duration = Number(b.duration) >= 7 ? 8 : 5;
+    if (racy) return { model: MODELS.spicy, body: { prompt: `${prompt} ${KEEP}`, resolution, duration, seed: seed ?? -1 } };
+    return { model: resolution === '720p' ? MODELS.safe720 : MODELS.safe480, body: { prompt: `${prompt} ${KEEP} Everyone stays fully clothed.`, negative_prompt: `${BASE_NEG}, ${SAFE_NEG}`, duration, seed: seed ?? -1 } };
+  }
+  return { model: MODELS.main, loop: b.loop === true, body: { prompt: `${prompt} ${KEEP} Everyone stays fully clothed.`, resolution: ['720p', '1080p'].includes(b.resolution) ? b.resolution : '480p',
+    duration: clipSeconds(b.duration), generate_audio: b.sound === true, enable_prompt_expansion: false, ...(seed == null ? {} : { seed }) } };
 }
+// did WaveSpeed say the model itself isn't there (so nothing was started or charged)? Only then is another one tried.
+export const modelGone = (status, text) => status === 404 || (status === 400 && /\bmodel\b.{0,40}\b(?:not (?:found|exist|available|supported)|does ?n[o']t exist|unknown|deprecated|removed)|(?:unknown|invalid|no such) model/i.test(String(text || '')));
 
 // WaveSpeed answers { code, message, data: {...} } (sometimes without the wrapper); dig out what we need either way
 const inner = (j) => (j && typeof j === 'object' && j.data && typeof j.data === 'object' ? j.data : j) || {};
@@ -79,10 +87,11 @@ export default async (req) => {
     const uj = await up.json().catch(() => ({}));
     const image = readUpload(uj);
     if (!up.ok || !image) return json({ error: `WaveSpeed couldn’t take the picture (${why(uj, up)}).${up.status === 401 || up.status === 403 ? ' Check the key, and that your WaveSpeed account has been topped up (keys only work after the first top-up).' : ''}` }, 502);
-    const job = animateJob(b);
-    // never retried automatically: a retry after an unclear failure could start (and charge for) a second clip
-    const res = await fetch(`${API}/${job.model}`, { method: 'POST', headers: { ...auth, 'content-type': 'application/json' }, body: JSON.stringify({ ...job.body, image }) });
-    const j = await res.json().catch(() => ({}));
+    let job = animateJob(b);
+    const send = async () => { const r = await fetch(`${API}/${job.model}`, { method: 'POST', headers: { ...auth, 'content-type': 'application/json' }, body: JSON.stringify({ ...job.body, image, ...(job.loop ? { last_image: image } : {}) }) }); return [r, await r.json().catch(() => ({}))]; };
+    // never retried after an unclear failure: that could start (and charge for) a second clip
+    let [res, j] = await send();
+    if (!res.ok && !readStart(j) && job.model === MODELS.main && modelGone(res.status, why(j, res))) { job = animateJob(b, { old: true }); [res, j] = await send(); }
     const id = readStart(j);
     if (!res.ok || !id) return json({ error: `WaveSpeed said no (${why(j, res)}).${res.status === 402 || /balance|insufficient|credit/i.test(why(j, res)) ? ' Your WaveSpeed balance may be too low.' : ''}` }, 502);
     return json({ id, model: job.model });

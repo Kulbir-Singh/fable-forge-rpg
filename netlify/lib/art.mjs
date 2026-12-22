@@ -308,6 +308,11 @@ export function safeProse(text, { explicit = false, bare = false, allAdult = tru
   return out;
 }
 
+// Words the player typed (or a title, or a spoken line), sentence by sentence: the same limits, but quotes are left in.
+export function cutUnsafe(text, { explicit = false, adults = true } = {}) {
+  return String(text || '').replace(/\s+/g, ' ').trim().split(/(?<=[.!?])\s+/).filter((x) => x && !BANNED.test(x) && (explicit || !NSFW_WORDS.test(x)) && (adults || !INTIMATE.test(x))).join(' ');
+}
+
 export function planToPrompt(plan, looks = {}, { nsfw = false, protagonist = '', v5 = false, allAdult = true } = {}) {
   const people = placePeople((plan.people || []).filter((p) => p && p.name).slice(0, 6));
   const sexual = nsfw && (!!plan.sex || people.some((p) => p.dress && p.dress !== 'dressed')); // nothing that reads as unwilling next to anything intimate

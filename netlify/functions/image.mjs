@@ -1,6 +1,7 @@
 // POST /api/image — portraits and scene art with NovelAI Diffusion.
 //  action 'tags'   → the protagonist's Appearance as image tags (the app saves these so you look the same every time)
 //  action 'plan'   → a shot plan for a moment: setting, camera, lighting, and per person position/pose/expression/action
+//  action 'motion' → ✨ Animate: what should move in a finished picture, written from the passage it belongs to
 //  action 'render' → draws a plan (or, for portraits, a character) and returns the PNG
 // V5 (default) is described in plain sentences plus tags; V4.5 gets tags. Both use one prompt per person with positions
 // on, and source#/target#/mutual# action tags so people actually interact.
@@ -8,6 +9,7 @@
 // picture where anyone is undressed or anything sexual happens.
 import { env, json, verifyUser, naiHeaders, firstFileFromZip, naiChat, replyText, trackerModel } from '../lib/common.mjs';
 import { stripThink, sceneLine } from '../lib/game.mjs';
+import { motionRequest, motionPrompt } from '../lib/motion.mjs';
 import { characterCaption, countTags, planToPrompt, cleanPlan, SEX_TAGS, cleanPromptText, undress, cleanTags, isClose, applyFigure, DRESS_RANK, undressClothing } from '../lib/art.mjs';
 
 // NovelAI's V4.5 Full "Human Focus" preset (the API doesn't add presets itself), plus hands/anatomy/text
@@ -261,6 +263,21 @@ export default async (req) => {
       for (const c of cast) if (!sexes[c.name] && c.prompt && !/^wearing /i.test(c.prompt)) sexes[c.name] = characterCaption(c.prompt).sex;
       const names = [character.name, ...cast.map((c) => c.name)];
       return json({ plan: await revisePlan({ plan: cleanPlan(b.plan, names), instruction, character, cast, adults, sexes }) });
+    }
+    if (action === 'motion') { // the picture is painted already: direct what happens in it
+      const names = [character.name, ...cast.map((c) => c.name)].filter(Boolean);
+      const shot = cleanPlan(b.plan || {}, names), looks = { ...(b.looks || {}) };
+      for (const c of cast) if (!looks[c.name] && c.prompt) looks[c.name] = c.prompt;
+      // nobody confirmed as an adult → nothing beyond an innocent shot
+      const grown = shot.people.length > 0 && shot.people.every((p) => Number(ages[p.name]) >= 18);
+      const o = { passage: clip(text, 4000), before: b.before, moment: b.moment, plan: shot, looks, protagonist: character.name, seconds: b.seconds, wish: b.wish, last: b.last,
+        sound: b.sound === true, loop: b.loop === true, camera: String(b.camera || 'auto'), adults: grown };
+      const ask = motionRequest(o);
+      for (let i = 0; i < 2; i++) {
+        const made = motionPrompt(parseJson(await glm(ask.system, ask.user, i ? 1400 : 700, i ? 0.5 : 0.75)), o);
+        if (made) return json(made);
+      }
+      return json({ error: 'The director came back with nothing usable. Try again, or write the motion yourself.' }, 502);
     }
     if (action === 'plan') return json({ plan: keepPlace(await planShot({ character, moment: b.moment || description, passage: text, cast, only, present, adults, explicit: !!b.nsfw, place: scene.setting, record, sexes }), scene) });
 

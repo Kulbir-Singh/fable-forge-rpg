@@ -62,6 +62,8 @@ const settings = {
   set musicMix(v) { try { localStorage.setItem('ff_musicmix', v ? 'on' : 'off'); } catch {} },
   get autoRead() { try { return localStorage.getItem('ff_autoread') === '1'; } catch { return false; } },
   set autoRead(v) { try { localStorage.setItem('ff_autoread', v ? '1' : '0'); } catch {} },
+  get clips() { try { return localStorage.getItem('ff_clips') !== 'off'; } catch { return true; } }, // play animations inside the story
+  set clips(v) { try { localStorage.setItem('ff_clips', v ? 'on' : 'off'); } catch {} },
   get textSize() { try { return localStorage.getItem('ff_size') || 'm'; } catch { return 'm'; } },
   set textSize(v) { try { localStorage.setItem('ff_size', v); } catch {} },
   get spacing() { try { return localStorage.getItem('ff_spacing') || 'normal'; } catch { return 'normal'; } },
@@ -318,7 +320,7 @@ function forgetKey() { // Lock / sign-out: forget the key everywhere
   try { sessionStorage.removeItem(MARK); sessionStorage.removeItem(VIEW); } catch {}
   keyStore('readwrite', (st) => st.clear()).catch(() => {});
   // nothing readable stays behind in memory either
-  saveView.last = null; for (const b of picBlobs.values()) URL.revokeObjectURL(b); picBlobs.clear();
+  saveView.last = null; for (const b of picBlobs.values()) URL.revokeObjectURL(b); picBlobs.clear(); forgetClips();
   Object.assign(Page, { doc: null, char: null, seen: new Map(), keep: null }); vnHeld = {};
 }
 function sweepKeys() { // drop keys left behind by tabs/apps that were closed long ago
@@ -1292,7 +1294,7 @@ function passageKey(m, pics, dec, ctx) {
   const x = m.meta || {}, faces = dec || x.cast ? ctx.faces : 0;
   return JSON.stringify([m.text, x.kind, x.scene?.title, x.dream, x.dreamOf, x.roll, x.event, x.cancelled, x.selfies, x.selfieFrom, x.cast, dec?.trait_changes, faces, ctx.look,
     pics.length || x.selfieFrom ? !!S.painting : 0,
-    pics.map((p) => [p.id, !!p.url, !!p.broken, ctx.veil && !(S.revealed || new Set()).has(p.id), ctx.anims.has(p.id), !!animJobs[p.id], ctx.bubs[p.id] || 0]),
+    pics.map((p) => [p.id, !!p.url, !!p.broken, ctx.veil && !(S.revealed || new Set()).has(p.id), clipState(p.id, ctx.anims, ctx.clipPrefs), !!animJobs[p.id], ctx.bubs[p.id] || 0]),
     (ctx.newFaces[m.id] || []).filter((f) => !ctx.names.has(String(f.name || '').toLowerCase()))]);
 }
 function drawStory() {
@@ -1306,7 +1308,7 @@ function drawStory() {
   const lastTold = S.messages.findLast ? S.messages.findLast((x) => x.role === 'narrator') : [...S.messages].reverse().find((x) => x.role === 'narrator');
   const firstTold = S.messages.findIndex((x) => x.role === 'narrator');
   const ctx = { faces: [currentPortrait()?.url, ...S.lore.map((l) => l.portrait)].map((u) => (u ? `${u.length}${u.slice(-12)}` : '')).join('|'),
-    look: [settings.paragraphs, settings.avoidGod, settings.avoidWords, settings.bubbles, S.char.name].join('|'), veil: spice().art, anims: animIds(), bubs: bubbleStore(),
+    look: [settings.paragraphs, settings.avoidGod, settings.avoidWords, settings.bubbles, S.char.name].join('|'), veil: spice().art, anims: animIds(), clipPrefs: clipPrefs(), bubs: bubbleStore(),
     newFaces: chronicle()?.faces || {}, names: new Set(S.lore.map((l) => String(l.name).toLowerCase())) };
   const seen = new Map(), all = doc.append.bind(doc);
   S.messages.forEach((m, i) => {
@@ -1346,10 +1348,11 @@ function drawStory() {
       // pictures go under the passage they show
       S.paintingFor === m.id ? h('div', { class: 'artph painting', role: 'status' }, h('span', { class: 'muted small' }, h('span', { class: 'spin' }, '🎨'), ' Painting this scene…')) : null,
       ...pics.map((p) => !p.url ? lazyPic(p) : h('figure', { class: `artwrap${spice().art && !(S.revealed || new Set()).has(p.id) ? ' veiled' : ''}`,
-        onclick: (ev) => { if (!ev.currentTarget.classList.contains('veiled')) return; ev.stopPropagation(); (S.revealed ||= new Set()).add(p.id); ev.currentTarget.classList.remove('veiled'); } },
+        onclick: (ev) => { if (!ev.currentTarget.classList.contains('veiled')) return; ev.stopPropagation(); (S.revealed ||= new Set()).add(p.id); ev.currentTarget.classList.remove('veiled'); ev.currentTarget.querySelectorAll('video.moving').forEach(playClip); } },
         h('div', { class: 'artframe' },
           h('img', { class: 'art', src: p.url, decoding: 'async', style: p.ar ? `aspect-ratio:${p.ar}` : null, alt: m.meta?.selfies?.[p.id] ? `Selfie from ${m.meta.selfies[p.id]}` : 'Scene illustration',
             onclick: m.meta?.selfies?.[p.id] ? (ev) => { if (ev.currentTarget.closest('.veiled')) return; S.lightbox = { url: p.url, caption: `📸 ${m.meta.selfies[p.id]}` }; draw(); } : null }),
+          clipLayer(p),
           !m.meta?.selfies?.[p.id] ? bubbleLayer(m, p) : null),
         m.meta?.selfies?.[p.id] ? h('figcaption', { class: 'muted small' }, `📸 Selfie from ${m.meta.selfies[p.id]}`) : null,
         // always-visible quick actions under a scene picture
@@ -1359,10 +1362,12 @@ function drawStory() {
           h('button', { class: 'tool', disabled: !!S.painting, title: 'Say what to change — “make it night”, “she’s laughing”, “closer”',
             onclick: (ev) => { ev.stopPropagation(); openQuickPic('edit', m, p); } }, '✏️ Edit'),
           h('button', { class: `tool${hasAnim(p.id) || animJobs[p.id] ? ' on' : ''}`, title: 'Bring this picture to life (WaveSpeedAI)',
-            onclick: (ev) => { ev.stopPropagation(); if (ev.currentTarget.closest('.veiled')) return; openAnimate(m, p); } }, animJobs[p.id] ? '✨ Animating…' : hasAnim(p.id) ? '▶ Animated' : '✨ Animate'),
+            onclick: (ev) => { ev.stopPropagation(); if (ev.currentTarget.closest('.veiled')) return; openAnimate(m, p); } }, animJobs[p.id] ? '✨ Animating…' : hasAnim(p.id) ? '✨ Clip' : '✨ Animate'),
+          hasAnim(p.id) ? h('button', { class: `tool${clipMoves(p.id) ? ' on' : ''}`, title: clipMoves(p.id) ? 'Show the still picture' : 'Play the clip here', 'aria-label': clipMoves(p.id) ? 'Show the still picture' : 'Play the clip here',
+            onclick: (ev) => { ev.stopPropagation(); toggleClip(p.id); } }, clipMoves(p.id) ? '⏸' : '▶') : null,
           hasSpeech(m) ? h('button', { class: `tool${bubblesOff(p.id) ? '' : ' on'}`, title: 'Show or hide speech bubbles on this picture',
             onclick: (ev) => { ev.stopPropagation(); toggleBubbles(p.id); } }, '💬') : null,
-          h('button', { class: 'tool', 'aria-label': 'Full size', title: 'Full size', onclick: (ev) => { ev.stopPropagation(); if (ev.currentTarget.closest('.veiled')) return; S.lightbox = { url: p.url, caption: 'Scene',
+          h('button', { class: 'tool', 'aria-label': 'Full size', title: 'Full size', onclick: (ev) => { ev.stopPropagation(); if (ev.currentTarget.closest('.veiled')) return; S.lightbox = { url: p.url, caption: 'Scene', ...(hasAnim(p.id) && clipMoves(p.id) ? { clip: p.id } : {}),
             actions: [['✏️ Quick edit', () => openQuickPic('edit', m, p)], ['✨ Animate', () => { S.lightbox = null; openAnimate(m, p); }], ['✎ Adjust the shot', () => { S.lightbox = null; illustrate(m, p.id); }]] }; draw(); } }, '⤢')) : null,
         S.selected === m.id && !S.busy && !S.painting ? h('div', { class: 'tools' },
           h('button', { class: 'tool', onclick: () => { S.lightbox = { url: p.url, caption: 'Scene' }; draw(); } }, '⤢ View'),
@@ -1542,6 +1547,17 @@ function vnBack(p) {
   }
   return vnHeld.back;
 }
+function setVn(on) {
+  settings.vn = on; if (on) S.vn = null; draw();
+  requestAnimationFrame(() => document.querySelectorAll('video.moving:not(.vnpic)').forEach((v) => { if (on) restClip(v); else if (v.want) playClip(v); }));
+}
+function vnClip(p) { // the same picture, moving
+  if (!hasAnim(p.id) || !clipMoves(p.id)) { vnHeld.clip = null; return null; }
+  const key = `${p.id}:${clipVer[p.id] || 0}`; vnPic(p);
+  if (vnHeld.clip?.key !== key) vnHeld.clip = { key, v: clipVideo(p.id, 'vnpic') };
+  const v = vnHeld.clip.v; requestAnimationFrame(() => { if (v.isConnected && v.paused && !v.ended) playClip(v); }); // a redraw pauses it
+  return v;
+}
 function vnView() {
   const { v, list, i, m, beats } = vnState();
   const b = beats[v.beat] || { text: '' };
@@ -1558,14 +1574,17 @@ function vnView() {
   return h('div', { class: 'vn', onclick: tapZone },
     p?.url ? vnBack(p) : null,
     p?.url ? vnPic(p) : h('div', { class: 'vnpic vnempty' }, S.painting ? '🎨 Painting the scene…' : ''),
+    p?.url ? vnClip(p) : null,
+    p?.url && vnHeld.clip ? clipSoundButton(vnHeld.clip.v.sounds ? 'vnsound has' : 'vnsound', vnHeld.clip.v.muted) : null,
+    p?.url && hasAnim(p.id) ? h('button', { class: 'clipsound has vnhold', 'aria-label': clipMoves(p.id) ? 'Show the still picture' : 'Play the clip', onclick: () => toggleClip(p.id) }, clipMoves(p.id) ? '⏸' : '▶') : null,
     h('div', { class: 'vntop' },
-      h('button', { class: 'vnbtn', 'aria-label': 'Leave visual-novel mode', onclick: () => { settings.vn = false; draw(); } }, '✕'),
+      h('button', { class: 'vnbtn', 'aria-label': 'Leave visual-novel mode', onclick: () => { setVn(false); } }, '✕'),
       h('span', { class: 'vnpos' }, `${i + 1}/${list.length}`),
       S.painting ? h('span', { class: 'vnpos' }, '🎨 painting…') : null,
       !own && m?.role === 'narrator' && !S.painting && !S.busy ? h('button', { class: 'vnbtn', 'aria-label': 'Picture this moment', onclick: () => pictureScene(m, { quiet: true }) }, '📸') : null,
       !S.painting && !S.busy ? h('button', { class: 'vnbtn', 'aria-label': 'Describe a picture', onclick: () => openQuickPic('describe', m?.role === 'narrator' ? m : lastNarrator()) }, '🖼') : null,
       own && p?.url && !S.painting && !S.busy ? h('button', { class: 'vnbtn', 'aria-label': 'Edit this picture', onclick: () => openQuickPic('edit', list[i], p) }, '✏️') : null,
-      own && p?.url && !S.painting && !S.busy ? h('button', { class: 'vnbtn', 'aria-label': 'Animate this picture', onclick: () => openAnimate(list[i], p) }, animJobs[p.id] ? '⏳' : hasAnim(p.id) ? '▶' : '✨') : null,
+      own && p?.url && !S.painting && !S.busy ? h('button', { class: 'vnbtn', 'aria-label': 'Animate this picture', onclick: () => openAnimate(list[i], p) }, animJobs[p.id] ? '⏳' : '✨') : null,
       h('button', { class: 'vnbtn', 'aria-label': 'Read this line aloud', onclick: () => readAloud(b.text.replace(/^“|”$/g, '')) }, '🔊'),
       !S.busy && S.messages.length ? h('button', { class: 'vnbtn', 'aria-label': 'Undo', onclick: undoLast }, '↶') : null,
       redoTop() && !S.busy ? h('button', { class: 'vnbtn', 'aria-label': 'Redo', onclick: redoLast }, '↷') : null),
@@ -1575,7 +1594,7 @@ function vnView() {
       h('div', { class: 'vntext', key: `${v.msgId}:${v.beat}` }, b.text, b.tag ? h('span', { class: 'vntag' }, ` ${b.tag}`) : null),
       S.live ? h('div', { class: 'vnbar' }, h('span', { class: 'muted' }, '✦ The narrator is writing…'), h('button', { class: 'ghost small', onclick: cancelGeneration }, '■ Stop'))
       : S.busy ? h('div', { class: 'vnbar' }, h('span', { class: 'muted' }, 'Working…'))
-      : atEnd && pr ? h('div', { class: 'vnbar' }, h('button', { onclick: () => { settings.vn = false; draw(); } }, '🎲 A crucial moment — choose your move'))
+      : atEnd && pr ? h('div', { class: 'vnbar' }, h('button', { onclick: () => { setVn(false); } }, '🎲 A crucial moment — choose your move'))
       : atEnd ? h('div', { class: 'vnbar' },
           h('div', { class: 'vnmodes' }, ...[['do', 'Do'], ['say', 'Talk']].map(([k, l]) => h('button', { class: `chip pick${S.inputMode === k ? ' on' : ''}`, onclick: () => { S.draft = val('action'); S.inputMode = k; draw(); } }, l)),
             S.talkTo ? h('span', { class: 'muted small' }, `with ${S.talkTo.split(/\s+/)[0]}`) : null),
@@ -5101,28 +5120,105 @@ async function sendPhoto() {
     await sendText({ desc, image });
   } catch (err) { at.busy = false; fail(err); }
 }
-// ✨ Animate: WaveSpeedAI brings a story picture to life (Wan 2.2 image-to-video). The picture is sent to WaveSpeed — the one place
-// a picture leaves your encryption — and the finished clip is kept on this device, encrypted with your passphrase.
+// ✨ Animate: WaveSpeedAI brings a story picture to life. The picture is sent to WaveSpeed — the one place a picture leaves
+// your encryption — and the finished clip is kept on this device, encrypted with your passphrase. From then on the clip
+// plays in the story where the picture was: it starts from that very picture, plays, and melts back into it.
 const animKey = () => `ff_anim_${S.session?.user?.id || 'me'}`;
 const animIds = () => { try { return new Set(JSON.parse(localStorage.getItem(animKey()) || '[]')); } catch { return new Set(); } };
 const hasAnim = (id) => animIds().has(id);
-function markAnim(id, on) { const s = animIds(); on ? s.add(id) : s.delete(id); try { localStorage.setItem(animKey(), JSON.stringify([...s].slice(-300))); } catch {} }
-const animJobs = {}; // picture id → { id, t } while WaveSpeed is working (also kept in localStorage, so it survives a reload)
+function markAnim(id, on) { const s = animIds(); s.delete(id); if (on) s.add(id); try { localStorage.setItem(animKey(), JSON.stringify([...s].slice(-300))); } catch {} }
+const animJobs = {}; // picture id → { id, t, loop, sound } while WaveSpeed is working (also kept in localStorage, so it survives a reload)
 const jobsKey = () => `ff_animjobs_${S.session?.user?.id || 'me'}`;
 function saveJobs() { try { localStorage.setItem(jobsKey(), JSON.stringify(animJobs)); } catch {} }
-async function storeAnim(id, blob) {
+async function storeAnim(id, blob, clip = {}) {
   const e = await encryptBytes(S.key, new Uint8Array(await blob.arrayBuffer()));
-  await (await caches.open('ff-anim-v1')).put(`/__anim/${id}`, new Response(JSON.stringify({ mime: blob.type || 'video/mp4', ct: e.ct, iv: e.iv }), { headers: { 'content-type': 'application/json' } }));
-  markAnim(id, true);
+  await (await caches.open('ff-anim-v1')).put(`/__anim/${id}`, new Response(JSON.stringify({ mime: blob.type || 'video/mp4', ct: e.ct, iv: e.iv, clip }), { headers: { 'content-type': 'application/json' } }));
+  markAnim(id, true); forgetClip(id);
 }
 async function loadAnim(id) {
   try {
     const hit = await (await caches.open('ff-anim-v1')).match(`/__anim/${id}`); if (!hit) { markAnim(id, false); return null; }
-    const j = await hit.json();
-    return new Blob([await decryptBytes(S.key, j.ct, j.iv)], { type: j.mime || 'video/mp4' });
+    const j = await hit.json(), blob = new Blob([await decryptBytes(S.key, j.ct, j.iv)], { type: j.mime || 'video/mp4' });
+    blob.clip = j.clip || {}; // { loop, sound }
+    return blob;
   } catch { return null; }
 }
-async function dropAnim(id) { try { await (await caches.open('ff-anim-v1')).delete(`/__anim/${id}`); } catch {} markAnim(id, false); }
+async function dropAnim(id) { try { await (await caches.open('ff-anim-v1')).delete(`/__anim/${id}`); } catch {} markAnim(id, false); forgetClip(id); }
+
+// ---- clips playing inside the story ----
+const clipUrls = new Map(), clipVer = {}; // picture id → { url, loop, sound }; how many times it was (re)made
+const clipReady = async (id) => {
+  if (!clipUrls.has(id)) {
+    clipUrls.set(id, loadAnim(id).then((b) => (b ? { url: URL.createObjectURL(b), ...b.clip } : null)));
+    for (const [old, job] of clipUrls) { // keep a dozen open; let go of the ones nobody is watching
+      if (clipUrls.size <= 12) break;
+      if (old === id || document.querySelector(`video[data-clip="${old}"][src]`)) continue;
+      clipUrls.delete(old); job.then((c) => c && URL.revokeObjectURL(c.url));
+    }
+  }
+  return clipUrls.get(id);
+};
+function forgetClip(id) { const job = clipUrls.get(id); clipUrls.delete(id); clipVer[id] = (clipVer[id] || 0) + 1; job?.then((c) => c && URL.revokeObjectURL(c.url)); }
+function forgetClips() { for (const id of [...clipUrls.keys()]) forgetClip(id); clipDom.clear(); }
+// each picture can be told to move or to hold still; otherwise it follows the setting (and the phone's "reduce motion")
+const clipPrefs = () => { try { return JSON.parse(localStorage.getItem('ff_clipprefs') || '{}'); } catch { return {}; } };
+const calmPhone = () => !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+const clipMoves = (id, prefs = clipPrefs()) => (prefs[id] ? prefs[id] === 'play' : settings.clips && !calmPhone());
+function toggleClip(id) {
+  const all = clipPrefs(), to = clipMoves(id, all) ? 'still' : 'play'; delete all[id]; all[id] = to;
+  try { localStorage.setItem('ff_clipprefs', JSON.stringify(Object.fromEntries(Object.entries(all).slice(-200)))); } catch {}
+  draw();
+}
+const clipState = (id, ids, prefs) => (ids.has(id) ? `${clipVer[id] || 0}${clipMoves(id, prefs) ? 'm' : 's'}` : 0);
+async function playClip(v) {
+  if (v.closest('.veiled') || (settings.vn && !v.classList.contains('vnpic'))) return; // one at a time: the novel view covers the page
+  const c = await clipReady(v.dataset.clip); if (!c || !v.isConnected || v.want === false) return;
+  if (v.src !== c.url) { v.src = c.url; v.loop = !!c.loop; v.sounds = !!c.sound; v.parentElement?.querySelector('.clipsound')?.classList.toggle('has', v.sounds); }
+  v.play().catch(() => {});
+}
+function restClip(v) { v.muted = true; v.classList.remove('on'); v.pause(); if (v.hasAttribute('src')) { v.removeAttribute('src'); v.load(); } soundIcon(v); }
+const clipWatch = 'IntersectionObserver' in window ? new IntersectionObserver((entries) => {
+  for (const en of entries) { const v = en.target; v.want = en.isIntersecting && en.intersectionRatio >= 0.3; if (v.want) playClip(v); else if (!en.isIntersecting) restClip(v); else v.pause(); }
+}, { threshold: [0, 0.3] }) : null;
+function clipVideo(id, cls = '') {
+  const v = document.createElement('video');
+  v.className = `moving ${cls}`; v.dataset.clip = id; v.muted = true; v.playsInline = true; v.preload = 'auto';
+  for (const a of ['muted', 'playsinline', 'webkit-playsinline', 'disablepictureinpicture']) v.setAttribute(a, '');
+  v.setAttribute('aria-hidden', 'true');
+  v.addEventListener('playing', () => v.classList.add('on'));
+  // at the end it melts back into the picture it came from, holds a moment, and plays again — no hard jump
+  v.addEventListener('timeupdate', () => { if (!v.loop && v.duration && v.duration - v.currentTime < 0.3) v.classList.remove('on'); });
+  v.addEventListener('ended', () => { v.classList.remove('on'); setTimeout(() => { if (v.isConnected && v.want !== false && v.hasAttribute('src')) { v.currentTime = 0; v.play().catch(() => {}); } }, 1100); });
+  return v;
+}
+function soundIcon(v) { const b = v.parentElement?.querySelector('.clipsound'); if (b) { b.replaceChildren(...iconify(v.muted ? '🔇' : '🔊')); b.setAttribute('aria-label', v.muted ? 'Turn the sound on' : 'Turn the sound off'); } }
+function clipSound(v) {
+  const on = v.muted;
+  document.querySelectorAll('video.moving').forEach((x) => { if (x !== v && !x.muted) { x.muted = true; soundIcon(x); } });
+  v.muted = !on; if (on) { v.currentTime = 0; v.play().catch(() => {}); } // hear it from the start
+  soundIcon(v);
+}
+const clipSoundButton = (cls = '', muted = true) => h('button', { class: `clipsound ${cls}`, 'aria-label': 'Turn the sound on', onclick: (ev) => { ev.stopPropagation(); const v = ev.currentTarget.parentElement.querySelector('video.moving'); if (v) clipSound(v); } }, muted ? '🔇' : '🔊');
+const clipDom = new Map(); // the newest passage is redrawn often: its clip carries on instead of starting over
+function clipLayer(p) {
+  if (!hasAnim(p.id) || !clipMoves(p.id)) return null;
+  const key = `${p.id}:${clipVer[p.id] || 0}`;
+  let hit = clipDom.get(p.id);
+  if (hit?.key !== key) {
+    if (hit) clipWatch?.unobserve(hit.nodes[0]);
+    const v = clipVideo(p.id); hit = { key, nodes: [v, clipSoundButton()] }; clipDom.set(p.id, hit);
+    if (clipWatch) clipWatch.observe(v); else setTimeout(() => playClip(v), 50);
+  } else { const v = hit.nodes[0]; requestAnimationFrame(() => { if (v.isConnected && v.want && v.paused && !v.ended) v.src ? v.play().catch(() => {}) : playClip(v); }); }
+  return hit.nodes;
+}
+// full size, with the usual video controls
+function clipFull(L) {
+  if (!L.el) {
+    const v = L.el = document.createElement('video'); v.controls = true; v.playsInline = true; v.loop = true; v.setAttribute('playsinline', ''); v.poster = srcOf(L.url);
+    clipReady(L.clip).then((c) => { if (c) { v.src = c.url; v.play().catch(() => { v.muted = true; v.play().catch(() => {}); }); } });
+  }
+  return L.el;
+}
 async function animApi(body) {
   let res;
   try { res = await fetch('/api/animate', { method: 'POST', headers: authHeaders(), body: JSON.stringify(body) }); }
@@ -5140,42 +5236,71 @@ function animRacy(p) {
   if (!names.length || !names.every((n) => isAdultName(n))) return false;
   return !!(plan?.sex || (plan?.people || []).some((x) => x.dress && x.dress !== 'dressed'));
 }
+// if the director can't be reached: the shot plan and the weather, in plain words
 function motionIdea(m, p) {
   const plan = bubbleStore()[p.id]?.plan, t = String(m?.text || '').toLowerCase();
-  const scene = String(plan?.summary || plan?.moment || '').replace(/\s+/g, ' ').trim().slice(0, 200);
-  const weather = /\b(rain\w*|storm\w*|drizzl\w*)\b/.test(t) ? ', rain falling' : /\bsnow\w*\b/.test(t) ? ', snow drifting down'
-    : /\b(fire|campfire|candle\w*|torch\w*|fireplace)\b/.test(t) ? ', firelight flickering' : /\b(wind\w*|breeze)\b/.test(t) ? ', a breeze moving hair and clothes' : '';
-  return `${scene ? `${scene}. ` : ''}Natural, subtle motion: breathing, blinking, a small smile, hair and clothes moving gently${weather}. Slow camera push-in.`;
+  const weather = /\b(rain\w*|storm\w*|drizzl\w*)\b/.test(t) ? ' Rain falls.' : /\bsnow\w*\b/.test(t) ? ' Snow drifts down.'
+    : /\b(fire|campfire|candle\w*|torch\w*|fireplace)\b/.test(t) ? ' Firelight flickers.' : /\b(wind\w*|breeze)\b/.test(t) ? ' A breeze moves hair and clothes.' : '';
+  return `${plan?.moment ? `${String(plan.moment).replace(/\s+/g, ' ').trim().replace(/[.\s]*$/, '')}. ` : ''}They breathe, blink and shift their weight; hair and cloth stir.${weather} Camera: slow push-in.`;
 }
-function openAnimate(m, p) {
-  S.sheet = { type: 'animate', mid: m.id, pid: p.id, prompt: motionIdea(m, p), duration: 5, resolution: '480p', racy: animRacy(p), state: animJobs[p.id] ? 'working' : 'idle' };
-  if (hasAnim(p.id)) loadAnim(p.id).then((b) => { if (b && S.sheet?.pid === p.id && S.sheet.state === 'idle') { S.sheet.blob = b; S.sheet.url = URL.createObjectURL(b); S.sheet.state = 'ready'; draw(); } });
-  draw();
+const CLIP_RATE = { '480p': 0.045, '720p': 0.09, '1080p': 0.18 }, SPICY_PRICE = { '480p': { 5: 0.15, 8: 0.24 }, '720p': { 5: 0.3, 8: 0.48 } };
+const clipPrice = (sh) => (sh.racy ? SPICY_PRICE[sh.resolution]?.[sh.duration] : CLIP_RATE[sh.resolution] * sh.duration) || 0;
+const usd = (n) => `$${(Math.ceil(n * 100 - 1e-6) / 100).toFixed(2)}`;
+const clipOpts = () => { try { return JSON.parse(localStorage.getItem('ff_clipopts') || '{}'); } catch { return {}; } };
+const namesIn = (p) => { const st = bubbleStore()[p.id] || {}; return [...new Set([...(st.plan?.people || []).map((x) => x.name), ...Object.keys(st.spots || {})].filter(Boolean))]; };
+function openAnimate(m, p, { wish = '' } = {}) {
+  const racy = animRacy(p), o = clipOpts();
+  const sh = S.sheet = { type: 'animate', mid: m?.id, pid: p.id, prompt: '', wish, racy, state: animJobs[p.id] ? 'working' : 'idle',
+    duration: (racy ? [5, 8] : [5, 8, 10, 15]).includes(o.duration) ? o.duration : 5, resolution: (racy ? ['480p', '720p'] : ['480p', '720p', '1080p']).includes(o.resolution) ? o.resolution : '480p',
+    sound: !racy && o.sound !== false, loop: !racy && !!o.loop, camera: 'auto' };
+  if (hasAnim(p.id)) loadAnim(p.id).then((b) => { if (b && S.sheet === sh && sh.state === 'idle') { sh.blob = b; sh.url = URL.createObjectURL(b); sh.state = 'ready'; draw(); } });
+  if (sh.state === 'idle') directShot(sh); else draw();
+}
+// the director reads the passage this picture belongs to and writes what happens in the clip
+async function directShot(sh, { again = false } = {}) {
+  const p = S.images.find((i) => i.id === sh.pid), i = S.messages.findIndex((x) => x.id === sh.mid), m = S.messages[i]; if (!p) return;
+  const turn = sh.turn = (sh.turn || 0) + 1, mine = () => S.sheet === sh && sh.turn === turn;
+  sh.directing = true; sh.dirErr = ''; draw();
+  try {
+    const plan = bubbleStore()[p.id]?.plan || { people: (namesIn(p).length ? namesIn(p) : [S.char.name, ...namedIn(m?.text || '').map((x) => x.name)]).map((name) => ({ name })) };
+    const names = (plan.people || []).map((x) => x.name), before = S.messages.slice(0, Math.max(0, i)).filter((x) => x.role === 'narrator').at(-1)?.text || '';
+    const look = names.includes(S.char.name) ? await ensureLook().catch(() => '') : '';
+    const r = await imageApi({ action: 'motion', text: String(m?.text || '').slice(0, 4000), before: before.slice(-500), plan, character: heroInfo(), cast: castPayload(names.filter((n) => n !== S.char.name)),
+      looks: look ? { [S.char.name]: look } : {}, seconds: sh.duration, sound: sh.sound, loop: sh.loop, camera: sh.camera, wish: sh.wish || '', last: again ? sh.prompt : '' });
+    if (!mine()) return;
+    sh.prompt = r.prompt; sh.title = r.title || ''; sh.touched = false;
+  } catch (e) {
+    if (!mine()) return;
+    if (!sh.prompt) sh.prompt = motionIdea(m, p);
+    sh.dirErr = `Couldn’t write it from the scene (${e.message}). Here’s a simple version — edit it, or tap New take.`;
+  }
+  sh.directing = false; draw();
 }
 async function checkAnimSetup() {
   const sh = S.sheet; if (!sh) return;
   sh.check = '⏳ Checking…'; draw();
   try {
     const r = await animApi({ action: 'check' });
-    sh.check = r.ok ? `✅ WaveSpeed key works${r.balance != null ? ` — balance $${r.balance.toFixed(2)}` : ''}.${r.balance != null && r.balance < 0.15 ? ' Top up to make videos (about $0.15 each).' : ''}` : `❌ ${r.error}`;
+    sh.check = r.ok ? `✅ WaveSpeed key works${r.balance != null ? ` — balance $${r.balance.toFixed(2)}` : ''}.${r.balance != null && r.balance < clipPrice(sh) ? ` This clip costs ${usd(clipPrice(sh))}: top up first.` : ''}` : `❌ ${r.error}`;
   } catch (e) { sh.check = `❌ ${e.message}`; }
   draw();
 }
 async function startAnimate() {
-  const sh = S.sheet; if (!sh || sh.state === 'sending' || sh.state === 'working') return;
+  const sh = S.sheet; if (!sh || sh.directing || sh.state === 'sending' || sh.state === 'working') return;
   const pic = S.images.find((i) => i.id === sh.pid); if (!pic?.url) return;
   sh.prompt = (val('animprompt') ?? sh.prompt ?? '').trim();
   sh.state = 'sending'; sh.err = ''; draw();
   try {
-    // send a JPEG, at most 1024px wide
+    // send a JPEG no bigger than the clip needs
     let image;
     try {
-      const img = await loadImg(pic.url), k = Math.min(1, 1024 / img.width), c = document.createElement('canvas');
+      const img = await loadImg(pic.url), k = Math.min(1, (sh.resolution === '1080p' ? 1536 : 1024) / Math.min(img.width, img.height), 2048 / Math.max(img.width, img.height)), c = document.createElement('canvas');
       c.width = Math.round(img.width * k); c.height = Math.round(img.height * k); c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
       image = c.toDataURL('image/jpeg', 0.9);
     } catch (e) { throw new Error(`Couldn’t prepare the picture on this phone (${String(e?.message || e).slice(0, 80)}).`); }
-    const { id } = await animApi({ action: 'start', image, prompt: sh.prompt, racy: sh.racy, duration: sh.duration, resolution: sh.resolution });
-    animJobs[sh.pid] = { id, t: Date.now(), charId: S.char.id }; saveJobs();
+    const { id, model } = await animApi({ action: 'start', image, prompt: sh.prompt, racy: sh.racy, adults: namesIn(pic).length > 0 && namesIn(pic).every(isAdultName),
+      duration: sh.duration, resolution: sh.resolution, sound: sh.sound, loop: sh.loop });
+    animJobs[sh.pid] = { id, t: Date.now(), charId: S.char.id, loop: sh.loop && /wan-3/.test(model || ''), sound: sh.sound && /wan-3/.test(model || '') }; saveJobs();
     if (S.sheet === sh) sh.state = 'working';
     draw(); watchAnim(sh.pid);
   } catch (err) { sh.state = 'idle'; sh.err = err.message; sh.setup = err.setup; draw(); }
@@ -5187,7 +5312,7 @@ async function watchAnim(pid) {
   try {
     while (animJobs[pid] === job) {
       await new Promise((r) => setTimeout(r, 4000));
-      if (Date.now() - job.t > 15 * 60 * 1000) throw new Error('WaveSpeed took too long — try again.');
+      if (Date.now() - job.t > 25 * 60 * 1000) throw new Error('WaveSpeed took too long — try again.');
       const r = await animApi({ action: 'poll', id: job.id }).catch((e) => ({ status: 'processing', blip: e }));
       if (r.status === 'failed') throw new Error(r.error || 'WaveSpeed couldn’t make this clip.');
       if (r.status !== 'completed' || !r.url) { const el = document.querySelector('.animwait span'); if (el) el.textContent = `${Math.round((Date.now() - job.t) / 1000)}s`; continue; }
@@ -5199,10 +5324,10 @@ async function watchAnim(pid) {
         blob = await res.blob();
       }
       if (!/video/.test(blob.type)) blob = new Blob([blob], { type: 'video/mp4' });
-      await storeAnim(pid, blob);
+      await storeAnim(pid, blob, { loop: !!job.loop, sound: !!job.sound });
       delete animJobs[pid]; saveJobs();
       if (S.sheet?.type === 'animate' && S.sheet.pid === pid) { S.sheet.blob = blob; S.sheet.url = URL.createObjectURL(blob); S.sheet.state = 'ready'; }
-      else { S.notice = '✨ Your animation is ready — tap ▶ Animated under the picture.'; }
+      else { S.notice = '✨ Your scene is moving — the clip plays in the story now.'; }
       draw(); return;
     }
   } catch (err) {
@@ -5223,27 +5348,44 @@ async function shareAnim(save = false) {
   const a = document.createElement('a'); a.href = sh.url; a.download = name; document.body.append(a); a.click(); a.remove();
 }
 function animateSheet() {
-  const sh = S.sheet, pic = S.images.find((i) => i.id === sh.pid), busy = sh.state === 'sending' || sh.state === 'working';
-  const opt = (key, v, label) => h('button', { class: `chip${sh[key] === v ? ' on' : ''}`, disabled: busy, onclick: () => { sh.prompt = val('animprompt') ?? sh.prompt; sh[key] = v; draw(); } }, label);
-  return sheet('✨ Animate',
+  const sh = S.sheet, pic = S.images.find((i) => i.id === sh.pid), busy = sh.state === 'sending' || sh.state === 'working', off = busy || sh.directing;
+  // a new length, camera or ending changes what fits in the shot, so it's directed again — unless you wrote it yourself
+  const set = (key, v) => {
+    if (sh[key] === v) return;
+    sh[key] = v; if (key !== 'camera') { try { localStorage.setItem('ff_clipopts', JSON.stringify({ duration: sh.duration, resolution: sh.resolution, sound: sh.sound, loop: sh.loop })); } catch {} }
+    if (key !== 'resolution' && !sh.touched) { clearTimeout(sh.soon); sh.directing = true; sh.soon = setTimeout(() => { if (S.sheet === sh) directShot(sh); }, 700); }
+    draw();
+  };
+  const opt = (key, v, label) => h('button', { class: `chip${sh[key] === v ? ' on' : ''}`, disabled: busy, 'aria-pressed': String(sh[key] === v), onclick: () => set(key, v) }, label);
+  const row = (label, ...chips) => h('div', { class: 'animrow' }, h('span', { class: 'muted small' }, label), h('div', { class: 'chips' }, ...chips));
+  if (sh.url && !sh.player) { const v = sh.player = document.createElement('video'); v.controls = true; v.playsInline = true; v.setAttribute('playsinline', ''); v.loop = true; v.muted = true; v.autoplay = true; v.src = sh.url; }
+  return sheet('✨ Animate this scene',
     h('div', { class: 'animstage' },
-      sh.state === 'ready' && sh.url ? h('video', { src: sh.url, controls: true, playsinline: true, autoplay: true, loop: true, muted: true })
-        : pic?.url ? h('img', { src: pic.url, alt: '' }) : null,
+      sh.state === 'ready' && sh.url ? sh.player : pic?.url ? h('img', { src: pic.url, alt: '' }) : null,
       busy ? h('div', { class: 'animwait' }, '✨ ', sh.state === 'sending' ? 'Sending to WaveSpeed…' : 'Bringing it to life… ', sh.state === 'working' ? h('span', {}, '') : null) : null),
     sh.err ? h('p', { class: 'small err' }, sh.err) : null,
-    sh.state === 'working' ? h('p', { class: 'muted small' }, 'Usually about a minute. You can close this and keep playing — you’ll get a note when it’s ready.') : null,
+    sh.state === 'working' ? h('p', { class: 'muted small' }, 'Usually a minute or two. Close this and keep playing: the clip will start in the story by itself when it’s ready.') : null,
     sh.state === 'ready' ? h('div', { class: 'row animsave' },
       h('button', { onclick: () => shareAnim(true) }, '💾 Save'),
       navigator.canShare ? h('button', { class: 'ghost', onclick: () => shareAnim(false) }, '↗ Share') : null,
-      h('button', { class: 'ghost small', 'aria-label': 'Delete this animation', onclick: async () => { await dropAnim(sh.pid); if (sh.url) URL.revokeObjectURL(sh.url); sh.url = null; sh.blob = null; sh.state = 'idle'; draw(); } }, '🗑')) : null,
-    h('label', { class: 'small block animlabel' }, 'What moves? Describe the motion and the camera',
-      h('textarea', { id: 'animprompt', rows: 3, maxlength: 800, value: sh.prompt || '', disabled: busy })),
-    h('div', { class: 'row animopts' },
-      h('div', { class: 'chips' }, opt('duration', 5, '5 sec'), opt('duration', 8, '8 sec')),
-      h('div', { class: 'chips' }, opt('resolution', '480p', '480p'), opt('resolution', '720p', '720p HD'))),
-    h('button', { class: 'full', disabled: busy || !pic?.url, onclick: startAnimate }, busy ? '✨ Working…' : sh.state === 'ready' ? '↻ Animate again' : '✨ Animate'),
-    h('div', { class: 'row animcheck' }, h('button', { class: 'ghost small', onclick: checkAnimSetup }, '🔑 Check setup'), sh.check ? h('span', { class: 'small' }, sh.check) : null),
-    h('p', { class: 'muted small' }, `${sh.racy ? '🔞 Adults-only model (everyone here is confirmed 18+). ' : ''}Made by WaveSpeedAI and charged to your WaveSpeed account (about 15¢ for 5 sec at 480p, up to ~50¢ for 8 sec at 720p). The picture is sent to WaveSpeed to animate; the clip comes back and is kept on this phone, encrypted.`));
+      h('button', { class: 'ghost small', 'aria-label': 'Delete this animation', onclick: async () => { await dropAnim(sh.pid); if (sh.url) URL.revokeObjectURL(sh.url); sh.url = sh.blob = sh.player = null; sh.state = 'idle'; if (!sh.prompt) directShot(sh); draw(); } }, '🗑')) : null,
+    h('label', { class: 'small block animlabel' }, 'What happens in the clip (written from your scene)',
+      h('div', { class: `animscript${sh.directing ? ' directing' : ''}` },
+        h('textarea', { id: 'animprompt', rows: 6, maxlength: 1500, value: sh.directing && !sh.prompt ? '' : sh.prompt || '', disabled: off, placeholder: sh.directing ? 'Reading the scene…' : 'Who moves, how, and what the camera does',
+          oninput: (e) => { sh.prompt = e.target.value; sh.touched = true; } }))),
+    sh.dirErr ? h('p', { class: 'small err' }, sh.dirErr) : null,
+    h('div', { class: 'row animwish' },
+      h('input', { id: 'animwish', maxlength: 300, value: sh.wish || '', disabled: busy, placeholder: 'Want something else? e.g. she turns and smiles', 'aria-label': 'What should happen instead', oninput: (e) => { sh.wish = e.target.value; },
+        onkeydown: (e) => { if (e.key === 'Enter') { e.preventDefault(); if (!off) directShot(sh, { again: true }); } } }),
+      h('button', { class: 'ghost', disabled: off, onclick: () => { directShot(sh, { again: true }); } }, sh.directing ? 'Directing…' : '↻ New take')),
+    row('Camera', opt('camera', 'auto', 'Fits the scene'), opt('camera', 'still', 'Still'), opt('camera', 'push', 'Move in'), opt('camera', 'pull', 'Pull back'), opt('camera', 'orbit', 'Circle'), opt('camera', 'handheld', 'Handheld')),
+    row('Length', ...(sh.racy ? [5, 8] : [5, 8, 10, 15]).map((n) => opt('duration', n, `${n} sec`))),
+    row('Quality', ...(sh.racy ? ['480p', '720p'] : ['480p', '720p', '1080p']).map((r) => opt('resolution', r, r))),
+    sh.racy ? null : row('Sound', opt('sound', true, 'With sound'), opt('sound', false, 'Silent')),
+    sh.racy ? null : row('Ending', opt('loop', false, 'Plays out'), opt('loop', true, 'Loops smoothly')),
+    h('button', { class: 'full', disabled: off || !pic?.url, onclick: startAnimate }, busy ? '✨ Working…' : `${sh.state === 'ready' ? '↻ Animate again' : '✨ Animate'} · about ${usd(clipPrice(sh))}`),
+    h('div', { class: 'row animcheck' }, h('button', { class: 'ghost small', onclick: checkAnimSetup }, '🔑 Check balance'), sh.check ? h('span', { class: 'small' }, sh.check) : null),
+    h('p', { class: 'muted small' }, `${sh.racy ? '🔞 Adults-only model (everyone here is confirmed 18+): 5 or 8 seconds, no sound. ' : ''}WaveSpeedAI makes the clip and charges your WaveSpeed account. The picture is sent there to animate; the clip comes back and is kept on this phone, encrypted.`));
 }
 // ✦ Iris — the companion who rides along in your story and judges your choices. She's one fixed character (no setup):
 // proud and encouraging when you do right, guilt-trips when you lie, cheat, break promises or hurt people, and a grade at
@@ -5393,8 +5535,7 @@ function videoSheet() {
           const m = lastNarrator() || null;
           S.sheet = null;
           quickPicture(m, idea, null, { after: (saved) => {
-            openAnimate(m, saved);
-            if (S.sheet?.type === 'animate') S.sheet.prompt = `${idea}. Natural, fluid motion; hair and clothes moving. Slow camera push-in.`;
+            openAnimate(m, saved, { wish: idea });
           } });
         } }, S.painting ? '🎨 Painting…' : '🎨 Paint it, then animate')));
 }
@@ -6190,8 +6331,8 @@ function whoSheet() {
 function overlays() {
   if (S.lightbox) {
     const L = S.lightbox;
-    return h('div', { class: 'overlay dark', onclick: (e) => { if (!e.target.closest('a,button')) { S.lightbox = null; draw(); } } },
-      h('figure', { class: 'lightbox' }, h('img', { src: L.url, alt: L.caption }),
+    return h('div', { class: 'overlay dark', onclick: (e) => { if (!e.target.closest('a,button,video')) { S.lightbox = null; draw(); } } },
+      h('figure', { class: 'lightbox' }, L.clip ? clipFull(L) : h('img', { src: L.url, alt: L.caption }),
         h('figcaption', {}, L.caption,
           h('div', { class: 'row' },
             ...(L.actions || []).map(([label, fn]) => h('button', { class: 'ghost small', onclick: (ev) => { ev.stopPropagation(); fn(); } }, label)),
@@ -6448,6 +6589,8 @@ function settingsSheet() {
     fold('s_pics', 'sect setgroup', '🎨 Pictures', false,
     h('label', { class: 'muted small block' }, h('input', { type: 'checkbox', checked: settings.bubbles, onchange: (e) => { settings.bubbles = e.target.checked; draw(); } }),
       '💬 Speech bubbles on pictures (the last lines spoken, next to whoever said them)'),
+    h('label', { class: 'muted small block' }, h('input', { type: 'checkbox', checked: settings.clips, onchange: (e) => { settings.clips = e.target.checked; draw(); } }),
+      '✨ Play animated pictures right in the story'),
     h('div', { class: 'muted small' }, 'Auto-picture'),
     segmented(settings.autoPicture, [['every', 'Every passage'], ['smart', 'Big moments'], ['off', 'Off']], (v) => { settings.autoPicture = v; draw(); }),
     h('p', { class: 'muted small' }, 'Paints each new passage in the background and puts the picture under it. “Big moments” = new scenes, intimate moments, surprises and every third passage.'),
@@ -6568,7 +6711,7 @@ function storyBar() {
       S.painting === 'scene' ? h('span', { class: 'sbbusy', title: 'Painting…' }, '🎨') : null,
       h('button', { class: `tool sbtools${S.toolsOpen ? ' on' : ''}`, 'aria-label': 'Menu', 'aria-expanded': String(!!S.toolsOpen), onclick: () => { S.toolsOpen = !S.toolsOpen; S.barOpen = false; draw(); } }, S.toolsOpen ? '✕' : '☰')),
     S.toolsOpen ? h('div', { class: 'tmenu' },
-      S.messages.length ? tool('🎬', 'Novel view', () => { settings.vn = true; S.vn = null; draw(); }) : null,
+      S.messages.length ? tool('🎬', 'Novel view', () => { setVn(true); }) : null,
       tool('🗺', 'This chapter', () => { S.sheet = { type: 'chapter' }; draw(); }),
       tool('📊', S.barOpen ? 'Hide traits' : 'Traits', () => { S.barOpen = !S.barOpen; draw(); }),
       tool('＋', 'Add a character', () => openAddCharacter()),

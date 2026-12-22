@@ -1836,7 +1836,7 @@ test('animate: needs your WaveSpeed key; uploads the picture, starts the clip wi
     assert.deepEqual(await r.json(), { id: 'pred_1', model: 'wavespeed-ai/wan-2.2-spicy/image-to-video' });
     assert.equal(sent[0].opts.headers.authorization, 'Bearer ws-test'); assert.ok(sent[0].opts.body instanceof FormData);
     const body = JSON.parse(sent[1].opts.body);
-    assert.equal(body.image, 'https://cdn.wavespeed.ai/uploads/scene.jpg'); assert.equal(body.duration, 8); assert.equal(body.prompt, 'she laughs');
+    assert.equal(body.image, 'https://cdn.wavespeed.ai/uploads/scene.jpg'); assert.equal(body.duration, 8); assert.match(body.prompt, /^she laughs\. Same anime art style/);
     const p = await animate(req('/api/animate', 'good', { action: 'poll', id: 'pred_1' }));
     assert.deepEqual(await p.json(), { status: 'completed', url: 'https://cdn.wavespeed.ai/out.mp4' });
     const chk = await animate(req('/api/animate', 'good', { action: 'check' }));
