@@ -1,11 +1,12 @@
 // POST /api/chapter — closes a chapter of a long story: a title, a short summary the narrator keeps for good,
 // and the key moments between the protagonist and each character (for their shared timeline).
+import { cut, tapback } from '../../public/emoji.js';
 import { json, verifyUser, naiJson, looseJson, env, naiWrite } from '../lib/common.mjs';
 import { scrubWords, avoidInstruction, revealing } from '../../public/wordfilter.js';
 import { dropNarration, isNarration, spokenIn } from '../../public/textline.js';
 import { TAPBACKS, stylePrompt, cleanStyle, pickTextShape, overused, chatLog, writerRules, parseChat, humanize, notesPrompt } from '../lib/texting.mjs';
 
-const clip = (s, n) => String(s ?? '').trim().slice(0, n);
+const clip = (s, n) => cut(String(s ?? '').trim(), n);
 
 export function cleanChapter(j = {}, cast = []) {
   const names = cast.map((n) => String(n));
@@ -157,7 +158,7 @@ export function cleanTextMemory(j, { stats = {}, traits = [] } = {}) {
     if (what.split(/\s+/).length >= 2) plan = { what, ...(!none(pv.when) ? { when: clip(String(pv.when).replace(/\s+/g, ' ').trim(), 40) } : {}) };
   }
   // small human touches: a tapback, a message typed and unsent, typing that stops and starts
-  const react = TAPBACKS.find((e) => String(v.react || '').trim().startsWith(e)) || null;
+  const react = none(v.react) ? '' : tapback(v.react);
   const unsent = none(v.unsent) ? '' : clip(String(v.unsent).replace(/\s+/g, ' ').replace(/^["“]|["”]$/g, '').trim(), 200);
   return { ...(moment && !/^(null|none|nothing)\.?$/i.test(moment) ? { moment: clip(moment, 200) } : {}), ...(Object.keys(shift).length ? { shift } : {}),
     ...(Object.keys(you).length ? { you } : {}), ...(wait ? { wait } : {}), ...(style ? { style } : {}), ...(plan ? { plan } : {}),
@@ -245,6 +246,8 @@ async function texting(b) {
   const read = (v) => (/^\s*(?:```(?:json)?\s*)?\{/.test(v) ? looseJson(v) : null) || parseChat(v, { name, you });
   let got = read(r.value);
   const lines = (g) => (Array.isArray(g.replies) ? g.replies : []).map(String);
+  const empty = (g) => !lines(g).some((x) => x.trim()) && !g.photo && !g.voice && !g.react && !g.wait;
+  if (empty(got)) { const again = await naiWrite({ ...ask, writer: 'glm' }); if (!again.error) { r = again; got = read(again.value); } } // nothing usable (a broken emoji, say)
   if (lines(got).some((x) => isNarration(x, name))) { // it wrote the scene instead of the text: the plain model types it
     console.error(`[text] narration instead of a text (${shape}), asking again`);
     const again = await naiWrite({ ...ask, writer: 'glm', temperature: 0.8, system: `${ask.system}\n\nOnly the words on ${name}'s screen. The last attempt described a scene; that is wrong.` });
@@ -369,7 +372,7 @@ export default async (req) => {
     if (media.voice) media.voice = scrubWords(media.voice, av);
     const mem = cleanTextMemory(r.value, { stats: b.character?.stats || {}, traits: (Array.isArray(b.yourTraits) ? b.yourTraits : []).map((t) => t?.name).filter(Boolean) });
     if (mem.moment) mem.moment = scrubWords(mem.moment, av);
-    if (!replies.length && !media.photo && !media.voice && mem.wait === 'ignore' && !b.initiate) return json({ replies: [], ...mem }); // left on read
+    if (!replies.length && !media.photo && !media.voice && (mem.wait === 'ignore' || mem.react) && !b.initiate) return json({ replies: [], ...mem, wait: 'ignore' }); // left on read, maybe with a tapback
     return replies.length || media.photo || media.voice ? json({ replies, ...media, ...mem }) : json({ error: 'No reply came through — try again.' }, 502);
   }
   if (b.action === 'textnotes') {

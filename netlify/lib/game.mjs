@@ -1,5 +1,6 @@
 // Core game rules: dice, outcomes, random events, prompt building and parsing.
 // No network calls here, so everything is unit-testable.
+import { cut } from '../../public/emoji.js';
 import { readScene, maskQuotes } from './scene.mjs';
 import { noThink } from '../../public/textline.js';
 import { randomInt, createHmac, timingSafeEqual } from 'node:crypto';
@@ -186,7 +187,7 @@ export function verifyRoll(roll, sig, secret) {
   return a.length === b.length && timingSafeEqual(a, b);
 }
 
-const clip = (s, n) => String(s ?? '').slice(0, n);
+const clip = (s, n) => cut(s, n);
 export const estTokens = (s) => Math.ceil(String(s || '').length / 3.6);
 
 // ---------- romance & heat (adults only) ----------

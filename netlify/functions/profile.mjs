@@ -1,8 +1,9 @@
 // POST /api/profile — fill in a new character from a name and a rough idea: who they are, their look (image tags),
 // starting stats, a few sample lines, and an age only if the idea makes it clear.
+import { cut } from '../../public/emoji.js';
 import { json, verifyUser, naiJson, looseJson, env } from '../lib/common.mjs';
 
-const clip = (s, n) => String(s ?? '').slice(0, n);
+const clip = (s, n) => cut(s, n);
 export function cleanProfile(j = {}) {
   const stats = {};
   for (const [k, v] of Object.entries(j.stats || {}).slice(0, 8)) {

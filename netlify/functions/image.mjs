@@ -7,6 +7,7 @@
 // on, and source#/target#/mutual# action tags so people actually interact.
 // References (people's portraits) keep a face and outfit the same: for one person, or — V5, opt-in — two. Never in a
 // picture where anyone is undressed or anything sexual happens.
+import { cut } from '../../public/emoji.js';
 import { env, json, verifyUser, naiHeaders, firstFileFromZip, naiChat, replyText, trackerModel } from '../lib/common.mjs';
 import { stripThink, sceneLine } from '../lib/game.mjs';
 import { motionRequest, motionPrompt } from '../lib/motion.mjs';
@@ -57,7 +58,7 @@ export function dressFromOutfit(o) {
 }
 const styleOf = (k) => ART_STYLES[k] || ART_STYLES.anime;
 const MODELS = { v45: 'nai-diffusion-4-5-full', v5: 'nai-diffusion-5-full' };
-const clip = (s, n) => String(s ?? '').slice(0, n);
+const clip = (s, n) => cut(s, n);
 
 async function glm(system, user, maxTokens = 400, temperature = 0.5) {
   // picture planning waits behind the story itself (priority 0), so painting never holds up your next passage

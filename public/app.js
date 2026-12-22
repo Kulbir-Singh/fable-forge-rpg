@@ -4,6 +4,7 @@ import { normalizeImport, summarize, EXAMPLE, fillNames, lenientParse } from './
 import { mountBubbles } from './bubbles.js';
 import { scrubWords, revealing } from './wordfilter.js';
 import { icon, iconify, plainLabel } from './icons.js';
+import { cut, mend } from './emoji.js';
 import { noThink, isNarration, cleanThread, closing, replyPlan, replyDelay } from './textline.js';
 import { segmentSpeech, speechPlan, pickSeed, guessSex, SEED_POOLS, KOKORO, KOKORO_NARRATOR, kokoroLabel, pickKokoro, wav16 } from './voices.js';
 
@@ -4709,7 +4710,7 @@ async function maybeEventText({ force = false } = {}) {
         .filter(({ e, m }) => m?.from === 'them' && /\?/.test(m.text || '') && e.hungT !== m.t && n - (m.n ?? n) >= 3 && n - (m.n ?? n) <= 14);
       if (hung.length && (force || Math.random() < 0.5)) {
         const { e, m } = hung[0]; pick = e; hungT = m.t;
-        why = `${first(e)} texted ${S.char.name} "${m.text.slice(0, 140)}" a while ago and never got an answer. They text again: a nudge, a "hello??", a "nvm", something passive-aggressive, or acting like they don't care — whatever fits them`;
+        why = `${first(e)} texted ${S.char.name} "${cut(m.text, 140)}" a while ago and never got an answer. They text again: a nudge, a "hello??", a "nvm", something passive-aggressive, or acting like they don't care — whatever fits them`;
       }
     }
     if (!pick) {
@@ -4870,7 +4871,7 @@ async function receiveTexts(e, j, n) {
     await sleep(Math.max(450, Math.min(5200, 250 + r.length * 60)) * (0.75 + Math.random() * 0.5));
     if (!here()) return;
     await add({ from: 'them', text: r, t: Date.now(), n });
-    if (!isOpen()) S.notice = `📱 ${e.name.split(/\s+/)[0]}: “${r.slice(0, 80)}”`;
+    if (!isOpen()) S.notice = `📱 ${e.name.split(/\s+/)[0]}: “${cut(r, 80)}”`;
     setSh({ typing: false }); draw(); scrollThread();
     await sleep(Math.random() < 0.2 ? between([1500, 3200]) : between([200, 900])); // sometimes one more occurs to them
   }
@@ -4932,7 +4933,7 @@ async function sendText(pic = null) {
   const sh = S.sheet, e = npcs().find((x) => x.name === sh?.with);
   const text = (val('phonemsg') || '').trim(); if (!e || (!text && !pic)) return;
   if (pic && typeof pic.desc !== 'string') pic = null; // only a real picture, never a stray event
-  const n = narratorCount(), mine = { from: 'you', text: text.slice(0, 600), t: Date.now(), n, seen: false, ...(pic ? { photo: pic.desc.slice(0, 400), image: pic.image } : {}) };
+  const n = narratorCount(), mine = { from: 'you', text: cut(mend(text), 600), t: Date.now(), n, seen: false, ...(pic ? { photo: pic.desc.slice(0, 400), image: pic.image } : {}) };
   sh.status = 'sent'; sh.draft = '';
   { const box = document.getElementById('phonemsg'); if (box) { box.value = ''; box.dispatchEvent(new Event('input')); } }
   try {
@@ -5528,7 +5529,7 @@ function companionSheet() {
       h('button', { disabled: companionBusy, 'aria-label': 'Send to Iris', onclick: send }, '➤')),
     d.log.length ? h('div', { class: 'irislog' }, h('div', { class: 'small muted' }, 'What she’s said'),
       ...d.log.slice().reverse().map((x) => h('div', { class: `irisitem${x.verdict ? ' verdict' : ''}` },
-        x.you ? h('div', { class: 'small muted' }, `You: “${x.you}”`) : null,
+        x.you ? h('div', { class: 'small muted' }, h('span', {}, `You: “${x.you}”`)) : null,
         h('div', {}, h('span', { class: 'irisemo' }, MOOD_FACE[x.mood] || '✦'), ' ', x.grade ? h('span', { class: 'irisgrade' }, `Ch ${x.ch || ''} · ${x.grade}`) : null, ' ', x.line),
         x.verdict ? h('p', { class: 'small' }, x.verdict) : null,
         x.delta ? h('div', { class: 'small muted' }, Object.entries(x.delta).map(([k, v]) => `${v > 0 ? '▲' : '▼'} ${k} ${v > 0 ? '+' : ''}${v}`).join(' · ')) : null))) : null,
@@ -5642,7 +5643,7 @@ function phoneSheet() {
       people.length ? h('div', { class: 'contacts' }, ...people.map(({ x, last }) => h('button', { class: 'contact', onclick: () => openPhone(x.name) },
         face(x.name), h('div', { class: 'grow' }, h('div', { class: 'row' }, h('strong', {}, x.name), x.present ? h('span', { class: 'muted small' }, ' · here') : null,
           desireOn(x) && desireOf(x) >= 30 ? h('span', { class: 'heatnum small' }, ` 🌡️${desireOf(x)}`) : null),
-          h('div', { class: 'muted small clip1' }, last ? `${last.from === 'you' ? 'You: ' : ''}${last.voice ? '🎤 Voice message' : last.photo ? '📷 Photo' : last.text}` : 'No messages yet')),
+          h('div', { class: 'muted small clip1' }, last ? `${last.from === 'you' ? 'You: ' : ''}${last.voice ? '🎤 Voice message' : last.photo ? '📷 Photo' : ''}` : 'No messages yet', last && !last.voice && !last.photo ? h('span', {}, last.text) : null)),
         phoneUnread(x) ? h('span', { class: 'badge' }, String(phoneUnread(x))) : null)))
         : h('p', { class: 'muted' }, 'No one to text yet — characters appear here as you meet them.'),
       people.length ? paceChoice() : null,
@@ -6302,6 +6303,8 @@ function applyPrefs() {
 }
 
 let toastFor = null, toastTimer = null;
+// our own symbol in front becomes an icon; the words somebody typed keep their emoji
+const noticeParts = (n) => { const m = String(n).match(/^(📱\s*)([\s\S]*)$/u); return m ? [...iconify(m[1]), h('span', {}, m[2])] : iconify(n); };
 function syncToast() {
   let t = document.getElementById('toast');
   if (!t) { t = h('div', { id: 'toast', class: 'toast', role: 'status', onclick: () => {
@@ -6309,7 +6312,7 @@ function syncToast() {
     if (!t.dataset.full && t.scrollHeight > t.clientHeight + 4) { t.dataset.full = '1'; t.classList.add('full'); clearTimeout(toastTimer); return; }
     S.notice = ''; syncToast(); } }); document.body.append(t); }
   if (!S.notice) { t.className = 'toast'; toastFor = null; return; }
-  t.replaceChildren(h('span', {}, ...iconify(S.notice))); t.className = `toast show${toastFor === S.notice && t.dataset.full ? ' full' : ''}`;
+  t.replaceChildren(h('span', {}, ...noticeParts(S.notice))); t.className = `toast show${toastFor === S.notice && t.dataset.full ? ' full' : ''}`;
   if (toastFor !== S.notice) {
     toastFor = S.notice; clearTimeout(toastTimer); delete t.dataset.full; t.classList.remove('full');
     const shown = S.notice;

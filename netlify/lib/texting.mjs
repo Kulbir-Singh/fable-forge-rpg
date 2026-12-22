@@ -2,8 +2,9 @@
 // Writing and bookkeeping are separate jobs: the writer only sees a chat and types the next bubbles, one per line — no
 // data format to fill in, which is what made texts sound like answers to a form. What the chat changed (feelings, plans,
 // memories) is worked out afterwards by the bookkeeping model.
+import { cut, tidyEmoji, tapback, onlyEmoji } from '../../public/emoji.js';
 import { noThink } from '../../public/textline.js';
-const clip = (s, n) => String(s ?? '').trim().slice(0, n);
+const clip = (s, n) => cut(String(s ?? '').trim(), n);
 
 export const TAPBACKS = ['❤️', '😂', '👍', '👎', '‼️', '❓', '😮', '😢', '🔥'];
 
@@ -66,7 +67,7 @@ export function chatLog(thread, { name, you }) {
   for (const m of (Array.isArray(thread) ? thread : []).slice(-40)) {
     if (m.later && out.length) out.push('— later —');
     if (m.unsent) out.push(`(${name} typed "${clip(m.unsent, 200)}" and unsent it — ${you} never saw the words, only that a message was unsent)`);
-    else out.push(`${m.from === 'you' ? you : name}: ${clip(m.text, 400)}${m.react ? ` [${m.from === 'you' ? name : you} reacted ${clip(m.react, 4)}]` : ''}`);
+    else out.push(`${m.from === 'you' ? you : name}: ${clip(m.text, 400)}${m.react ? ` [${m.from === 'you' ? name : you} reacted ${clip(m.react, 16)}]` : ''}`);
   }
   return out.join('\n');
 }
@@ -90,14 +91,14 @@ export function writerRules({ name, you, style = '', shape = 'two', avoid = [], 
     'A: are you mad at me\nB: No.\nB: I\'m at work.\n\n' +
     'A: i got the job!!\nB: SHUT UP\nB: when do u start\nB: also ur buying dinner\n\n' +
     'A: did you eat\nB: cereal\nA: thats not dinner\nB: it was a big bowl\n\n' +
-    `On a line of its own, only when it truly fits (most replies have none, never more than one): [react ❤️] a tapback on ${you}'s last message (${TAPBACKS.join(' ')}) · [typing] ${first} starts, stops and starts again · [unsent: the words] something too honest, taken back · [busy] they answer much later · [read] they leave it on read and type nothing · [photo: what it shows, 8-25 words, who is in it] · [voice: the exact words, 1-3 sentences].`;
+    `On a line of its own, only when it truly fits (most replies have none, never more than one): [react ❤️] a tapback on ${you}'s last message, any one emoji (usually ${TAPBACKS.join(' ')}) · [typing] ${first} starts, stops and starts again · [unsent: the words] something too honest, taken back · [busy] they answer much later · [read] they leave it on read and type nothing · [photo: what it shows, 8-25 words, who is in it] · [voice: the exact words, 1-3 sentences].`;
 }
 
 // ---------- reading what came back ----------
 // Plain lines → { replies, react, unsent, hesitate, wait, photo, voice }
 export function parseChat(text, { name = '', you = '' } = {}) {
   const out = { replies: [] }, low = (x) => String(x || '').toLowerCase().split(/\s+/)[0];
-  const lines = noThink(text).replace(/```\w*/g, '').split(/\n+/).map((l) => l.trim()).filter(Boolean);
+  const lines = tidyEmoji(noThink(text)).replace(/```\w*/g, '').split(/\n+/).map((l) => l.trim()).filter(Boolean);
   for (let l of lines) {
     const pre = l.match(/^\**([\p{L} .'-]{1,40})\**:\s*/u);
     if (pre) {
@@ -105,13 +106,16 @@ export function parseChat(text, { name = '', you = '' } = {}) {
       if (who === 'you' || (you && who === low(you))) break; // it went on to write the other side: stop there
       if (who === 'b' || who === low(name) || String(pre[1]).toLowerCase() === name.toLowerCase()) l = l.slice(pre[0].length).trim();
     }
-    const tag = l.match(/^\[\s*(react|typing|unsent|busy|read|left on read|photo|voice)\b\s*:?\s*([\s\S]*?)\]?$/i);
-    if (tag) {
-      const k = tag[1].toLowerCase(), v = tag[2].trim().replace(/^["“]|["”]$/g, '');
-      if (k === 'react') out.react = v; else if (k === 'typing') out.hesitate = true; else if (k === 'busy') out.wait = 'busy';
-      else if (k === 'read' || k === 'left on read') out.wait = 'ignore'; else if (v) out[k] ??= v;
-      continue;
-    }
+    // [react 😂] and the others, on a line of their own or tacked onto a text
+    l = l.replace(/\[\s*(react(?:s|ed|ion)?|typing|unsent|busy|left on read|read|photo|voice)\b\s*:?\s*([^\[\]]*)(?:\]|$)/gi, (all, kind, val) => {
+      const k = kind.toLowerCase(), v = val.trim().replace(/^["“]|["”]$/g, '');
+      if (k.startsWith('react')) { const e = tapback(v); if (e) out.react ??= e; }
+      else if (k === 'typing' || k === 'busy' || k === 'read' || k === 'left on read') { if (v && all !== l) return all; if (k === 'typing') out.hesitate = true; else out.wait = k === 'busy' ? 'busy' : 'ignore'; }
+      else if (v) out[k] ??= v;
+      return ' ';
+    }).trim();
+    const boxed = l.match(/^([[(*])\s*(.+?)\s*[\])*]$/);
+    if (boxed && onlyEmoji(boxed[2])) { if (boxed[1] === '[') { out.react ??= tapback(boxed[2]); continue; } l = boxed[2]; } // "(😭)" is a 😭
     if (/^[—–-]{1,3}[^—–]*[—–-]{1,3}$/.test(l) || /^\(.*\)$/.test(l) || /^\[.*\]$/.test(l)) continue; // "— later —", (narration)
     l = l.replace(/^[-•]\s+/, '').trim();
     if (l) out.replies.push(l);
@@ -125,7 +129,7 @@ export function humanize(bubbles, { style = '', you = '' } = {}) {
   const careful = carefulTypist(style), first = String(you).split(/\s+/)[0], out = [];
   let named = false;
   for (let t of bubbles) {
-    t = String(t).replace(/\*[^*\n]{2,}\*/g, ' ').replace(/^["“](.*)["”]$/s, '$1').replace(/[‘’]/g, "'").replace(/[“”]/g, '"')
+    t = tidyEmoji(t).replace(/\*([^*\n]{2,})\*/g, (all, x) => (onlyEmoji(x) ? x : ' ')).replace(/^["“](.*)["”]$/s, '$1').replace(/[‘’]/g, "'").replace(/[“”]/g, '"')
       .replace(/\s*[—–]\s*/g, careful ? ', ' : ' ').replace(/;\s*/g, ', ').replace(/\s+/g, ' ').replace(/\s+,/g, ',').trim();
     if (first) { // saying your name in every text is the surest sign of a machine
       const re = new RegExp(`(?:^${first},?\\s+|,\\s*${first}(?=[.!?]*$))`, 'i');

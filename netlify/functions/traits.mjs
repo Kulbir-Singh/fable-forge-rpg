@@ -1,9 +1,10 @@
 // POST /api/traits — proposes protagonist traits that fit THIS story (genre, backstory, cast, what has happened),
 // mapping each new trait to the old one it replaces so earned progress carries over.
+import { cut } from '../../public/emoji.js';
 import { env, json, verifyUser, naiHeaders, naiChat, replyText } from '../lib/common.mjs';
 import { stripThink } from '../lib/game.mjs';
 
-const clip = (s, n) => String(s ?? '').slice(0, n);
+const clip = (s, n) => cut(s, n);
 
 function cleanTraits(raw, current = [], max = 7) {
   const names = new Map(current.map((t) => [String(t.name).toLowerCase(), t.name]));

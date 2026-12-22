@@ -2,10 +2,11 @@
 // Streams progress (so a long answer never times out) and ends with one cleaned-up result:
 // { title, genre, premise, storyline: [beats], opening, protagonist: { name, appearance, backstory }, authorsNote,
 //   characters: [{ name, age, role, text, imagePrompt, speech, stats }] }
+import { cut } from '../../public/emoji.js';
 import { env, json, verifyUser, naiHeaders, naiChat } from '../lib/common.mjs';
 import { cleanProfile } from './profile.mjs';
 
-const clip = (s, n) => String(s ?? '').trim().slice(0, n);
+const clip = (s, n) => cut(String(s ?? '').trim(), n);
 const list = (v) => (Array.isArray(v) ? v : String(v || '').split(/\n+/)).map((x) => clip(typeof x === 'string' ? x.replace(/^\s*(?:[-*•]|\d+[.)])\s*/, '') : '', 400)).filter(Boolean);
 
 export function parseLoose(raw) {

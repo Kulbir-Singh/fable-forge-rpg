@@ -106,7 +106,8 @@ async function naiChatNow(init, { waitMs = Number(env('NAI_BUSY_WAIT_MS', '20000
   let joined = false;
   try {
     const body = JSON.parse(init.body);
-    if (!body.stream) { body.stream = true; init = { ...init, body: JSON.stringify(body) }; joined = true; }
+    init = { ...init, body: init.body.replace(/(^|[^\\])((?:\\\\)*)\\ud[89a-f][0-9a-f]{2}/g, '$1$2') }; // half an emoji would get the whole request refused
+    if (!body.stream) { body.stream = true; init = { ...init, body: JSON.stringify(body).replace(/(^|[^\\])((?:\\\\)*)\\ud[89a-f][0-9a-f]{2}/g, '$1$2') }; joined = true; }
   } catch { /* not JSON: send as is */ }
   for (let attempt = 0; ; attempt++) {
     const res = await fetch(NAI_CHAT, init);

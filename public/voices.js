@@ -3,6 +3,7 @@
 
 // NovelAI TTS v2 voices come from text "seeds"; common first names reliably steer pitch and intonation
 // (NovelAI's docs: the seed "Maria" gives a feminine voice). Each character gets a distinct seed from a pool.
+import { noEmoji } from './emoji.js';
 export const SEED_POOLS = {
   f: ['Maria', 'Sophie', 'Emma', 'Olivia', 'Chloe', 'Hannah', 'Lily', 'Mia', 'Ava', 'Zoe', 'Clara', 'Ruby', 'Ivy', 'Nora'],
   m: ['James', 'Daniel', 'Michael', 'Ethan', 'Lucas', 'Henry', 'Owen', 'Jack', 'Leo', 'Adam', 'Victor', 'Hugo'],
@@ -100,7 +101,9 @@ export function speechPlan(segments, voiceOf, max = 900) {
   const plan = [];
   for (const s of segments) {
     const voice = voiceOf(s.who);
-    const sentences = s.text.match(/[^.!?…]+[.!?…]+["”’)]*\s*|[^.!?…]+$/g) || [s.text];
+    const words = /\p{Extended_Pictographic}|\p{RI}/u.test(s.text) ? noEmoji(s.text) : s.text; // emoji aren't read out
+    if (!/[\p{L}\p{N}]/u.test(words)) continue;
+    const sentences = words.match(/[^.!?…]+[.!?…]+["”’)]*\s*|[^.!?…]+$/g) || [words];
     let cur = '';
     const flush = () => { if (cur.trim()) plan.push({ text: cur.trim(), voice, who: s.who }); cur = ''; };
     for (const sen of sentences) {

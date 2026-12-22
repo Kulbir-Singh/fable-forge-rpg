@@ -1,13 +1,15 @@
 // 📱 What belongs in a text message, and when a chat is over. Used by the server (before a text is sent) and by the app
 // (so older messages that slipped through are neither shown nor read back to the model, which would copy them).
 
+import { mend, tidyEmoji, onlyEmoji } from './emoji.js';
+
 // ---------- the model's own scratch marks ----------
 // "<think>…</think>answer", an unclosed <think>, or a stray "</think>" with nothing before to match it
 export function noThink(text) {
   let t = String(text ?? '').replace(/<think(?:ing)?>[\s\S]*?<\/think(?:ing)?>/gi, '').replace(/<think(?:ing)?>[\s\S]*$/i, '');
   const at = t.search(/<\/think(?:ing)?>(?![\s\S]*<\/think(?:ing)?>)/i);
   if (at >= 0) { const after = t.slice(at).replace(/^<\/think(?:ing)?>/i, ''), before = t.slice(0, at); t = after.trim() ? after : before; }
-  return t.replace(/<\/?think(?:ing)?>/gi, '').replace(/<\|[^|>\n]{1,40}\|>/g, '').replace(/\s*\/no_?think\b/gi, '');
+  return mend(t).replace(/<\/?think(?:ing)?>/gi, '').replace(/<\|[^|>\n]{1,40}\|>/g, '').replace(/\s*\/no_?think\b/gi, '');
 }
 
 // ---------- story narration, which nobody types into a phone ----------
@@ -53,7 +55,7 @@ export function cleanThread(list, name = '') {
     const m = list[i], plain = (x) => x && x.from === 'them' && x.text && !x.photo && !x.voice && !x.unsent;
     if (!plain(m)) { out.push(m); i++; continue; }
     const run = []; while (plain(list[i]) && (list[i].n ?? 0) === (m.n ?? 0)) run.push(list[i++]);
-    const said = run.map((x) => { const text = /think|<\|/i.test(x.text) ? noThink(x.text).trim() : x.text; return text === x.text ? x : { ...x, text }; }).filter((x) => x.text);
+    const said = run.map((x) => { const text = /think|<\||[\uFFFD\uD800-\uDFFF\u2600-\u27BF]|:\w+:/i.test(x.text) ? tidyEmoji(noThink(x.text)).trim() : x.text; return text === x.text ? x : { ...x, text }; }).filter((x) => x.text);
     const keep = new Set(dropNarration(said.map((x) => x.text), name));
     out.push(...said.filter((x) => keep.has(x.text)));
   }
@@ -63,12 +65,11 @@ export function cleanThread(list, name = '') {
 // ---------- is there anything left to answer? ----------
 const BYE = /^(?:(?:ok(?:ay)?|k+|alright|fine|well|anyway|cool|thanks|lol|haha|yeah|love (?:you|u))[\s,.!]*)*(?:good ?night|g?night+(?: night)?|gn|sweet dreams|sleep well|bye+(?: bye)?|goodbye|cya|see (?:you|u|ya)\b.*|ttyl|talk (?:to (?:you|u) )?(?:later|soon|tomorrow)|later|laters|(?:i )?(?:gotta|got to|have to|g2g|need to) (?:go|run|sleep)\b.*|gtg|heading (?:out|to bed)\b.*|take care|good ?bye forever|leave me alone|don'?t (?:text|contact|message) me(?: again)?|we'?re done(?: here)?)[\s\p{P}\p{S}]*$/iu;
 const ACK = /^(?:(?:ok(?:ay|ie)?|k+|kay|alright|aight|fine|sure|cool|nice|great|good|perfect|sounds good|deal|got it|gotcha|will do|noted|understood|yep|yup|yeah|ya|yes|no|nope|nah|np|no problem|no worries|thanks?(?: (?:you|u))?|thx|ty|(?:you'?re|ur) welcome|yw|lo+l|lmf?ao+|ha(?:ha)+h?|he(?:he)+|aw+|true|fair(?: enough)?|same|whatever|i know|ik|bet|word|right)[\s\p{P}\p{S}]*)+$/iu;
-const ONLY_EMOJI = /^[\p{Extended_Pictographic}\p{Emoji_Modifier}\uFE0F\u200D\s.!]+$/u;
 export function closing(text) {
   const t = String(text || '').trim();
   if (!t || /\?/.test(t)) return '';
   if (BYE.test(t) && t.split(/\s+/).length <= 10) return 'bye';
-  return ONLY_EMOJI.test(t) || (ACK.test(t) && t.split(/\s+/).length <= 5) ? 'ack' : '';
+  return onlyEmoji(t.replace(/[.!]+/g, ' ')) || (ACK.test(t) && t.split(/\s+/).length <= 5) ? 'ack' : '';
 }
 const HEAVY = /\b(?:sorry|love|miss(?:ed)?|hate|hurt|scared|afraid|died|dead|hospital|help|need you|forgive|lied|cheat\w*|truth|serious)\b/i;
 // What they do with what you just sent: 'answer' it, 'bye' (one short sign-off), 'react' (a tapback and nothing more),

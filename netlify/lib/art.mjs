@@ -1,3 +1,4 @@
+import { cut } from '../../public/emoji.js';
 // Helpers for NovelAI V4.5/V5 multi-character prompts: captions, counts, shot plans → prompts.
 
 // "1girl, solo, adult woman, blonde hair" → { sex: 'girl', caption: 'girl, adult woman, blonde hair' }
@@ -24,7 +25,7 @@ export function countTags(sexes) {
   return ['girl', 'boy', 'other'].filter((k) => c[k]).map((k) => `${c[k]}${k}${c[k] > 1 ? 's' : ''}`).join(', ');
 }
 
-const clip = (s, n) => String(s ?? '').slice(0, n);
+const clip = (s, n) => cut(s, n);
 const tags = (s) => String(s || '').split(',').map((t) => t.trim()).filter(Boolean);
 // ---- tag cleanup: the planner writes near-tags ("smiling softly", "hand on his chest", "looking at Mindy"); NovelAI
 // only really knows danbooru tags ("gentle smile", "hand on another's chest", "looking at another"). Fix the common slips.

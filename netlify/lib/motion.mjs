@@ -2,9 +2,10 @@
 // what each person does, the one camera move, what the place does (rain, fire, crowd), how it sounds, and at most one
 // line that is really spoken in the passage. The picture is the clip's first frame, so looks are never described again:
 // video models follow a prompt best when it is only motion, camera and sound.
+import { cut } from '../../public/emoji.js';
 import { safeProse, naturalMoment, placePeople, cutUnsafe, characterCaption } from './art.mjs';
 
-const clip = (s, n) => String(s ?? '').replace(/\s+/g, ' ').trim().slice(0, n);
+const clip = (s, n) => cut(String(s ?? '').replace(/\s+/g, ' ').trim(), n);
 const UNDRESSED = ['underwear', 'topless', 'bottomless', 'towel', 'nude', 'covered'];
 export const CAMERAS = {
   auto: '', still: 'Completely still, locked in place', push: 'Slow, steady push-in toward the faces', pull: 'Slow pull-back revealing the whole place',

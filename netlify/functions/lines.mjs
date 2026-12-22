@@ -1,7 +1,8 @@
 // POST /api/lines — a few sample lines in a character's own voice (the narrator then writes them to match).
+import { cut } from '../../public/emoji.js';
 import { env, json, verifyUser, naiHeaders, naiChat } from '../lib/common.mjs';
 
-const clip = (s, n) => String(s ?? '').slice(0, n);
+const clip = (s, n) => cut(s, n);
 export function cleanLines(raw) {
   return String(raw || '').replace(/<think>[\s\S]*?<\/think>/gi, '').split(/\n+/)
     .map((l) => l.trim().replace(/^[-*•\d.)\s]+/, '').replace(/^[A-Z][\w .'-]{0,30}:\s*/, '').trim())

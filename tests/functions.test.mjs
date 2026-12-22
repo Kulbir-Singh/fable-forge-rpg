@@ -2008,7 +2008,7 @@ test('📱 texting first for a reason, small human touches, and 📌 plans made 
   assert.match(user, /Jake: hey \[Mindy Lee reacted ❤️\]/); assert.match(user, /\(Mindy Lee typed "miss u" and unsent it — Jake never saw the words/);
   // cleaning
   assert.deepEqual(cleanTextMemory({ react: '😂 lol', unsent: 'null', hesitate: 'false', plan: { what: 'none' } }), { react: '😂' });
-  assert.deepEqual(cleanTextMemory({ react: '🤡', plan: 'Jake brings the keys tomorrow' }), { plan: { what: 'Jake brings the keys tomorrow' } });
+  assert.deepEqual(cleanTextMemory({ react: '🤡', plan: 'Jake brings the keys tomorrow' }), { react: '🤡', plan: { what: 'Jake brings the keys tomorrow' } });
   assert.deepEqual(cleanTextMemory({ plan: { what: 'ok' } }), {}); // too thin to be a plan
   globalThis.textReply = null;
 });
@@ -2170,4 +2170,23 @@ test('📱 chats end: goodbyes and "ok" are not answered for ever, questions alw
   assert.deepEqual([...all({ said: 'ok', theirs: 'see you in court', hostile: true })], ['none']);
   assert.deepEqual([...all({ said: 'i got the job today, starting monday\nlol' , theirs: 'hey' })], ['answer']);
   assert.ok(replyDelay({ pace: 'quick', live: true, rand: () => 1 }) <= 4000); assert.ok(replyDelay({ pace: 'natural', live: true, rand: () => 0.5 }) >= 10000); assert.ok(replyDelay({ pace: 'slow', rand: () => 0 }) >= 300000);
+});
+
+test('😊 emoji: never cut in half, broken ones never shown or sent, tags with emoji understood, not read aloud', async () => {
+  const { mend, cut, tidyEmoji, tapback, onlyEmoji, noEmoji } = await import('../public/emoji.js');
+  const { parseChat, humanize } = await import('../netlify/lib/texting.mjs');
+  const { speechPlan } = await import('../public/voices.js');
+  assert.equal(mend('see u \u{1F30A}\uFFFD\uFFFD'), 'see u 🌊'); assert.equal(mend('ok \uD83D'), 'ok '); assert.equal(mend('🏃\u200D'), '🏃'); assert.equal(mend('क्\u200Dष 1️⃣ 👍🏽 🏃‍♀️ 🇺🇸 ❤️‍🔥'), 'क्\u200Dष 1️⃣ 👍🏽 🏃‍♀️ 🇺🇸 ❤️‍🔥');
+  for (let n = 1; n < 24; n++) { const c = cut('hi 🏃‍♀️ 👍🏽 🇺🇸 ❤️ yo 😭', n); assert.equal(c, mend(c), String(n)); assert.ok('hi 🏃‍♀️ 👍🏽 🇺🇸 ❤️ yo 😭'.startsWith(c)); assert.ok(!/\u200D$/.test(c)); }
+  assert.equal(tidyEmoji('love u ❤ :sob: at 9:30:15'), 'love u ❤️ 😭 at 9:30:15'); assert.equal(tapback('❤'), '❤️'); assert.equal(tapback('heart'), '❤️'); assert.equal(tapback('👩‍❤️‍👨 aw'), '👩‍❤️‍👨'); assert.ok(onlyEmoji('🇺🇸 👍🏽')); assert.ok(!onlyEmoji('9'));
+  const p = parseChat('[react ❤️] aww stop\n(😭)\nlol [typing]\n🔥 [photo: me at the beach]', { name: 'Mindy' });
+  assert.deepEqual(p, { replies: ['aww stop', '😭', 'lol', '🔥'], react: '❤️', hesitate: true, photo: 'me at the beach' });
+  assert.deepEqual(humanize(['*😂*', '*laughs* no']), ['😂', 'no']);
+  assert.deepEqual(speechPlan([{ text: '😂😂', who: 'Mindy' }, { text: 'Miss you ❤️ loser.', who: 'Mindy' }], () => 'v').map((x) => x.text), ['Miss you loser.']); assert.equal(noEmoji('a 😂 b'), 'a b');
+  // half an emoji never reaches NovelAI, and a reaction on its own is an answer
+  const { default: chapter } = await import('../netlify/functions/chapter.mjs');
+  globalThis.textReply = '[react 🥺]'; calls = [];
+  const j = await (await chapter(req('/api/chapter', 'good', { action: 'text', message: 'miss you \uD83D', protagonist: 'Jake', character: { name: 'Mindy Lee', textStyle: 'Loose typist.' } }))).json();
+  assert.deepEqual(j, { replies: [], react: '🥺', wait: 'ignore' }); assert.ok(calls.filter((c) => c.url.includes('chat/completions')).every((c) => !/\\ud8/i.test(c.opts.body)));
+  globalThis.textReply = null;
 });
