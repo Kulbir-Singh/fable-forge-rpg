@@ -2418,8 +2418,8 @@ async function imageApi(body) {
   const res = await fetch('/api/image', { method: 'POST', headers: authHeaders(), body: JSON.stringify({ model: imageModelNow(), artStyle: settings.artStyle, ...extra, ...body }) });
   const j = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error((j.error || `Error ${res.status}`) + (j.detail ? ` — ${j.detail}` : ''));
-  if (j.plan && body.kind !== 'portrait') rememberPlace(j.plan);
-  if (body.action === 'render') { afterRender(j); explainSfw(j); }
+  if (j.plan && body.kind !== 'portrait' && !body.pov) rememberPlace(j.plan);
+  if (body.action === 'render') { afterRender(j); if (!body.pov) explainSfw(j); }
   return j;
 }
 // Even with the wardrobe off, being out of their clothes always reaches the picture (the wardrobe setting is about outfits, not nudity).
@@ -5117,6 +5117,28 @@ function pickablePics(e) {
     return !!p && !p.sex && (p.people || []).every((x) => !x.dress || x.dress === 'dressed') && !revealing(storyPicDesc(i));
   }).slice(0, 30);
 }
+// 👀 What I see: a photo through your own eyes. You're behind the phone, so you're never in it; left empty, it's whatever
+// is in front of you in the story right now.
+const inFront = () => npcs().filter((l) => l.present);
+async function takeView() {
+  const sh = S.sheet, at = sh?.attach, e = npcs().find((x) => x.name === sh?.with); if (!at || !e || at.busy) return;
+  const desc = String(at.desc || '').trim(), who = at.who || [];
+  if (revealing(desc)) { at.err = 'Photos of other people stay fully clothed.'; return draw(); }
+  at.busy = true; at.err = ''; draw();
+  try {
+    const m = lastNarrator(), named = namedIn(desc).map((l) => l.name), names = [...new Set([...who, ...named])];
+    await Promise.all(npcs().filter((l) => names.includes(l.name)).map((l) => ensureNpcLook(l).catch(() => '')));
+    const { plan } = await imageApi({ action: 'plan', pov: true, nsfw: false, spicy: false, text: m?.text ? fillNames(m.text, S.char.name).slice(-1700) : '', character: heroInfo(), cast: castPayload(names), only: names, present: names,
+      moment: desc ? `${S.char.name} holds up their phone and photographs what is in front of them: ${desc}` : `${S.char.name} holds up their phone and photographs what is in front of them as the passage ends${names.length ? `: ${names.join(', ')}` : ': the place itself, nobody in it'}` });
+    const j = await imageApi({ action: 'render', kind: 'scene', pov: true, nsfw: false, spicy: false, plan, character: heroInfo(), cast: castPayload(names), ...(await refsFor((plan.people || []).map((x) => x.name)).catch(() => ({}))) });
+    const saved = await saveImage('scene', null, j.image);
+    picSpots(saved?.id, j.characters, [], { plan: j.plan || plan, seed: j.seed });
+    const seen = desc || String(plan.summary || plan.natural || plan.moment || '').replace(/\bthe viewer's\b/gi, `${S.char.name}'s`).replace(/\bthe viewer\b/gi, S.char.name).replace(/\s+/g, ' ').trim();
+    at.desc = seen.slice(0, 300);
+    at.preview = { image: saved.id, url: saved.url, desc: at.desc };
+  } catch (err) { at.err = `The picture didn’t come out: ${String(err.message || err).slice(0, 100)}`; }
+  finally { at.busy = false; draw(); }
+}
 async function takePhoto() {
   const sh = S.sheet, at = sh?.attach, e = npcs().find((x) => x.name === sh?.with);
   const desc = String(at?.desc || '').trim(); if (!e || !desc || at.busy) return;
@@ -5150,9 +5172,10 @@ async function sendPhoto() {
   if (!photoOk(e) && revealing(desc)) { at.err = `Pictures to ${e.name.split(/\s+/)[0]} stay fully clothed.`; return draw(); }
   try {
     let image = at.preview?.image || at.pick;
+    const seen = at.mode === 'view' ? `taken by ${S.char.name}, showing what they see (${S.char.name} is not in it): ${desc}` : desc;
     if (at.mode === 'device') { at.busy = true; draw(); image = (await saveImage('scene', null, at.device)).id; }
     sh.attach = null; draw();
-    await sendText({ desc, image });
+    await sendText({ desc: seen, image });
   } catch (err) { at.busy = false; fail(err); }
 }
 // ✨ Animate: WaveSpeedAI brings a story picture to life. The picture is sent to WaveSpeed — the one place a picture leaves
@@ -5601,10 +5624,11 @@ function attachPanel(e) {
   if (at.mode === 'menu') return h('div', { class: 'attach' }, h('div', { class: 'row' }, h('strong', { class: 'grow small' }, `Send ${first} a picture`), close),
     h('div', { class: 'attachopts' },
       h('button', { class: 'ghost', onclick: () => { sh.attach = { mode: 'take', desc: '' }; draw(); setTimeout(() => document.getElementById('photodesc')?.focus(), 40); } }, '📸 Take one of me'),
+      h('button', { class: 'ghost', onclick: () => { sh.attach = { mode: 'view', desc: '', who: inFront().filter((l) => l.name !== e.name).slice(0, 3).map((l) => l.name) }; draw(); } }, '👀 What I see'),
       h('button', { class: 'ghost', disabled: !pickablePics(e).length, onclick: () => { sh.attach = { mode: 'story', desc: '' }; draw(); } }, '🖼 From the story'),
       h('label', { class: 'btn ghost filebtn' }, '📁 From my phone',
         h('input', { type: 'file', accept: 'image/*', hidden: true, onchange: (ev) => { sh.attach = { mode: 'device', desc: '' }; uploadPhoto(ev.target); } }))));
-  const descBox = (ph) => h('textarea', { id: 'photodesc', rows: 2, maxlength: 400, value: at.desc || '', placeholder: ph,
+  const descBox = (ph) => h('textarea', { id: 'photodesc', rows: at.mode === 'view' ? 3 : 2, maxlength: 400, value: at.desc || '', placeholder: ph,
     oninput: (ev) => { at.desc = ev.target.value; }, onchange: (ev) => { at.desc = ev.target.value; } });
   const err = at.err ? h('p', { class: 'small err' }, at.err) : null;
   const hint = photoOk(e) ? null : h('p', { class: 'muted small' }, `Pictures to ${first} stay fully clothed.`);
@@ -5618,6 +5642,19 @@ function attachPanel(e) {
     return h('div', { class: 'attach' }, h('div', { class: 'row' }, back, h('strong', { class: 'grow small' }, '📸 What’s in the picture?'), close),
       descBox('e.g. a mirror selfie in my new red dress, wink'), hint, err,
       h('button', { disabled: !!at.busy, onclick: () => { at.desc = val('photodesc') || at.desc; if (!String(at.desc || '').trim()) { at.err = 'Say what’s in the picture first.'; return draw(); } takePhoto(); } }, at.busy ? '⏳ Taking the picture…' : '📸 Take it'));
+  }
+  if (at.mode === 'view') {
+    if (at.preview) return h('div', { class: 'attach' }, h('div', { class: 'row' }, h('strong', { class: 'grow small' }, '👀 What you see'), close),
+      h('img', { class: 'attachprev', src: at.preview.url, alt: at.preview.desc }),
+      h('label', { class: 'small block animlabel' }, `What’s in it (what ${first} sees)`, descBox('')), err, caption,
+      h('div', { class: 'row' }, h('button', { class: 'ghost small', disabled: !!at.busy, onclick: () => { at.desc = val('photodesc') || at.desc; at.preview = null; takeView(); } }, at.busy ? '⏳ Taking…' : '↻ Take another'), sendBtn()));
+    const people = inFront(), flip = (n) => { at.desc = val('photodesc') ?? at.desc; at.who = at.who.includes(n) ? at.who.filter((x) => x !== n) : [...at.who, n].slice(-3); draw(); };
+    return h('div', { class: 'attach' }, h('div', { class: 'row' }, back, h('strong', { class: 'grow small' }, '👀 A photo through your eyes'), close),
+      people.length ? h('div', { class: 'small muted' }, 'Who’s in the shot') : null,
+      people.length ? h('div', { class: 'chips' }, ...people.map((l) => h('button', { class: `chip pick${at.who.includes(l.name) ? ' on' : ''}`, 'aria-pressed': String(at.who.includes(l.name)), disabled: !!at.busy, onclick: () => flip(l.name) }, l.name.split(/\s+/)[0]))) : null,
+      descBox('What are you looking at? e.g. the view from the roof at night. Leave empty for what’s in front of you now.'),
+      h('p', { class: 'muted small' }, 'You’re holding the phone, so you’re not in the picture. Anyone you photograph stays fully clothed.'), err,
+      h('button', { disabled: !!at.busy, onclick: () => { at.desc = (val('photodesc') ?? at.desc ?? '').trim(); takeView(); } }, at.busy ? '⏳ Taking the picture…' : '📸 Take it'));
   }
   if (at.mode === 'story') {
     const pics = pickablePics(e);

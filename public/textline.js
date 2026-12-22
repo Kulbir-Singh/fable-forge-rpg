@@ -12,6 +12,20 @@ export function noThink(text) {
   return mend(t).replace(/<\/?think(?:ing)?>/gi, '').replace(/<\|[^|>\n]{1,40}\|>/g, '').replace(/\s*\/no_?think\b/gi, '');
 }
 
+// ---------- labels: the model filling in a form nobody asked for ----------
+// "Emotion: confused", "Trust: 6/10", "(Tone: cold)" are notes to itself; "Reply: on my way" is a text with a label on it
+const NOTE = '(?:current |inner |internal )?(?:emotions?|emotional state|mood|tone|feelings?|expression|facial expression|body language|demeanou?r|vibe|delivery|subtext|intent(?:ion)?|motivation|internal monologue|thoughts?|reasoning|reaction|action|context|character|typing style|style|shape)';
+const NOTE_LINE = new RegExp(`^[\\W_]*${NOTE}[*_]*\\s*[:=]\\s*.*$`, 'iu'), NOTE_TAIL = new RegExp(`\\s*[([*_]*\\b${NOTE}\\s*:\\s*[^:?!]{2,40}$`, 'iu');
+const SCORE = /^[\W_]*\p{L}[\p{L} _]{2,28}[*_]*\s*[:=]\s*[+\-−–]?\d{1,3}\s*(?:\/\s*\d{1,3}|%)?[\s*_.)\]]*$/u;
+const WRAP = /^[*_\s]*(?:reply|response|message|text(?: message)?|sms|output|bubble(?: \d)?|text \d|message \d|answer)[*_]*\s*:\s*[*_]*\s*/i;
+export function unlabel(line) {
+  const t = String(line ?? '');
+  if (NOTE_LINE.test(t) || (SCORE.test(t) && !/\b(?:room|apt|gate|flight|bus|code|pin|total|score|floor|table|seat|line|number|no|at|platform|unit|door|rent)\b/i.test(t))) return '';
+  // tacked onto the end of a real text, always with a capital: "back? Emotion: confused"
+  const m = t.match(NOTE_TAIL), cut = m && /\b\p{Lu}\p{Ll}+\s*:/u.test(m[0]) && /[.!?…)\]*_]$/.test(t.slice(0, m.index).trim()) ? t.slice(0, m.index) : t;
+  return cut.replace(WRAP, '').trim();
+}
+
 // ---------- story narration, which nobody types into a phone ----------
 const BODY = '(?:eyes|gaze|voice|lips?|lower lip|mouth|jaw|face|expression|shoulders?|fingers?|hands?|breath|breathing|chest|cheeks?|brow|hair|posture|knuckles)';
 const SPEAK = '(?:says?|said|whispers?|whispered|murmurs?|murmured|asks?|asked|mutters?|muttered|breathes?|snaps?|replies|replied|adds?|calls?|hisses?)';
@@ -55,7 +69,7 @@ export function cleanThread(list, name = '') {
     const m = list[i], plain = (x) => x && x.from === 'them' && x.text && !x.photo && !x.voice && !x.unsent;
     if (!plain(m)) { out.push(m); i++; continue; }
     const run = []; while (plain(list[i]) && (list[i].n ?? 0) === (m.n ?? 0)) run.push(list[i++]);
-    const said = run.map((x) => { const text = /think|<\||[\uFFFD\uD800-\uDFFF\u2600-\u27BF]|:\w+:/i.test(x.text) ? tidyEmoji(noThink(x.text)).trim() : x.text; return text === x.text ? x : { ...x, text }; }).filter((x) => x.text);
+    const said = run.map((x) => { const text = unlabel(/think|<\||[\uFFFD\uD800-\uDFFF\u2600-\u27BF]|:\w+:/i.test(x.text) ? tidyEmoji(noThink(x.text)).trim() : x.text); return text === x.text ? x : { ...x, text }; }).filter((x) => x.text);
     const keep = new Set(dropNarration(said.map((x) => x.text), name));
     out.push(...said.filter((x) => keep.has(x.text)));
   }

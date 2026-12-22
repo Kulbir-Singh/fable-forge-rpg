@@ -2211,3 +2211,30 @@ test('narrator notes without their brackets are still notes: used, and never sho
   // capitals that are story stay
   for (const t of ['The sign reads:\nSCENE: a locked room\nYou step back.', 'STOP: no entry.\nYou wait.', 'It was a moment: brief, bright.', 'The file says\nOPTIONS: none\nand nothing else.']) { assert.equal(parseSegment(t, [], []).narrative, t); assert.equal(cleanPassage(t), t); }
 });
+
+test('📱 labels the model writes for itself never become texts', async () => {
+  const { unlabel, cleanThread } = await import('../public/textline.js');
+  const { parseChat, humanize } = await import('../netlify/lib/texting.mjs');
+  for (const t of ['Emotion: confused', 'emotion: confused, a little hurt', '**Tone:** cold', '(Mood: playful)', '[Expression: smirk]', 'Inner thoughts: does he know?', 'Trust: 6/10', 'Hostility: +2', 'Body language: arms crossed', 'Typing style: lowercase']) assert.equal(unlabel(t), '', t);
+  assert.equal(unlabel('Reply: on my way'), 'on my way'); assert.equal(unlabel('**Message:** hey'), 'hey');
+  assert.equal(unlabel('I thought you said Isabel is back? Emotion: confused'), 'I thought you said Isabel is back?');
+  for (const t of ['time: 9pm', 'room: 204', 'note: bring cash', 'ok so: no', 'two options: yes or yes', 'omg the tone he used', 'he said and i quote: get out', 'https://a.b/c', 'Isabel: 1 me: 0', 'code: 4417', 'what a mood', 'she has 3 emotions: hungry, angry and bored']) assert.equal(unlabel(t), t, t);
+  assert.deepEqual(parseChat('I thought you said Isabel is back? Alex?\nEmotion: confused\nMaya: hello??', { name: 'Maya Reyes', you: 'Alex Stone' }).replies, ['I thought you said Isabel is back? Alex?', 'hello??']);
+  assert.deepEqual(humanize(['I thought you said Isabel is back? Alex?'], { you: 'Alex Stone' }), ['I thought you said Isabel is back?']);
+  assert.deepEqual(cleanThread([{ from: 'them', text: 'huh?', n: 1 }, { from: 'them', text: 'Emotion: confused', n: 1 }, { from: 'you', text: 'Emotion: confused', n: 1 }], 'Maya').map((m) => m.text), ['huh?', 'Emotion: confused']); // yours are never touched
+});
+
+test('👀 a photo through your eyes: you are never in it, others stay dressed, nobody at all is fine', async () => {
+  const { povPlan } = await import('../netlify/functions/image.mjs');
+  const plan = povPlan({ summary: 'Alex looks at Maya on the couch. You see her wave at you.', camera: 'selfie, upper body', people: [{ name: 'Alex Stone', does: 'x' }, { name: 'Maya Reyes', dress: 'nude', does: 'Maya waves at Alex.' }], sex: { act: 'x' }, lines: [{}] }, 'Alex Stone');
+  assert.deepEqual(plan.people, [{ name: 'Maya Reyes', dress: 'dressed', does: 'Maya waves at the viewer.' }]); assert.equal(plan.camera, 'pov, upper body'); assert.equal(plan.sex, undefined);
+  assert.equal(plan.summary, 'the viewer looks at Maya on the couch. the viewer see her wave at the viewer.');
+  for (const people of [[{ name: 'Alex Stone' }, { name: 'Maya Reyes', position: 'center', dress: 'nude', clothing: 'nude' }], [{ name: 'Alex Stone' }]]) {
+    calls = [];
+    const r = await image(req('/api/image', 'good', { action: 'render', kind: 'scene', pov: true, nsfw: true, spicy: true, model: 'v5', character: { name: 'Alex Stone' }, protagonist: 'Alex Stone', looks: { 'Alex Stone': 'boy, black hair' }, ages: { 'Maya Reyes': 22 },
+      cast: [{ name: 'Maya Reyes', imagePrompt: 'girl, red hair, green sweater', outfit: 'nude' }], plan: { setting: 'rooftop, night', camera: 'close-up', people, moment: 'Alex photographs the skyline' } }));
+    assert.equal(r.status, 200);
+    const body = JSON.parse(calls.find((c) => c.url.includes('generate-image')).opts.body), sent = JSON.stringify([body.input, body.parameters.v4_prompt]);
+    assert.match(sent, /pov/); assert.doesNotMatch(sent, /black hair|Alex|\bnude\b|nsfw/); assert.equal(/red hair/.test(sent), people.length > 1); if (people.length === 1) assert.match(sent, /no humans/);
+  }
+});

@@ -3,7 +3,7 @@
 // data format to fill in, which is what made texts sound like answers to a form. What the chat changed (feelings, plans,
 // memories) is worked out afterwards by the bookkeeping model.
 import { cut, tidyEmoji, tapback, onlyEmoji } from '../../public/emoji.js';
-import { noThink } from '../../public/textline.js';
+import { noThink, unlabel } from '../../public/textline.js';
 const clip = (s, n) => cut(String(s ?? '').trim(), n);
 
 export const TAPBACKS = ['❤️', '😂', '👍', '👎', '‼️', '❓', '😮', '😢', '🔥'];
@@ -75,7 +75,7 @@ export function chatLog(thread, { name, you }) {
 export function writerRules({ name, you, style = '', shape = 'two', avoid = [], adult = false }) {
   const first = name.split(/\s+/)[0];
   return `Write only what ${name} types next. One bubble per line. No names, no quotation marks, no narration, no *actions*, nothing typed by ${you}.\n` +
-    `This is a phone screen, not a scene: never write what ${name} or anyone does, looks like, feels or hears, never "she" or "${first}" for themselves, never "you" the way a story says it. ${first} is "I".\n\n` +
+    `Only the words themselves: no labels like "Emotion:" or "Tone:", no scores, no notes about the reply. This is a phone screen, not a scene: never write what ${name} or anyone does, looks like, feels or hears, never "she" or "${first}" for themselves, never "you" the way a story says it. ${first} is "I".\n\n` +
     `How ${name} types — keep to it exactly, the samples show the sound of it, never reuse their words:\n${clip(style, 1300) || `Fit it to who ${name} is: caps, punctuation, emoji, spelling and length all say something about them.`}\n\n` +
     `This reply: ${SHAPES[shape] || SHAPES.two}.${avoid.length ? ` Also: ${avoid.join('; ')}.` : ''}\n\n` +
     'What makes it a real person and not a chatbot:\n' +
@@ -100,6 +100,7 @@ export function parseChat(text, { name = '', you = '' } = {}) {
   const out = { replies: [] }, low = (x) => String(x || '').toLowerCase().split(/\s+/)[0];
   const lines = tidyEmoji(noThink(text)).replace(/```\w*/g, '').split(/\n+/).map((l) => l.trim()).filter(Boolean);
   for (let l of lines) {
+    l = unlabel(l); if (!l) continue; // "Emotion: confused" is a note to itself, not a text
     const pre = l.match(/^\**([\p{L} .'-]{1,40})\**:\s*/u);
     if (pre) {
       const who = low(pre[1]);
@@ -133,6 +134,7 @@ export function humanize(bubbles, { style = '', you = '' } = {}) {
       .replace(/\s*[—–]\s*/g, careful ? ', ' : ' ').replace(/;\s*/g, ', ').replace(/\s+/g, ' ').replace(/\s+,/g, ',').trim();
     if (first) { // saying your name in every text is the surest sign of a machine
       const re = new RegExp(`(?:^${first},?\\s+|,\\s*${first}(?=[.!?]*$))`, 'i');
+      t = t.replace(new RegExp(`([.!?])\\s+${first}[.!?]*$`, 'i'), '$1'); // "…is back? Alex?"
       if (re.test(t) && t.split(' ').length > 1) { if (named || !careful) t = t.replace(re, '').trim(); named = true; }
     }
     if (!t) continue;

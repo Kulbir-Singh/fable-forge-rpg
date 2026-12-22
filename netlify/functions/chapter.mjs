@@ -3,7 +3,7 @@
 import { cut, tapback } from '../../public/emoji.js';
 import { json, verifyUser, naiJson, looseJson, env, naiWrite } from '../lib/common.mjs';
 import { scrubWords, avoidInstruction, revealing } from '../../public/wordfilter.js';
-import { dropNarration, isNarration, spokenIn } from '../../public/textline.js';
+import { dropNarration, isNarration, spokenIn, unlabel } from '../../public/textline.js';
 import { TAPBACKS, stylePrompt, cleanStyle, pickTextShape, overused, chatLog, writerRules, parseChat, humanize, notesPrompt } from '../lib/texting.mjs';
 
 const clip = (s, n) => cut(String(s ?? '').trim(), n);
@@ -169,7 +169,7 @@ export function cleanTexts(j, { name = '', you = '' } = {}) {
   const low = (x) => String(x || '').toLowerCase().split(/\s+/)[0];
   const out = [];
   for (const x of raw) {
-    let t = String(x || '').trim().replace(/^["“]|["”]$/g, '').trim();
+    let t = String(x || '').split('\n').map(unlabel).filter(Boolean).join('\n').trim().replace(/^["“]|["”]$/g, '').trim();
     const pre = t.match(/^([\p{L} .'-]{1,40}):\s+/u);
     if (pre) {
       const who = low(pre[1]);
