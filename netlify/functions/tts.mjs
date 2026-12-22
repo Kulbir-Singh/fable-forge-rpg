@@ -1,6 +1,5 @@
 // POST /api/tts — reads a chunk of narration aloud with NovelAI's streamed TTS (v2).
 // The browser splits long passages into chunks of ≤ 900 characters and plays them in order.
-// NovelAI deprecated GET /ai/generate-voice; the POST form is used, with GET kept as a fallback.
 import { env, json, verifyUser } from '../lib/common.mjs';
 
 export default async (req) => {
@@ -14,17 +13,18 @@ export default async (req) => {
   const seed = String(voice || 'Aini').slice(0, 100);
   const auth = { authorization: `Bearer ${env('NOVELAI_API_KEY')}` };
 
-  let res = await fetch('https://api.novelai.net/ai/generate-voice', {
-    method: 'POST', headers: { ...auth, 'content-type': 'application/json', accept: 'audio/mpeg, audio/webm, */*' },
-    body: JSON.stringify({ text: clean, seed, voice: -1, opus: false, version: 'v2' }),
+  // NovelAI moved its voices to the text server and switched the old address off on 2026-11-20
+  const speak = (body) => fetch('https://text.novelai.net/ai/generate-voice', {
+    method: 'POST', headers: { ...auth, 'content-type': 'application/json', accept: 'audio/mpeg, audio/webm, */*' }, body: JSON.stringify(body),
   });
-  if (res.status === 404 || res.status === 405) { // older API without the POST form
-    const qs = new URLSearchParams({ text: clean, voice: '-1', seed, opus: 'false', version: 'v2' });
-    res = await fetch(`https://api.novelai.net/ai/generate-voice?${qs}`, { headers: auth });
-  }
+  let res = await speak({ text: clean, seed, voice: -1, opus: false, version: 'v2' });
+  if (res.status === 429 || res.status === 503) { await new Promise((r) => setTimeout(r, 900)); res = await speak({ text: clean, seed, voice: -1, opus: false, version: 'v2' }); }
   const type = res.headers.get('content-type') || '';
   if (!res.ok || /json|text\/plain|text\/html/i.test(type)) {
-    return json({ error: `NovelAI voice error ${res.status}`, detail: (await res.text()).slice(0, 300) }, 502);
+    const raw = (await res.text()).slice(0, 400);
+    let why = ''; try { why = String(JSON.parse(raw).message || ''); } catch { why = /</.test(raw) ? '' : raw; }
+    console.error(`[tts] ${res.status}: ${raw}`);
+    return json({ error: `NovelAI’s voice didn’t come through (${res.status})${why ? `: ${why.slice(0, 160)}` : ''}`, detail: raw.slice(0, 300) }, 502);
   }
   return new Response(res.body, { headers: { 'content-type': type || 'audio/mpeg', 'cache-control': 'no-store' } });
 };

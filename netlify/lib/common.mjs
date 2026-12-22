@@ -162,6 +162,27 @@ export async function naiJson({ system, user, maxTokens = 900, temperature = 0.7
   return { error: 'garbled' };
 }
 
+// Ask for plain words from the writer; if Xialong isn't available, or nothing comes back, GLM writes them.
+export async function naiWrite({ system, user, maxTokens = 260, temperature = 0.9, tag = 'write', writer = null, penalties = null }) {
+  const t0 = Date.now();
+  let model = writerModel(writer), pen = penalties;
+  for (let attempt = 0; attempt < 4; attempt++) {
+    if (attempt && Date.now() - t0 > 14000) break;
+    const res = await naiChat({ method: 'POST', headers: naiHeaders(), body: JSON.stringify({ model, temperature, max_tokens: maxTokens, ...(pen || {}),
+      messages: [{ role: 'system', content: system }, { role: 'user', content: user }] }) }, { tag, priority: 2 });
+    if (!res.ok) {
+      const detail = (await res.text().catch(() => '')).slice(0, 300);
+      if (pen && (res.status === 400 || res.status === 422)) { pen = null; continue; }
+      if (model !== trackerModel() && writerRefused(res.status)) { restWriter(); model = trackerModel(); pen = penalties; continue; }
+      return { error: `NovelAI error ${res.status}`, detail };
+    }
+    const text = replyText(await res.json().catch(() => null));
+    if (text) return { value: text };
+    model = trackerModel();
+  }
+  return { error: 'garbled' };
+}
+
 // The outermost {...} in a reply (tolerates ```json fences and a trailing comma).
 export function looseJson(t) {
   const s = String(t || '').replace(/```(?:json)?/gi, '');

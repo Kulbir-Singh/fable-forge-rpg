@@ -1,0 +1,152 @@
+// 📱 Texts that read like a person typed them.
+// Writing and bookkeeping are separate jobs: the writer only sees a chat and types the next bubbles, one per line — no
+// data format to fill in, which is what made texts sound like answers to a form. What the chat changed (feelings, plans,
+// memories) is worked out afterwards by the bookkeeping model.
+const clip = (s, n) => String(s ?? '').trim().slice(0, n);
+
+export const TAPBACKS = ['❤️', '😂', '👍', '👎', '‼️', '❓', '😮', '😢', '🔥'];
+
+// ---------- how this person texts: worked out once, kept from then on ----------
+export function stylePrompt({ name, about = '', speech = '', traits = '', age = '', genre = '' }) {
+  return { system: `You work out how one specific person types on their phone. Real people differ wildly: some never capitalise, some use full stops like a weapon, some send six bubbles for one thought, some answer in one word, some can't spell, some still sign off properly. Pick habits that fit THIS person's age, job, temper and confidence — not a generic flirty or bubbly texter, and not a caricature. Only a few people use many emoji.\n` +
+      'Reply with JSON only: {"typist": "loose" or "careful", "caps": "", "punctuation": "", "emoji": "none, or which one or two and how rarely", "slang": "the actual abbreviations they use, or none", "length": "typical bubble length and how many in a row", "when upset": "how their texting changes", "when happy": "how it changes", "habits": "two small odd habits that are only theirs", ' +
+      '"samples": ["six short everyday texts to different people — errands, plans, complaints, a joke — exactly as they would type them"]}',
+    user: `${name}${age ? `, ${age}` : ''}${genre ? ` (story: ${genre})` : ''}\nWho they are: ${about || '(little known)'}${speech ? `\nHow they talk out loud: ${speech}` : ''}${traits ? `\nTraits (0-20): ${traits}` : ''}\n\nJSON: /nothink` };
+}
+export function cleanStyle(j) {
+  if (!j || typeof j !== 'object') return '';
+  const s1 = (k, n = 110) => clip(String(j[k] || '').replace(/\s+/g, ' ').trim().replace(/\.$/, ''), n);
+  const parts = [['caps', s1('caps')], ['punctuation', s1('punctuation')], ['emoji', s1('emoji')], ['slang', s1('slang')], ['length', s1('length')], ['when upset', s1('when upset')], ['when happy', s1('when happy')], ['habits', s1('habits', 160)]].filter(([, v]) => v);
+  const samples = (Array.isArray(j.samples) ? j.samples : []).map((x) => clip(String(x).replace(/\s+/g, ' ').trim(), 90)).filter(Boolean).slice(0, 6);
+  if (parts.length < 3) return '';
+  return clip(`${/careful/i.test(j.typist) ? 'Careful' : 'Loose'} typist. ${parts.map(([k, v]) => `${k}: ${v}`).join('; ')}.${samples.length ? ` Sounds like: ${samples.map((x) => `“${x}”`).join(' ')}` : ''}`, 1300);
+}
+export const carefulTypist = (style) => /^careful/i.test(String(style || '')) || /\b(?:proper|perfect|correct|full) (?:punctuation|grammar|sentences)\b/i.test(String(style || ''));
+
+// ---------- what this reply is like: people don't answer at the same length every time ----------
+const SHAPES = {
+  one: 'one bubble, a few words',
+  two: 'two short bubbles',
+  burst: 'three or four tiny bubbles, a thought broken up as it comes',
+  side: 'a quick answer to only one part of it, then something of their own that has nothing to do with it',
+  flat: 'one plain, low-effort bubble — they are half paying attention',
+  long: 'one longer bubble, typed in one go, maybe with a short one after it',
+  real: 'this one matters: they actually answer it, in their own way — two to four bubbles, no speech',
+};
+const HEAVY = /\b(?:sorry|love|miss(?:ed)? you|hate|hurt|scared|afraid|cry(?:ing)?|died|dead|hospital|break ?up|broke up|why (?:did|didn'?t|are|won'?t) (?:you|u)|talk about|need you|forgive|lied|cheat\w*|truth|serious|i can'?t do this)\b/i;
+export function pickTextShape({ said = '', photo = false, initiate = false, rand = Math.random } = {}) {
+  const words = String(said).trim().split(/\s+/).filter(Boolean).length;
+  const w = initiate ? { one: 4, two: 4, burst: 2 }
+    : HEAVY.test(said) || words > 28 ? { real: 7, long: 2, one: 1 }
+      : photo ? { two: 4, burst: 3, one: 2 }
+        : words <= 3 ? { one: 5, flat: 2, two: 3, side: 1 }
+          : { two: 4, one: 3, burst: 2, side: 2, long: 1, flat: 1 };
+  let r = rand() * Object.values(w).reduce((a, b) => a + b, 0);
+  for (const [k, v] of Object.entries(w)) { r -= v; if (r < 0) return k; }
+  return 'two';
+}
+const EMOJI = /\p{Extended_Pictographic}/u;
+// what they've been doing too much of lately, so the next reply doesn't do it again
+export function overused(theirs = []) {
+  const last = theirs.slice(-8), out = [];
+  if (last.slice(-3).filter((t) => /\?\s*\p{Extended_Pictographic}*\s*$/u.test(t)).length >= 2) out.push("don't end on a question this time");
+  if (last.length >= 3 && last.slice(-3).every((t) => EMOJI.test(t))) out.push('no emoji this time');
+  const starts = last.map((t) => (t.toLowerCase().match(/[\p{L}']+/u) || [''])[0]).filter(Boolean);
+  const again = [...new Set(starts.filter((x, i) => starts.indexOf(x) !== i))].slice(0, 4);
+  if (again.length) out.push(`don't start a bubble with ${again.map((x) => `"${x}"`).join(' or ')}`);
+  return out;
+}
+
+// ---------- the chat as they see it ----------
+export function chatLog(thread, { name, you }) {
+  const out = [];
+  for (const m of (Array.isArray(thread) ? thread : []).slice(-40)) {
+    if (m.later && out.length) out.push('— later —');
+    if (m.unsent) out.push(`(${name} typed "${clip(m.unsent, 200)}" and unsent it — ${you} never saw the words, only that a message was unsent)`);
+    else out.push(`${m.from === 'you' ? you : name}: ${clip(m.text, 400)}${m.react ? ` [${m.from === 'you' ? name : you} reacted ${clip(m.react, 4)}]` : ''}`);
+  }
+  return out.join('\n');
+}
+
+export function writerRules({ name, you, style = '', shape = 'two', avoid = [], adult = false }) {
+  const first = name.split(/\s+/)[0];
+  return `Write only what ${name} types next. One bubble per line. No names, no quotation marks, no narration, no *actions*, nothing typed by ${you}.\n\n` +
+    `How ${name} types — keep to it exactly, the samples show the sound of it, never reuse their words:\n${clip(style, 1300) || `Fit it to who ${name} is: caps, punctuation, emoji, spelling and length all say something about them.`}\n\n` +
+    `This reply: ${SHAPES[shape] || SHAPES.two}.${avoid.length ? ` Also: ${avoid.join('; ')}.` : ''}\n\n` +
+    'What makes it a real person and not a chatbot:\n' +
+    `- They don't cover everything. They pick up the bit that matters to them and let the rest go by.\n` +
+    `- They never repeat back what ${you} just said, never sum up, never explain their feelings in a tidy sentence. They say less than they mean and it shows anyway.\n` +
+    `- They aren't there to keep ${you} entertained. They can be busy, bored, short, in a mood, wrong, or talking about their own day — something small and specific from it, not "just chilling".\n` +
+    `- No default flirting, no compliment-then-question, no clever closing line. Skip the stock lines ("careful", "is that so", "you wish", "don't get used to it", "trouble", "smooth").\n` +
+    `- They don't use ${you}'s name. They don't ask a question every time. "ok", "k", "yeah no" and silence are answers too.\n` +
+    `- The mood carries over from earlier in the chat and from the last time they saw each other; nobody resets to cheerful.${adult ? '' : ' Keep it non-romantic and non-sexual.'}\n\n` +
+    'Other people\'s chats, only to show how real ones move:\n' +
+    'A: how was the exam\nB: dont\nB: ok it was fine\nB: question 4 can go to hell tho\n\n' +
+    'A: are you mad at me\nB: No.\nB: I\'m at work.\n\n' +
+    'A: i got the job!!\nB: SHUT UP\nB: when do u start\nB: also ur buying dinner\n\n' +
+    'A: did you eat\nB: cereal\nA: thats not dinner\nB: it was a big bowl\n\n' +
+    `On a line of its own, only when it truly fits (most replies have none, never more than one): [react ❤️] a tapback on ${you}'s last message (${TAPBACKS.join(' ')}) · [typing] ${first} starts, stops and starts again · [unsent: the words] something too honest, taken back · [busy] they answer much later · [read] they leave it on read and type nothing · [photo: what it shows, 8-25 words, who is in it] · [voice: the exact words, 1-3 sentences].`;
+}
+
+// ---------- reading what came back ----------
+// Plain lines → { replies, react, unsent, hesitate, wait, photo, voice }
+export function parseChat(text, { name = '', you = '' } = {}) {
+  const out = { replies: [] }, low = (x) => String(x || '').toLowerCase().split(/\s+/)[0];
+  const lines = String(text || '').replace(/<think>[\s\S]*?(?:<\/think>|$)/gi, '').replace(/```\w*/g, '').split(/\n+/).map((l) => l.trim()).filter(Boolean);
+  for (let l of lines) {
+    const pre = l.match(/^\**([\p{L} .'-]{1,40})\**:\s*/u);
+    if (pre) {
+      const who = low(pre[1]);
+      if (who === 'you' || (you && who === low(you))) break; // it went on to write the other side: stop there
+      if (who === 'b' || who === low(name) || String(pre[1]).toLowerCase() === name.toLowerCase()) l = l.slice(pre[0].length).trim();
+    }
+    const tag = l.match(/^\[\s*(react|typing|unsent|busy|read|left on read|photo|voice)\b\s*:?\s*([\s\S]*?)\]?$/i);
+    if (tag) {
+      const k = tag[1].toLowerCase(), v = tag[2].trim().replace(/^["“]|["”]$/g, '');
+      if (k === 'react') out.react = v; else if (k === 'typing') out.hesitate = true; else if (k === 'busy') out.wait = 'busy';
+      else if (k === 'read' || k === 'left on read') out.wait = 'ignore'; else if (v) out[k] ??= v;
+      continue;
+    }
+    if (/^[—–-]{1,3}[^—–]*[—–-]{1,3}$/.test(l) || /^\(.*\)$/.test(l) || /^\[.*\]$/.test(l)) continue; // "— later —", (narration)
+    l = l.replace(/^[-•]\s+/, '').trim();
+    if (l) out.replies.push(l);
+  }
+  if (out.replies.length || out.photo || out.voice) { if (out.wait === 'ignore') delete out.wait; }
+  return out;
+}
+
+// The last pass: things nobody types on a phone.
+export function humanize(bubbles, { style = '', you = '' } = {}) {
+  const careful = carefulTypist(style), first = String(you).split(/\s+/)[0], out = [];
+  let named = false;
+  for (let t of bubbles) {
+    t = String(t).replace(/\*[^*\n]{2,}\*/g, ' ').replace(/^["“](.*)["”]$/s, '$1').replace(/[‘’]/g, "'").replace(/[“”]/g, '"')
+      .replace(/\s*[—–]\s*/g, careful ? ', ' : ' ').replace(/;\s*/g, ', ').replace(/\s+/g, ' ').replace(/\s+,/g, ',').trim();
+    if (first) { // saying your name in every text is the surest sign of a machine
+      const re = new RegExp(`(?:^${first},?\\s+|,\\s*${first}(?=[.!?]*$))`, 'i');
+      if (re.test(t) && t.split(' ').length > 1) { if (named || !careful) t = t.replace(re, '').trim(); named = true; }
+    }
+    if (!t) continue;
+    let parts = [t];
+    if (!careful && t.length > 150) { // a speech becomes a few bubbles
+      parts = []; for (const x of t.match(/[^.!?]+[.!?]*\s*/g) || [t]) { if (parts.length && (parts.at(-1) + x).length <= 90) parts[parts.length - 1] += x; else parts.push(x); }
+    }
+    for (let p of parts) {
+      p = p.trim();
+      // one finished thought doesn't get a full stop — but "No." and "Fine." keep theirs, that's the point of them
+      if (!careful && p.split(/\s+/).length > 2 && /[^.]\.$/.test(p) && !/[.!?]\s/.test(p)) p = p.slice(0, -1);
+      if (p && p !== out.at(-1)) out.push(p); // "wait" then "WAIT" is fine; the same thing twice isn't
+    }
+  }
+  return out.slice(0, 6);
+}
+
+// ---------- afterwards: what the chat changed ----------
+export function notesPrompt({ name, you, thread, stats = [], traits = [] }) {
+  return { system: `You keep notes on a text chat between ${name} and ${you} in an interactive story. Look ONLY at the newest messages (after the line of dashes) and note what they changed. Most small talk changes nothing.\n` +
+      `Reply with JSON only: {"moment": null or "ONE short past-tense line worth remembering for the story, naming both (a plan made, a promise, a confession, a fight, a secret, a photo sent and how it landed)", ` +
+      `"shift": {} or {"stat": -2..2} — how it changed how ${name} feels about ${you} (use the stat names given, at most 3; 2 only for something big), ` +
+      `"you": {} or {"Trait": 1 or -1} — only if ${you} clearly showed a trait in what they wrote (use the trait names given, at most 2), ` +
+      `"plan": null or {"what": "the arrangement, 4-16 words, who does what (e.g. ${you} meets ${name.split(/\s+/)[0]} at the pier)", "when": "e.g. 9 tonight, tomorrow after class — or \\"\\""} — only when BOTH clearly agreed on something concrete that should happen in the story}`,
+    user: `${stats.length ? `${name}'s feelings toward ${you} (0-10): ${stats.map(([k, v]) => `${k} ${v}`).join(', ')}\n` : ''}${traits.length ? `${you}'s traits: ${traits.join(', ')}\n` : ''}\nThe chat:\n${thread}\n\nJSON: /nothink` };
+}

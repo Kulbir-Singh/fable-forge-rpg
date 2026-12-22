@@ -942,3 +942,10 @@ button.working { position: relative; overflow: hidden; } button.working::after {
 #action { field-sizing: content; max-height: 140px; }
 .scroller { overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
 @media (prefers-reduced-motion: reduce) { .press:not(:disabled) { transform: none; } .artph::before, button.working::after, .sheet.arrive, .overlay.arrive, .irisorb.busy, .castpill.h4 { animation: none !important; } }
+
+/* ---------- texts: grouped like a phone does it ---------- */
+.phonethread { gap: 8px; } .phonethread .txt.more { margin-bottom: -5px; }
+.txt.me.more { border-bottom-right-radius: 18px; } .txt.them.more { border-bottom-left-radius: 18px; }
+.txt.me.more + .txt.me { border-top-right-radius: 7px; } .txt.them.more + .txt.them { border-top-left-radius: 7px; }
+.phonethread .txt + .txt.them, .phonethread .txt.me + .txt.me { margin-top: 0; }
+.txtlater { align-self: center; font-size: .74rem; color: var(--muted); padding: 8px 0 2px; }
