@@ -1,5 +1,6 @@
 // Shared helpers for the Netlify functions.
 import { createHash } from 'node:crypto';
+import { noThink } from '../../public/textline.js';
 import zlib from 'node:zlib';
 
 export const env = (k, d = '') => (globalThis.Netlify?.env?.get(k) ?? process.env[k] ?? d);
@@ -122,11 +123,11 @@ async function naiChatNow(init, { waitMs = Number(env('NAI_BUSY_WAIT_MS', '20000
 // The text of a (non-streaming) chat reply. GLM sometimes "thinks" first — in <think>…</think> or a separate
 // reasoning field — and can run out of room before answering. Prefer the answer; if it's empty, fall back to the
 // last thing it drafted while thinking (often the JSON itself).
-export function replyText(j) {
+export function replyText(j, { thoughts = true } = {}) {
   const m = j?.choices?.[0]?.message || {}, c = j?.choices?.[0] || {};
   const content = String(m.content ?? c.text ?? '');
-  const answer = content.replace(/<think>[\s\S]*?<\/think>/gi, '').replace(/<think>[\s\S]*$/i, '').trim();
-  if (answer) return answer;
+  const answer = noThink(content).trim();
+  if (answer || !thoughts) return answer; // when it's words people will read, its thinking is never a stand-in
   const thought = [m.reasoning_content, m.reasoning, (content.match(/<think>([\s\S]*?)(?:<\/think>|$)/i) || [])[1]].filter(Boolean).join('\n');
   return thought.trim();
 }
@@ -176,7 +177,7 @@ export async function naiWrite({ system, user, maxTokens = 260, temperature = 0.
       if (model !== trackerModel() && writerRefused(res.status)) { restWriter(); model = trackerModel(); pen = penalties; continue; }
       return { error: `NovelAI error ${res.status}`, detail };
     }
-    const text = replyText(await res.json().catch(() => null));
+    const text = replyText(await res.json().catch(() => null), { thoughts: false });
     if (text) return { value: text };
     model = trackerModel();
   }

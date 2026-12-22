@@ -2,6 +2,7 @@
 // Writing and bookkeeping are separate jobs: the writer only sees a chat and types the next bubbles, one per line — no
 // data format to fill in, which is what made texts sound like answers to a form. What the chat changed (feelings, plans,
 // memories) is worked out afterwards by the bookkeeping model.
+import { noThink } from '../../public/textline.js';
 const clip = (s, n) => String(s ?? '').trim().slice(0, n);
 
 export const TAPBACKS = ['❤️', '😂', '👍', '👎', '‼️', '❓', '😮', '😢', '🔥'];
@@ -31,10 +32,12 @@ const SHAPES = {
   side: 'a quick answer to only one part of it, then something of their own that has nothing to do with it',
   flat: 'one plain, low-effort bubble — they are half paying attention',
   long: 'one longer bubble, typed in one go, maybe with a short one after it',
+  bye: 'one short sign-off, the way they say bye — no question, no new subject, nothing that needs an answer',
   real: 'this one matters: they actually answer it, in their own way — two to four bubbles, no speech',
 };
 const HEAVY = /\b(?:sorry|love|miss(?:ed)? you|hate|hurt|scared|afraid|cry(?:ing)?|died|dead|hospital|break ?up|broke up|why (?:did|didn'?t|are|won'?t) (?:you|u)|talk about|need you|forgive|lied|cheat\w*|truth|serious|i can'?t do this)\b/i;
-export function pickTextShape({ said = '', photo = false, initiate = false, rand = Math.random } = {}) {
+export function pickTextShape({ said = '', photo = false, initiate = false, ending = false, rand = Math.random } = {}) {
+  if (ending) return 'bye';
   const words = String(said).trim().split(/\s+/).filter(Boolean).length;
   const w = initiate ? { one: 4, two: 4, burst: 2 }
     : HEAVY.test(said) || words > 28 ? { real: 7, long: 2, one: 1 }
@@ -70,7 +73,8 @@ export function chatLog(thread, { name, you }) {
 
 export function writerRules({ name, you, style = '', shape = 'two', avoid = [], adult = false }) {
   const first = name.split(/\s+/)[0];
-  return `Write only what ${name} types next. One bubble per line. No names, no quotation marks, no narration, no *actions*, nothing typed by ${you}.\n\n` +
+  return `Write only what ${name} types next. One bubble per line. No names, no quotation marks, no narration, no *actions*, nothing typed by ${you}.\n` +
+    `This is a phone screen, not a scene: never write what ${name} or anyone does, looks like, feels or hears, never "she" or "${first}" for themselves, never "you" the way a story says it. ${first} is "I".\n\n` +
     `How ${name} types — keep to it exactly, the samples show the sound of it, never reuse their words:\n${clip(style, 1300) || `Fit it to who ${name} is: caps, punctuation, emoji, spelling and length all say something about them.`}\n\n` +
     `This reply: ${SHAPES[shape] || SHAPES.two}.${avoid.length ? ` Also: ${avoid.join('; ')}.` : ''}\n\n` +
     'What makes it a real person and not a chatbot:\n' +
@@ -79,6 +83,7 @@ export function writerRules({ name, you, style = '', shape = 'two', avoid = [], 
     `- They aren't there to keep ${you} entertained. They can be busy, bored, short, in a mood, wrong, or talking about their own day — something small and specific from it, not "just chilling".\n` +
     `- No default flirting, no compliment-then-question, no clever closing line. Skip the stock lines ("careful", "is that so", "you wish", "don't get used to it", "trouble", "smooth").\n` +
     `- They don't use ${you}'s name. They don't ask a question every time. "ok", "k", "yeah no" and silence are answers too.\n` +
+    `- Chats end. When this one has run its course they let it: a last short word, or [read]. They don't start a new subject or ask something just to keep it going.\n` +
     `- The mood carries over from earlier in the chat and from the last time they saw each other; nobody resets to cheerful.${adult ? '' : ' Keep it non-romantic and non-sexual.'}\n\n` +
     'Other people\'s chats, only to show how real ones move:\n' +
     'A: how was the exam\nB: dont\nB: ok it was fine\nB: question 4 can go to hell tho\n\n' +
@@ -92,7 +97,7 @@ export function writerRules({ name, you, style = '', shape = 'two', avoid = [], 
 // Plain lines → { replies, react, unsent, hesitate, wait, photo, voice }
 export function parseChat(text, { name = '', you = '' } = {}) {
   const out = { replies: [] }, low = (x) => String(x || '').toLowerCase().split(/\s+/)[0];
-  const lines = String(text || '').replace(/<think>[\s\S]*?(?:<\/think>|$)/gi, '').replace(/```\w*/g, '').split(/\n+/).map((l) => l.trim()).filter(Boolean);
+  const lines = noThink(text).replace(/```\w*/g, '').split(/\n+/).map((l) => l.trim()).filter(Boolean);
   for (let l of lines) {
     const pre = l.match(/^\**([\p{L} .'-]{1,40})\**:\s*/u);
     if (pre) {

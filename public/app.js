@@ -4,6 +4,7 @@ import { normalizeImport, summarize, EXAMPLE, fillNames, lenientParse } from './
 import { mountBubbles } from './bubbles.js';
 import { scrubWords, revealing } from './wordfilter.js';
 import { icon, iconify, plainLabel } from './icons.js';
+import { noThink, isNarration, cleanThread, closing, replyPlan, replyDelay } from './textline.js';
 import { segmentSpeech, speechPlan, pickSeed, guessSex, SEED_POOLS, KOKORO, KOKORO_NARRATOR, kokoroLabel, pickKokoro, wav16 } from './voices.js';
 
 // ---------- backend: the Netlify copy sends its /api calls to Render (no 30-second limit) when it's awake ----------
@@ -90,6 +91,8 @@ const settings = {
   set deviceNarrator(v) { try { localStorage.setItem('ff_devnarr', v); } catch {} },
   get newChars() { try { return localStorage.getItem('ff_newchars') || 'auto'; } catch { return 'auto'; } },
   set newChars(v) { try { localStorage.setItem('ff_newchars', v); } catch {} },
+  get textPace() { try { return localStorage.getItem('ff_textpace') || 'natural'; } catch { return 'natural'; } }, // how soon characters text back
+  set textPace(v) { try { localStorage.setItem('ff_textpace', v); } catch {} },
   get eventTexts() { try { return localStorage.getItem('ff_eventtexts') !== '0'; } catch { return true; } },
   set eventTexts(v) { try { localStorage.setItem('ff_eventtexts', v ? '1' : '0'); } catch {} },
   get lateTexts() { try { return localStorage.getItem('ff_latetexts') !== '0'; } catch { return true; } },
@@ -1030,6 +1033,7 @@ async function openCharacter(c) {
   if (S.char?.id !== c.id && !S.keepIntro) S.pendingIntro = [];
   S.keepIntro = false;
   S.busy = true; S.char = { ...c }; S.tab = 'story'; S.editing = null; S.error = ''; draw();
+  setTimeout(() => { if (S.char?.id === c.id) hurryTexts(8000); }, 5000); // texts still waiting for an answer from last time
   if (!resumeAnimJobs.done) { resumeAnimJobs.done = true; setTimeout(resumeAnimJobs, 1500); }
   setTimeout(() => maybeLateText().catch(() => {}), 15000);
   try {
@@ -1162,7 +1166,7 @@ const knownCharactersRaw = () => {
 const avoidOpts = () => ({ god: settings.avoidGod, words: settings.avoidWords });
 const scrub = (t) => scrubWords(t, avoidOpts());
 function liveText(raw) {
-  return String(raw).replace(/<think>[\s\S]*?<\/think>/gi, '').replace(/<think>[\s\S]*$/i, '')
+  return noThink(raw)
     .replace(/\[\[[\s\S]*?\]\]/g, '').replace(/\[\[?[^\]]*$/, '').replace(/\n{3,}/g, '\n\n').trimStart().replace(/[\s\S]*/, (t) => scrub(t));
 }
 
@@ -2059,6 +2063,7 @@ async function runTurn(mode, opts = {}) {
     if (!cancelled && !done.cut && mode !== 'begin' && mode !== 'dream') companionAfterTurn(mode, done);
     if (!cancelled && mode !== 'begin' && mode !== 'dream') {
       queueAfterScene(meta.cast?.left || [], done);
+      hurryTexts(); // time has passed in the story: whoever owed you a text gets to it
       setTimeout(() => whileWriting().then(() => maybeEventText()).catch(() => {}), 9000 + Math.random() * 14000);
     }
     if ((settings.autoRead || S.moment?.read) && done.narrative && !cancelled && !done.cut) readAloud(done.narrative);
@@ -4600,7 +4605,7 @@ function worldNotes() {
   const got = inbox().filter((m) => n - (m.at || 0) <= 8).slice(-4).map((m) => `${m.kind === 'text' ? `a text from ${m.from}` : m.kind === 'call' ? `a call from ${m.from}` : m.kind === 'rumor' ? `word about ${m.from}` : `${m.from} is on the way here`}: "${fillNames(m.text, S.char.name, m.from)}"`);
   // 📱 recent texting (both sides), so the story remembers what was said
   for (const e of npcs()) {
-    const recent = (e.texts || []).filter((m) => m.from !== 'sys' && !m.unsent && n - (m.n ?? -99) <= 12).slice(-6);
+    const recent = cleanThread(e.texts || [], e.name).filter((m) => m.from !== 'sys' && !m.unsent && n - (m.n ?? -99) <= 12).slice(-6);
     if (recent.length) got.push(`texting with ${e.name}: ${recent.map((m) => `${m.from === 'you' ? 'you' : e.name.split(/\s+/)[0]}: ${m.photo ? `[sent a photo: ${m.photo}]` : m.voice ? `[voice message] "${fillNames(m.voice, S.char.name, e.name)}"` : `"${fillNames(m.text, S.char.name, e.name)}"`}`).join(' · ')}`);
   }
   S.promiseSnap = openPromises(); // the numbering the bookkeeper answers with
@@ -4772,7 +4777,7 @@ function phoneThread(e) {
   const own = (e.texts || []).map((m) => ({ ...m, t: m.t || 0 }));
   const fromInbox = inbox().filter((m) => m.from === e.name && (m.kind === 'text' || m.kind === 'call'))
     .map((m) => ({ from: 'them', text: m.kind === 'call' ? `📞 Missed call — “${m.text}”` : m.text, t: Number(m.id) || 0, inbox: m.id, read: m.read }));
-  return [...own, ...fromInbox].sort((a, b) => a.t - b.t);
+  return cleanThread([...own, ...fromInbox].sort((a, b) => a.t - b.t), e.name); // story lines that once slipped in are neither shown nor sent back
 }
 const phoneUnread = (e) => phoneThread(e).filter((m) => m.from === 'them' && (m.inbox ? !m.read : m.t > (e.textsRead || 0))).length;
 const phoneUnreadAll = () => npcs().reduce((n, e) => n + phoneUnread(e), 0);
@@ -4920,9 +4925,9 @@ async function applyTextNotes(e, j, n, add) {
   const parts = Object.entries(applied).map(([k, v]) => `${k.includes(' · ') ? `${first} · ${k.split(' · ')[1].replace(/_/g, ' ')}` : `You · ${k}`} ${v > 0 ? '+' : ''}${v}`);
   if (parts.length) await add({ from: 'sys', text: parts.join('   '), t: Date.now(), n });
 }
-// You can send as many as you like, in a row or while they're typing. They answer when you pause — everything you've sent
-// since their last text at once, like a person looking down at their phone.
-const Chats = new Map(); // `${story}|${name}` → { timer, busy, since }
+// You can send as many as you like, in a row or while they're typing. They pick up the phone when they pick it up, and
+// answer everything you've sent since at once — or just read it, when there's nothing left to say.
+const Chats = new Map(); // `${story}|${name}` → { timer, busy, due, grace }
 async function sendText(pic = null) {
   const sh = S.sheet, e = npcs().find((x) => x.name === sh?.with);
   const text = (val('phonemsg') || '').trim(); if (!e || (!text && !pic)) return;
@@ -4937,18 +4942,38 @@ async function sendText(pic = null) {
     await saving;
   } catch (err) { return fail(err); }
   setTimeout(() => { if (S.sheet === sh && sh.status === 'sent') { sh.status = 'delivered'; draw(); } }, 700);
-  answerSoon(e.name);
+  answerSoon(e.name, pickUpIn(e, text));
 }
-function answerSoon(name, wait = 1500) {
+function pickUpIn(e, said = '') {
+  const last = phoneThread(e).filter((m) => m.from === 'them').at(-1), st = npcStats(e) || {};
+  return replyDelay({ pace: settings.textPace, here: !!e.present, live: !!last && Date.now() - last.t < 180000, urgent: /\b(?:help|emergency|hurry|asap|call me|right now)\b/i.test(said),
+    keen: (st.affection ?? 0) >= 8 || (st.obsession_with_user ?? 0) >= 7, cool: (st.hostility ?? 0) >= 6 });
+}
+// wait: how long until they look. A second text doesn't restart the clock, it only gives you a moment to finish.
+function answerSoon(name, wait = 1500, { sooner = false } = {}) {
   const key = `${S.char.id}|${name}`, c = Chats.get(key) || {}; Chats.set(key, c);
-  c.since ||= Date.now(); clearTimeout(c.timer);
+  const now = Date.now(), at = now + wait;
+  c.due = !c.due || c.due < now ? at : sooner ? Math.min(c.due, at) : Math.max(c.due, now + Math.min(wait, 3500));
+  clearTimeout(c.timer);
   c.timer = setTimeout(() => {
     if (c.busy) return; // they'll see it when they've finished this one
     // still typing? give you a moment, but not for ever
     const typing = S.sheet?.type === 'phone' && S.sheet.with === name && (val('phonemsg') || '').trim() && document.activeElement?.id === 'phonemsg';
-    if (typing && Date.now() - c.since < 12000) return answerSoon(name, 1200);
-    c.since = 0; answerNow(name, key, c);
-  }, wait);
+    c.grace = typing ? (c.grace || 0) + 1 : 0;
+    if (typing && c.grace < 10) { c.due = 0; return answerSoon(name, 1200); }
+    c.due = 0; c.grace = 0; answerNow(name, key, c);
+  }, Math.max(0, c.due - now));
+}
+// anyone who still owes you an answer gets to it now-ish
+function hurryTexts(within = 12000) {
+  if (!S.char || !S.key) return;
+  for (const e of npcs()) if ((e.texts || []).some((m) => m.from === 'you' && m.seen === false)) answerSoon(e.name, 2000 + Math.random() * within, { sooner: true });
+}
+// a tapback and nothing more: what they'd tap depends on what you said and how they feel
+function tapbackFor(e, said) {
+  const st = npcStats(e) || {};
+  if (/\b(?:lo+l|lmf?ao|ha(?:ha)+)\b|😂|🤣/i.test(said)) return '😂';
+  return ((st.affection ?? 0) >= 7 || (st.attraction ?? 0) >= 7) && closing(said) === 'bye' ? '❤️' : '👍';
 }
 async function answerNow(name, key, c) {
   const charId = S.char?.id; if (!charId || !key.startsWith(charId)) return;
@@ -4957,20 +4982,28 @@ async function answerNow(name, key, c) {
   if (!mine.length) return;
   c.busy = true; const n = narratorCount(), pic = [...mine].reverse().find((m) => m.photo), words = mine.map((m) => m.text).filter(Boolean).join('\n');
   const upTo = mine.at(-1).t, open = () => S.char?.id === charId && S.sheet?.type === 'phone' && S.sheet.with === name;
+  const seenNow = async (extra = {}) => { const cur = npcs().find((x) => x.name === name); if (cur) { const { id, ...rest } = cur; await persistLore({ id, ...rest, texts: (cur.texts || []).map((m) => (m.seen === false && m.t <= upTo ? { ...m, seen: true, ...(m.t === upTo ? extra : {}) } : m)) }); } };
   try {
-    const res = await aiFetch('/api/chapter', { method: 'POST', headers: authHeaders(), body: JSON.stringify(textBody(fresh, { message: words, ...(pic ? { photo: pic.photo } : {}) }, new Set(mine.map((m) => m.t)))) });
+    const theirs = phoneThread(fresh).filter((m) => m.from === 'them' && m.t < mine[0].t).at(-1);
+    const plan = replyPlan({ said: words, photo: !!pic, theirs: theirs?.text || '', hostile: (npcStats(fresh)?.hostility ?? 0) >= 6 });
+    if (plan === 'none' || plan === 'react') { // the chat is over for now: read, maybe a tapback, and that's it
+      await seenNow(plan === 'react' ? { react: tapbackFor(fresh, words) } : {});
+      if (open()) S.sheet.status = null;
+      if (theirs && closing(words) === 'ack') noteTexts(fresh, n, mine.length).catch(() => {}); // your "ok" may have settled something
+      return;
+    }
+    const res = await aiFetch('/api/chapter', { method: 'POST', headers: authHeaders(), body: JSON.stringify(textBody(fresh, { message: words, ...(plan === 'bye' ? { ending: true } : {}), ...(pic ? { photo: pic.photo } : {}) }, new Set(mine.map((m) => m.t)))) });
     const j = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(j.error || `Error ${res.status}`);
     if (S.char?.id !== charId) return;
-    { // these have been read now, answered or not
-      const cur = npcs().find((x) => x.name === name); if (cur) { const { id, ...rest } = cur; await persistLore({ id, ...rest, texts: (cur.texts || []).map((m) => (m.seen === false && m.t <= upTo ? { ...m, seen: true } : m)) }); } }
+    await seenNow(); // these have been read now, answered or not
     await receiveTexts(fresh, { ...j, reading: words.length, answered: mine.length }, n);
   } catch (err) { if (open()) S.sheet.status = null; fail(err); }
   finally {
     c.busy = false; if (open()) S.sheet.typing = false; draw(); scrollThread();
     // you wrote again while they were answering
     const cur = S.char?.id === charId && npcs().find((x) => x.name === name);
-    if (cur && phoneThread(cur).some((m) => m.seen === false && m.t > upTo)) answerSoon(name, 600);
+    if (cur && phoneThread(cur).some((m) => m.seen === false && m.t > upTo)) answerSoon(name, settings.textPace === 'quick' ? 600 : between([3000, 9000]));
   }
 }
 // 🌙 Late-night texts: after 9 pm (your time), a character whose desire for you is up texts first — a "u up?", a callback,
@@ -5029,7 +5062,7 @@ async function paintTextPhoto(name, t, desc) {
 async function syncStoryTexts(list) {
   const n = narratorCount();
   for (const [i, x] of list.entries()) {
-    const e = npcs().find((l) => l.name === x.with); if (!e) continue;
+    const e = npcs().find((l) => l.name === x.with); if (!e || isNarration(x.text, e.name)) continue; // the message itself, never the telling around it
     const norm = (t) => String(t || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
     if ((e.texts || []).slice(-12).some((m) => m.from === x.from && norm(m.text) === norm(x.text))) continue; // already there (e.g. sent from the phone)
     const t = Date.now() + i;
@@ -5404,7 +5437,7 @@ async function saveCompanion(data) {
 let companionBusy = false;
 function companionPayload(kind, said, extra = {}) {
   const d = companionData(), you = S.char.name;
-  const texts = npcs().flatMap((e) => (e.texts || []).filter((t) => t.from !== 'sys' && !t.unsent).slice(-3).map((t) => ({ t: t.t || 0, line: `${t.from === 'you' ? `${you} → ${e.name}` : `${e.name} → ${you}`}: ${t.text || (t.photo ? `[photo: ${t.photo}]` : t.voice ? `[voice: ${t.voice}]` : '')}` })))
+  const texts = npcs().flatMap((e) => cleanThread(e.texts || [], e.name).filter((t) => t.from !== 'sys' && !t.unsent).slice(-3).map((t) => ({ t: t.t || 0, line: `${t.from === 'you' ? `${you} → ${e.name}` : `${e.name} → ${you}`}: ${t.text || (t.photo ? `[photo: ${t.photo}]` : t.voice ? `[voice: ${t.voice}]` : '')}` })))
     .sort((a, b) => a.t - b.t).slice(-8).map((x) => x.line);
   return {
     action: 'companion', kind, said, protagonist: you, ...extra,
@@ -5599,6 +5632,8 @@ function attachPanel(e) {
     hint, err, caption, at.device ? sendBtn() : null);
 }
 function scrollThread() { setTimeout(() => { const t = document.querySelector('.phonethread'); if (t) t.scrollTop = t.scrollHeight; }, 30); }
+const paceChoice = () => h('div', { class: 'pacebox' }, h('div', { class: 'muted small' }, 'How soon they text back'),
+  segmented(settings.textPace, [['quick', 'Right away'], ['natural', 'Like real life'], ['slow', 'Takes a while']], (v) => { settings.textPace = v; draw(); }));
 function phoneSheet() {
   const sh = S.sheet, e = sh.with ? npcs().find((x) => x.name === sh.with) : null;
   if (!e) {
@@ -5610,9 +5645,10 @@ function phoneSheet() {
           h('div', { class: 'muted small clip1' }, last ? `${last.from === 'you' ? 'You: ' : ''}${last.voice ? '🎤 Voice message' : last.photo ? '📷 Photo' : last.text}` : 'No messages yet')),
         phoneUnread(x) ? h('span', { class: 'badge' }, String(phoneUnread(x))) : null)))
         : h('p', { class: 'muted' }, 'No one to text yet — characters appear here as you meet them.'),
+      people.length ? paceChoice() : null,
       inbox().some((m) => m.kind === 'rumor' || m.kind === 'arrive') ? h('button', { class: 'ghost small', onclick: () => openInbox() }, '🗣 News & who’s on the way') : null);
   }
-  const thread = phoneThread(e), first = e.name.split(/\s+/)[0];
+  const thread = phoneThread(e), first = e.name.split(/\s+/)[0], lastSaid = thread.filter((m) => m.from !== 'sys').at(-1);
   return sheet(`📱 ${first}`,
     h('div', { class: 'row phonehead' }, h('button', { class: 'ghost small', onclick: () => { S.sheet = { type: 'phone', with: null }; draw(); } }, '‹ All chats'),
       face(e.name), h('span', { class: 'grow small muted' }, e.present ? 'In the scene with you' : 'Not with you'),
@@ -5623,7 +5659,7 @@ function phoneSheet() {
         if (nx && nx.from === m.from && !nx.unsent && (nx.n ?? 0) === (m.n ?? 0)) b.classList.add('more');
         return pv && (m.n ?? 0) > (pv.n ?? m.n ?? 0) && m.from !== 'sys' ? [h('div', { class: 'txtlater' }, m.at || 'Later'), b] : b; })
         : h('p', { class: 'muted small center' }, `Say hi to ${first}.`),
-      sh.status && thread.at(-1)?.from === 'you' && !sh.typing ? h('div', { class: 'txtstatus' }, { sent: 'Sent', delivered: 'Delivered', read: 'Read' }[sh.status] || '') : null,
+      lastSaid?.from === 'you' && !sh.typing && (sh.status || lastSaid.seen != null) ? h('div', { class: 'txtstatus' }, { sent: 'Sent', delivered: 'Delivered', read: 'Read' }[sh.status] || (lastSaid.seen ? 'Read' : 'Delivered')) : null,
       sh.typing ? h('div', { class: 'txt them typing' }, h('span', {}), h('span', {}), h('span', {})) : null),
     sh.attach ? null : h('div', { class: 'chips phoneasks' }, ...['📸 Send me a pic?', '🎤 Send a voice message?', 'What are you up to?'].map((q) =>
       h('button', { class: 'chip pick', onclick: () => { const t = document.getElementById('phonemsg'); if (t) { t.value = q.replace(/^\S+\s/, ''); sh.draft = t.value; } sendText(); } }, q))),
@@ -5633,7 +5669,7 @@ function phoneSheet() {
       h('textarea', { id: 'phonemsg', rows: 1, value: sh.draft || '', placeholder: `Text ${first}…`, oninput: (ev) => { sh.draft = ev.target.value; },
         onkeydown: (ev) => { if (ev.key === 'Enter' && !ev.shiftKey) { ev.preventDefault(); sendText(); } } }),
       h('button', { onpointerdown: (ev) => { if (document.activeElement?.id === 'phonemsg') ev.preventDefault(); }, onclick: () => { sendText(); }, 'aria-label': 'Send text' }, '➤')),
-    h('p', { class: 'muted small' }, 'The narrator knows what you text. Texting doesn’t move the story on by itself.'));
+    h('p', { class: 'muted small' }, 'They answer in their own time, and not every text gets an answer. Close this and play on: you’ll get a note. The narrator knows what you text.'));
 }
 function inboxSheet() {
   const list = [...inbox()].reverse();
@@ -6545,6 +6581,7 @@ function settingsSheet() {
     h('select', { id: 'surprise', onchange: (e) => { settings.surprise = Number(e.target.value); S.notice = 'Dice setting saved.'; draw(); } },
       ...[[0, 'Never — only when the narrator asks'], [10, 'Rarely (about 1 in 10)'], [20, 'Sometimes (about 1 in 5)'], [35, 'Often (about 1 in 3)'], [50, 'Very often (about 1 in 2)']]
         .map(([v, l]) => h('option', { value: v, selected: settings.surprise === v }, l))),
+    paceChoice(),
     h('label', { class: 'muted small block' }, h('input', { type: 'checkbox', checked: settings.eventTexts, onchange: (e) => { settings.eventTexts = e.target.checked; draw(); } }),
       ' 📱 Characters text you first — after a big moment together, when they’re jealous, when they miss you, or when you didn’t show up'),
     spicy() ? h('label', { class: 'muted small block' }, h('input', { type: 'checkbox', checked: settings.lateTexts, onchange: (e) => { settings.lateTexts = e.target.checked; draw(); } }),

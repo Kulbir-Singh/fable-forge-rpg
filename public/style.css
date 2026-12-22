@@ -975,3 +975,4 @@ button.working { position: relative; overflow: hidden; } button.working::after {
 @keyframes directing { from { transform: translateX(-100%); } to { transform: translateX(100%); } }
 @media (prefers-reduced-motion: reduce) { .animscript.directing::after { animation: none; } }
 .animlabel .animscript textarea { display: block; width: 100%; margin: 0; }
+.pacebox { margin: 14px 0 6px; display: grid; gap: 6px; }

@@ -2,6 +2,7 @@
 // and the key moments between the protagonist and each character (for their shared timeline).
 import { json, verifyUser, naiJson, looseJson, env, naiWrite } from '../lib/common.mjs';
 import { scrubWords, avoidInstruction, revealing } from '../../public/wordfilter.js';
+import { dropNarration, isNarration, spokenIn } from '../../public/textline.js';
 import { TAPBACKS, stylePrompt, cleanStyle, pickTextShape, overused, chatLog, writerRules, parseChat, humanize, notesPrompt } from '../lib/texting.mjs';
 
 const clip = (s, n) => String(s ?? '').trim().slice(0, n);
@@ -210,8 +211,8 @@ async function texting(b) {
     style = fresh = cleanStyle(r.value);
   }
   const theirs = (Array.isArray(b.thread) ? b.thread : []).filter((m) => m.from !== 'you' && !m.unsent).map((m) => String(m.text || ''));
-  const shape = pickTextShape({ said, photo: !!sent, initiate: !!b.initiate });
-  const r = await naiWrite({ tag: 'text', writer: b.writer || 'xialong', maxTokens: 260, temperature: 0.95, penalties: { frequency_penalty: 0.3, presence_penalty: 0.3 },
+  const shape = pickTextShape({ said, photo: !!sent, initiate: !!b.initiate, ending: b.ending === true });
+  const ask = { tag: 'text', writer: b.writer || 'xialong', maxTokens: shape === 'bye' || shape === 'one' ? 90 : 220, temperature: 0.9, penalties: { frequency_penalty: 0.3, presence_penalty: 0.3 },
     system: `This is a real text thread on two phones, inside an interactive story (${clip(b.genre, 60) || 'modern'}). You are ${name}, texting ${you}. ` +
       `${writerRules({ name, you, style, shape, avoid: overused(theirs), adult: !!b.adult })}\n\n` +
       `${b.present ? `${name} is in the same place as ${you} right now, so texting is a little odd — they might text back anyway, or say so.` : `${name} is NOT with ${you}: they answer from where they are, in the middle of whatever they're doing.`} ` +
@@ -236,12 +237,25 @@ async function texting(b) {
       `${Array.isArray(b.yourTraits) && b.yourTraits.length ? `\n${you}'s traits (0-20): ${b.yourTraits.slice(0, 16).map((t) => `${clip(t?.name, 30)} ${Math.max(0, Math.min(20, Number(t?.value) || 10))}`).join(', ')}` : ''}` +
       `${chapters.length ? `\n\nThe story so far: ${chapters.join(' ')}` : ''}${facts.length ? `\nEstablished facts: ${facts.join('; ')}` : ''}` +
       `${c.lately ? `\nLately: ${clip(c.lately, 300)}` : ''}${c.where ? `\nRight now they're: ${clip(c.where, 200)}` : ''}` +
-      `${b.story ? `\n\nWhat's happening in the story (${you}'s side): ${clip(b.story, 1500)}` : ''}` +
-      `${thread ? `\n\nThe chat so far:\n${thread}` : ''}\n${b.later && thread ? '— later —\n' : thread ? '' : '\nThe chat:\n'}${sent ? `${you}: [sends a photo: ${sent}]\n` : ''}${said ? said.split(/\n+/).slice(-8).map((x) => `${you}: ${clip(x, 600)}\n`).join('') : ''}${b.initiate ? `(${name} texts first now.)\n` : ''}\nWhat ${name} types: /nothink` });
+      `${b.story ? `\n\nBackground, from ${you}'s side (it already happened — know it, never continue it or write like it): ${clip(b.story, 900)}` : ''}` +
+      `${thread ? `\n\nThe chat so far:\n${thread}` : ''}\n${b.later && thread ? '— later —\n' : thread ? '' : '\nThe chat:\n'}${sent ? `${you}: [sends a photo: ${sent}]\n` : ''}${said ? said.split(/\n+/).slice(-8).map((x) => `${you}: ${clip(x, 600)}\n`).join('') : ''}${b.initiate ? `(${name} texts first now.)\n` : ''}\nWhat ${name} types: /nothink` };
+  let r = await naiWrite(ask);
   if (r.error) return r;
   // some models answer in JSON anyway: take that too
-  const j = /^\s*(?:```(?:json)?\s*)?\{/.test(r.value) ? looseJson(r.value) : null;
-  return { value: { ...(j || parseChat(r.value, { name, you })), ...(fresh ? { style: fresh } : {}) }, style };
+  const read = (v) => (/^\s*(?:```(?:json)?\s*)?\{/.test(v) ? looseJson(v) : null) || parseChat(v, { name, you });
+  let got = read(r.value);
+  const lines = (g) => (Array.isArray(g.replies) ? g.replies : []).map(String);
+  if (lines(got).some((x) => isNarration(x, name))) { // it wrote the scene instead of the text: the plain model types it
+    console.error(`[text] narration instead of a text (${shape}), asking again`);
+    const again = await naiWrite({ ...ask, writer: 'glm', temperature: 0.8, system: `${ask.system}\n\nOnly the words on ${name}'s screen. The last attempt described a scene; that is wrong.` });
+    const second = again.error ? null : read(again.value);
+    if (second && !lines(second).some((x) => isNarration(x, name))) got = second;
+    else { // keep whatever was really typed or said
+      const kept = dropNarration(lines(got), name).filter((x) => x.length <= 160);
+      got = { ...got, replies: kept.length ? kept : spokenIn(r.value) };
+    }
+  }
+  return { value: { ...got, ...(fresh ? { style: fresh } : {}) }, style };
 }
 // after the bubbles have landed: what this exchange changed
 async function textNotes(b) {

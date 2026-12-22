@@ -2136,3 +2136,38 @@ test('📱 end to end: a texting profile is made once and sent back; Xialong typ
   assert.match(globalThis.notesAsked[1].content, /Jake: old\n-----\nJake: pier at 9\? promise\nMindy Lee: k/);
   globalThis.styleReply = globalThis.textReply = globalThis.notesReply = null;
 });
+
+test('📱 a text is a text: no story narration, no leftover thinking marks; the plain model is asked again when it slips', async () => {
+  const { default: chapter } = await import('../netlify/functions/chapter.mjs');
+  const { noThink, isNarration, cleanThread } = await import('../public/textline.js');
+  const { replyText } = await import('../netlify/lib/common.mjs');
+  assert.equal(noThink('See you in court.</think>'), 'See you in court.'); assert.equal(noThink('hmm, she is cold</think>no'), 'no'); assert.equal(noThink('<think>x</think>hey<|user|>'), 'hey');
+  assert.equal(replyText({ choices: [{ message: { content: '', reasoning_content: 'I should write' } }] }, { thoughts: false }), '');
+  const scene = ["You can't read her expression, but you don't need to see it to feel the desperation coming off her in waves.", 'This is a turning point. This is where you tell a frightened girl to go home and lock her door, or you invite her into the mess that your life has become.',
+    'Maya waits, chewing on her lower lip.', "I'm sorry.", "And then as she turns to go, the first sound of yelling erupts from behind your house. Izzy's voice, sharp and furious.", "Maya flinches at the sound, her eyes darting past you towards the light spilling out of Serena's windows."];
+  assert.deepEqual(scene.map((x) => isNarration(x, 'Maya Reyes')), [true, true, true, false, true, true]);
+  for (const x of ['omg her face when i told her', 'You should have seen her face when he walked in, it was priceless.', "You left your jacket at Serena's. She says come get it before Friday.", 'did you see his hair', 'When she calls you, pick up. She worries.', 'See you in court.', 'My mom is mad and her voice carries, you can hear her from the street.', 'maya needs coffee']) assert.ok(!isNarration(x, 'Maya Reyes'), x);
+  const thread = cleanThread([{ from: 'you', text: 'hey', n: 1 }, ...scene.map((text) => ({ from: 'them', text, n: 1 })), { from: 'sys', text: 'Maya · trust +1' }, { from: 'them', text: 'See you in court.</think>', n: 2 }], 'Maya Reyes');
+  assert.deepEqual(thread.map((m) => m.text), ['hey', "I'm sorry.", 'Maya · trust +1', 'See you in court.']);
+  // the server: a scene comes back → asked again with the other model
+  const models = () => calls.filter((c) => c.url.includes('chat/completions')).map((c) => JSON.parse(c.opts.body).model);
+  const go = async () => (await chapter(req('/api/chapter', 'good', { action: 'text', message: 'are you ok', protagonist: 'Jake', character: { name: 'Maya Reyes', textStyle: 'Loose typist.' } }))).json();
+  globalThis.textReply = `${scene.slice(0, 3).join('\n')}\n“I can't go home,” she says.`; calls = [];
+  assert.deepEqual((await go()).replies, ["I can't go home"]); assert.deepEqual(models(), ['xialong-v1', 'glm-4-6']); // both slipped: only what was said is kept
+  assert.match(globalThis.textAsked[0].content, /not a scene/);
+  globalThis.textReply = 'no\ncan i come over</think>'; calls = [];
+  assert.deepEqual((await go()).replies, ['no', 'can i come over']); assert.equal(models().length, 1);
+  globalThis.textReply = null;
+});
+
+test('📱 chats end: goodbyes and "ok" are not answered for ever, questions always are; nobody is glued to their phone', async () => {
+  const { closing, replyPlan, replyDelay } = await import('../public/textline.js');
+  for (const [t, want] of [['ok', 'ack'], ['lol', 'ack'], ['👍', 'ack'], ['thanks!', 'ack'], ['goodnight 😘', 'bye'], ['ok see you at 9', 'bye'], ['leave me alone', 'bye'], ['I got the job', ''], ['ok but why?', ''], ['no way', '']]) assert.equal(closing(t), want, t);
+  const all = (o) => new Set(Array.from({ length: 50 }, (_, i) => replyPlan({ ...o, rand: () => i / 50 })));
+  assert.deepEqual([...all({ said: 'are you there?', theirs: 'bye' })], ['answer']); assert.deepEqual([...all({ said: '', photo: true })], ['answer']);
+  assert.deepEqual([...all({ said: 'i lied to you', theirs: 'k' })], ['answer']); assert.deepEqual([...all({ said: 'ok', theirs: 'pier at 9?' })], ['answer']);
+  assert.ok(!all({ said: 'night', theirs: 'night' }).has('answer') && !all({ said: 'night', theirs: 'night' }).has('bye')); assert.ok(all({ said: 'goodnight', theirs: 'im so tired' }).has('bye'));
+  assert.deepEqual([...all({ said: 'ok', theirs: 'see you in court', hostile: true })], ['none']);
+  assert.deepEqual([...all({ said: 'i got the job today, starting monday\nlol' , theirs: 'hey' })], ['answer']);
+  assert.ok(replyDelay({ pace: 'quick', live: true, rand: () => 1 }) <= 4000); assert.ok(replyDelay({ pace: 'natural', live: true, rand: () => 0.5 }) >= 10000); assert.ok(replyDelay({ pace: 'slow', rand: () => 0 }) >= 300000);
+});

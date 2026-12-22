@@ -1,0 +1,91 @@
+// 📱 What belongs in a text message, and when a chat is over. Used by the server (before a text is sent) and by the app
+// (so older messages that slipped through are neither shown nor read back to the model, which would copy them).
+
+// ---------- the model's own scratch marks ----------
+// "<think>…</think>answer", an unclosed <think>, or a stray "</think>" with nothing before to match it
+export function noThink(text) {
+  let t = String(text ?? '').replace(/<think(?:ing)?>[\s\S]*?<\/think(?:ing)?>/gi, '').replace(/<think(?:ing)?>[\s\S]*$/i, '');
+  const at = t.search(/<\/think(?:ing)?>(?![\s\S]*<\/think(?:ing)?>)/i);
+  if (at >= 0) { const after = t.slice(at).replace(/^<\/think(?:ing)?>/i, ''), before = t.slice(0, at); t = after.trim() ? after : before; }
+  return t.replace(/<\/?think(?:ing)?>/gi, '').replace(/<\|[^|>\n]{1,40}\|>/g, '').replace(/\s*\/no_?think\b/gi, '');
+}
+
+// ---------- story narration, which nobody types into a phone ----------
+const BODY = '(?:eyes|gaze|voice|lips?|lower lip|mouth|jaw|face|expression|shoulders?|fingers?|hands?|breath|breathing|chest|cheeks?|brow|hair|posture|knuckles)';
+const SPEAK = '(?:says?|said|whispers?|whispered|murmurs?|murmured|asks?|asked|mutters?|muttered|breathes?|snaps?|replies|replied|adds?|calls?|hisses?)';
+const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+export function narrationScore(text, name = '') {
+  const raw = String(text || '').trim(), first = String(name).trim().split(/\s+/)[0];
+  const t = raw.replace(/["“][^"”]*["”]/g, ' “” '); // what's said aloud doesn't count, only what's told around it
+  let s = 0;
+  if (first.length > 1) {
+    const n = esc(first);
+    if (new RegExp(`(?:^|[.!?,]\\s+|\\b(?:and|then|as|while|but|when)\\s+)${n}(?:'s|’s)\\s+(?:\\p{L}+\\s+){0,2}${BODY}\\b`, 'u').test(t)) s += 4;
+    const verb = t.match(new RegExp(`(?:^|[.!?,]\\s+|\\b(?:[Aa]nd|[Tt]hen|[Aa]s|[Ww]hile|[Bb]ut|[Ww]hen)\\s+)${n}\\s+(?:(?:just|only|slowly|quietly|finally|still|\\p{L}+ly)\\s+)?(\\p{Ll}+)`, 'u'));
+    if (verb && /(?:s|ed)$|^(?:shook|took|stood|sat|bit|held|let|fell|felt|looked|ran|went|came|saw|said)$/.test(verb[1]) && !/^(?:is|was|has|does|yes|pls|vs|us|this|always|says|needs|wants|likes)$/.test(verb[1])) s += 4;
+  }
+  if (new RegExp(`“”[,.!?]?\\s*(?:she|he|they|\\p{Lu}\\p{L}+)\\s+${SPEAK}\\b`, 'u').test(t)) s += 4;
+  if (/(?:^|[.!?]\s+)(?:She|He) (?:\p{L}+ly )?(?:looks|turns|shifts|pauses|hesitates|steps|leans|smiles|smirks|sighs|swallows|glances|stares|nods|shrugs|flinches|waits|stands|reaches|pulls|tilts|bites)\b/u.test(t)) s += 2;
+  if (/\bthis is (?:where|when|the moment) you\b/i.test(t)) s += 2;
+  if (/\b(?:as|before|while|when) (?:she|he) (?:\p{L}+ly )?\p{L}+s\b/iu.test(t)) s += 1;
+  if (new RegExp(`\\b(?:her|his|their)\\s+(?:\\p{L}+\\s+)?${BODY}\\b`, 'iu').test(t) || new RegExp(`\\p{Lu}\\p{L}+(?:'s|’s)\\s+${BODY}\\b`, 'u').test(t)) s += 1;
+  if (/\byour?\b/i.test(t) && /\b(?:she|her|he|his|him)\b/i.test(t)) s += 1;
+  if (/\b(?:coming off (?:her|him) in waves|hangs? (?:heavy )?in the air|barely (?:above )?a whisper|into shadow|silence stretches|sends? a shiver)\b/i.test(t)) s += 2;
+  if (raw.length > 90) s += 1;
+  if (/^["“]?\p{Lu}/u.test(raw) && /[.!?…]["”]?$/.test(raw) && raw.split(/\s+/).length > 5) s += 1;
+  if (/\b(?:i|i'm|i’m|im|i'll|i’ll|i've|i’ve|i'd|me|my|mine|we|we're|us|our)\b/i.test(t)) s -= 2; // a person texting is "I"
+  return s;
+}
+export const isNarration = (text, name) => narrationScore(text, name) >= 4;
+// one reply's bubbles: if any of it is plainly narration, the rest of the telling goes with it; real lines stay
+export function dropNarration(bubbles, name = '') {
+  if (!bubbles.some((b) => isNarration(b, name))) return bubbles;
+  return bubbles.filter((b) => narrationScore(b, name) < 1);
+}
+// a reply written as a scene still has their words in it: “I’m sorry,” she says → I’m sorry
+export function spokenIn(text, max = 4) {
+  return [...String(text || '').matchAll(/["“]([^"“”]{2,160})["”]/g)].map((m) => m[1].trim().replace(/,$/, '')).filter(Boolean).slice(0, max);
+}
+// a saved thread, without the slips
+export function cleanThread(list, name = '') {
+  const out = [];
+  for (let i = 0; i < list.length;) {
+    const m = list[i], plain = (x) => x && x.from === 'them' && x.text && !x.photo && !x.voice && !x.unsent;
+    if (!plain(m)) { out.push(m); i++; continue; }
+    const run = []; while (plain(list[i]) && (list[i].n ?? 0) === (m.n ?? 0)) run.push(list[i++]);
+    const said = run.map((x) => { const text = /think|<\|/i.test(x.text) ? noThink(x.text).trim() : x.text; return text === x.text ? x : { ...x, text }; }).filter((x) => x.text);
+    const keep = new Set(dropNarration(said.map((x) => x.text), name));
+    out.push(...said.filter((x) => keep.has(x.text)));
+  }
+  return out;
+}
+
+// ---------- is there anything left to answer? ----------
+const BYE = /^(?:(?:ok(?:ay)?|k+|alright|fine|well|anyway|cool|thanks|lol|haha|yeah|love (?:you|u))[\s,.!]*)*(?:good ?night|g?night+(?: night)?|gn|sweet dreams|sleep well|bye+(?: bye)?|goodbye|cya|see (?:you|u|ya)\b.*|ttyl|talk (?:to (?:you|u) )?(?:later|soon|tomorrow)|later|laters|(?:i )?(?:gotta|got to|have to|g2g|need to) (?:go|run|sleep)\b.*|gtg|heading (?:out|to bed)\b.*|take care|good ?bye forever|leave me alone|don'?t (?:text|contact|message) me(?: again)?|we'?re done(?: here)?)[\s\p{P}\p{S}]*$/iu;
+const ACK = /^(?:(?:ok(?:ay|ie)?|k+|kay|alright|aight|fine|sure|cool|nice|great|good|perfect|sounds good|deal|got it|gotcha|will do|noted|understood|yep|yup|yeah|ya|yes|no|nope|nah|np|no problem|no worries|thanks?(?: (?:you|u))?|thx|ty|(?:you'?re|ur) welcome|yw|lo+l|lmf?ao+|ha(?:ha)+h?|he(?:he)+|aw+|true|fair(?: enough)?|same|whatever|i know|ik|bet|word|right)[\s\p{P}\p{S}]*)+$/iu;
+const ONLY_EMOJI = /^[\p{Extended_Pictographic}\p{Emoji_Modifier}\uFE0F\u200D\s.!]+$/u;
+export function closing(text) {
+  const t = String(text || '').trim();
+  if (!t || /\?/.test(t)) return '';
+  if (BYE.test(t) && t.split(/\s+/).length <= 10) return 'bye';
+  return ONLY_EMOJI.test(t) || (ACK.test(t) && t.split(/\s+/).length <= 5) ? 'ack' : '';
+}
+const HEAVY = /\b(?:sorry|love|miss(?:ed)?|hate|hurt|scared|afraid|died|dead|hospital|help|need you|forgive|lied|cheat\w*|truth|serious)\b/i;
+// What they do with what you just sent: 'answer' it, 'bye' (one short sign-off), 'react' (a tapback and nothing more),
+// or 'none' (they've read it, and that's the end of it for now).
+export function replyPlan({ said = '', photo = false, theirs = '', hostile = false, rand = Math.random } = {}) {
+  const lines = String(said).split(/\n+/).map((x) => x.trim()).filter(Boolean), last = lines.at(-1) || '';
+  if (photo || !last || /\?/.test(said)) return 'answer';
+  const end = closing(last), rest = lines.slice(0, -1).some((x) => !closing(x)), asked = /\?\s*[\p{P}\p{S}\s]*$/u.test(String(theirs)), r = rand();
+  if (end === 'bye') return closing(theirs) === 'bye' ? (r < 0.85 || hostile ? 'none' : 'react') : hostile && r < 0.6 ? 'none' : r < 0.75 ? 'bye' : 'react';
+  if (rest || HEAVY.test(said)) return 'answer';
+  if (end === 'ack') return asked ? 'answer' : r < 0.7 || hostile ? 'none' : r < 0.9 ? 'react' : 'answer';
+  if (theirs && !asked && last.split(/\s+/).length <= 5) return r < 0.2 ? 'none' : r < 0.32 && !hostile ? 'react' : 'answer';
+  return 'answer';
+}
+// How long before they pick up the phone, in milliseconds. pace: quick | natural | slow
+const PACE = { quick: { live: [1.5, 4], cold: [2, 6], busy: 0, away: [0, 0] }, natural: { live: [6, 25], cold: [20, 80], busy: 0.12, away: [90, 240] }, slow: { live: [25, 100], cold: [90, 300], busy: 0.25, away: [300, 900] } };
+export function replyDelay({ pace = 'natural', live = false, urgent = false, keen = false, cool = false, here = false, rand = Math.random } = {}) {
+  const p = PACE[pace] || PACE.natural, away = !urgent && !here && rand() < p.busy, [a, b] = away ? p.away : live || here ? p.live : p.cold;
+  return Math.round((a + rand() * (b - a)) * (keen ? 0.6 : cool ? 1.5 : 1) * (urgent ? 0.6 : 1) * 1000);
+}

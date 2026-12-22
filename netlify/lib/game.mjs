@@ -1,6 +1,7 @@
 // Core game rules: dice, outcomes, random events, prompt building and parsing.
 // No network calls here, so everything is unit-testable.
 import { readScene, maskQuotes } from './scene.mjs';
+import { noThink } from '../../public/textline.js';
 import { randomInt, createHmac, timingSafeEqual } from 'node:crypto';
 
 export const MAX_DELTA_PER_TURN = 2;
@@ -490,7 +491,7 @@ export function buildMessages({ system, history = [], authorsNote, castNote = ''
 }
 
 export function stripThink(text) {
-  return String(text || '').replace(/<think>[\s\S]*?<\/think>/gi, '').replace(/<think>[\s\S]*$/i, '');
+  return noThink(text);
 }
 
 // Characters the player's action involves: whoever they talk to, plus any character named in the action.
