@@ -115,6 +115,8 @@ const settings = {
   get artStyle() { try { return localStorage.getItem('ff_artstyle') || 'anime'; } catch { return 'anime'; } },
   set artStyle(v) { try { localStorage.setItem('ff_artstyle', v); } catch {} },
   // V5 since December 2026: whoever was on V4.5 is moved over once; choosing V4.5 again after that sticks
+  get haptics() { try { return localStorage.getItem('ff_haptics') !== '0'; } catch { return true; } },
+  set haptics(v) { try { localStorage.setItem('ff_haptics', v ? '1' : '0'); } catch {} },
   get imageModel() { try { if (!localStorage.getItem('ff_v5moved')) { localStorage.setItem('ff_v5moved', '1'); localStorage.setItem('ff_imgmodel', 'v5'); } return localStorage.getItem('ff_imgmodel') || 'v5'; } catch { return 'v5'; } },
   set imageModel(v) { try { localStorage.setItem('ff_v5moved', '1'); localStorage.setItem('ff_imgmodel', v); } catch {} },
   // whose words you read: Xialong (NovelAI's storytelling model) or GLM-4.6
@@ -130,16 +132,41 @@ const $app = document.getElementById('app');
 // Controls, headings and help text show line icons; story text, chats and people's own words are never touched.
 const ICON_TAGS = new Set(['button', 'summary', 'label', 'h1', 'h2', 'h3', 'h4']);
 const ICON_CLASS = /(?:^|\s)(?:muted|ticon|spin|sbbusy|heatnum|awayhint|barctx|chip|vnpos|irisname|event|roll|achicon|txtsys|txtplan)(?:\s|$)/;
+// Pictures are kept as text (that's how they're encrypted). Handing that text to the browser again and again makes it decode
+// the whole picture every time, so each one is turned into a real picture file in memory once, and shown from there.
+const picBlobs = new Map();
+function srcOf(url) {
+  if (typeof url !== 'string' || url.length < 4000 || !url.startsWith('data:image/')) return url;
+  let b = picBlobs.get(url);
+  if (!b) {
+    try {
+      const at = url.indexOf(','), bin = atob(url.slice(at + 1)), a = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) a[i] = bin.charCodeAt(i);
+      b = URL.createObjectURL(new Blob([a], { type: url.slice(5, url.indexOf(';')) }));
+    } catch { return url; }
+    picBlobs.set(url, b);
+    if (picBlobs.size > 400) { const old = picBlobs.keys().next().value; URL.revokeObjectURL(picBlobs.get(old)); picBlobs.delete(old); }
+  }
+  return b;
+}
+// a button whose work is still going shows it, until it's done (or the screen moves on)
+function whileBusy(el, job) {
+  const on = setTimeout(() => { el.classList.add('working'); el.setAttribute('aria-busy', 'true'); }, 220);
+  const off = () => { clearTimeout(on); clearTimeout(cap); el.classList.remove('working'); el.removeAttribute('aria-busy'); };
+  const cap = setTimeout(off, 8000);
+  job.then(off, off);
+}
 function h(tag, attrs = {}, ...kids) {
   const el = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs || {})) {
     if (v == null || v === false) continue;
-    if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+    if (k === 'onclick' && tag === 'button') el.addEventListener('click', (e) => { const r = v.call(el, e); if (typeof r?.then === 'function') whileBusy(el, r); });
+    else if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
     else if (k === 'class') el.className = v;
     else if (k === 'value') el.value = v;
     else if (k === 'checked') el.checked = !!v;
     else if (k === 'keep') el.dataset.keep = v === true ? '1' : String(v);
-    else el.setAttribute(k, v === true ? '' : v);
+    else el.setAttribute(k, v === true ? '' : k === 'src' ? srcOf(v) : v);
   }
   const icons = ICON_TAGS.has(tag) || (attrs?.class && ICON_CLASS.test(attrs.class));
   for (const kid of kids.flat(Infinity)) if (kid != null && kid !== false) {
@@ -147,7 +174,7 @@ function h(tag, attrs = {}, ...kids) {
     else if (icons) { const parts = iconify(kid); el.append(...(tag === 'label' && parts.length > 1 ? [h('span', {}, ...parts)] : parts)); } // one piece, so a label's layout can't split it
     else el.append(tag === 'option' ? plainLabel(kid) : String(kid));
   }
-  if (tag === 'button' && el.querySelector('svg.ic') && !el.textContent.trim()) { el.classList.add('icononly'); if (!el.hasAttribute('aria-label') && attrs?.title) el.setAttribute('aria-label', attrs.title); }
+  if (tag === 'button' && !el.textContent.trim() && el.querySelector('svg.ic')) { el.classList.add('icononly'); if (!el.hasAttribute('aria-label') && attrs?.title) el.setAttribute('aria-label', attrs.title); }
   return el;
 }
 // a section that opens on tap and stays the way you left it across redraws
@@ -156,48 +183,67 @@ const fold = (key, cls, summary, defOpen, ...kids) => h('details', { class: cls,
 // Redraws rebuild the screen, but never the box you're typing in: the text field and the containers around it stay
 // in place and only everything else is swapped, so the keyboard stays up and nothing jumps.
 const isTextField = (el) => !!el && (el.tagName === 'TEXTAREA' || (el.tagName === 'INPUT' && !['checkbox', 'radio', 'button', 'submit', 'file', 'range', 'color'].includes(el.type)));
-function pathIn(el, root) { const p = []; while (el && el !== root) { const par = el.parentNode; if (!par) return null; p.unshift([...par.childNodes].indexOf(el)); el = par; } return el === root ? p : null; }
 function syncAttrs(o, n, leaf) {
   for (const { name } of [...o.attributes]) if (!n.hasAttribute(name) && !(leaf && name === 'style')) o.removeAttribute(name);
   for (const { name, value } of [...n.attributes]) if (o.getAttribute(name) !== value && !(leaf && name === 'style')) o.setAttribute(name, value);
   if (leaf && 'disabled' in n) o.disabled = n.disabled;
 }
-function graft(oldRoot, newRoot, op, np) {
-  if (!op || !np || op.length !== np.length || !op.length) return false;
-  const chain = []; let o = oldRoot, n = newRoot;
-  for (let i = 0; i < op.length; i++) {
-    const oc = o.childNodes[op[i]], nc = n.childNodes[np[i]];
-    if (!oc || !nc || oc.nodeName !== nc.nodeName) return false;
-    chain.push([o, n, oc, nc]); o = oc; n = nc;
+// pairs: [element on screen, its twin in the new tree]. Those elements and everything around them stay where they are.
+function patchKeep(oldRoot, newRoot, pairs) {
+  const plan = []; // worked out completely before anything is touched
+  const walk = (o, n, ps) => {
+    const kids = new Map(); // old child → { nc, ps }
+    for (const [oe, ne] of ps) {
+      const oc = [...o.childNodes].find((c) => c.contains(oe)), nc = [...n.childNodes].find((c) => c.contains(ne));
+      if (!oc || !nc || oc.nodeName !== nc.nodeName || (oc === oe) !== (nc === ne)) return false;
+      const k = kids.get(oc);
+      if (k ? k.nc !== nc : [...kids.values()].some((x) => x.nc === nc)) return false;
+      if (k) k.ps.push([oe, ne]); else kids.set(oc, { nc, ps: [[oe, ne]] });
+    }
+    const order = (list, pick) => [...kids].map(([oc, k]) => list.indexOf(pick(oc, k))).every((x, i, a) => !i || a[i - 1] < x);
+    const sorted = [...kids].sort((x, y) => (x[0].compareDocumentPosition(y[0]) & 4 ? -1 : 1)); kids.clear(); for (const [k, v] of sorted) kids.set(k, v);
+    if (!order([...o.childNodes], (oc) => oc) || !order([...n.childNodes], (_, k) => k.nc)) return false;
+    plan.push([o, n, kids]);
+    for (const [oc, k] of kids) if (oc !== k.ps[0][0] && !walk(oc, k.nc, k.ps)) return false;
+    return true;
+  };
+  if (!pairs.length || !walk(oldRoot, newRoot, pairs)) return false;
+  for (const [o, n, kids] of plan) {
+    const twin = new Map([...kids].map(([oc, k]) => [k.nc, oc]));
+    const want = [...n.childNodes].map((c) => twin.get(c) || c);
+    for (const c of [...o.childNodes]) if (!kids.has(c)) c.remove();
+    let at = o.firstChild;
+    for (const c of want) { if (c === at) at = at.nextSibling; else o.insertBefore(c, at); }
+    for (const [oc, k] of kids) syncAttrs(oc, k.nc, oc === k.ps[0][0]);
   }
-  chain.forEach(([o, n, oc, nc], i) => {
-    const before = [], after = []; let seen = false;
-    for (const k of [...n.childNodes]) { if (k === nc) { seen = true; continue; } (seen ? after : before).push(k); }
-    for (const k of [...o.childNodes]) if (k !== oc) k.remove();
-    oc.before(...before); oc.after(...after);
-    syncAttrs(oc, nc, i === chain.length - 1);
-  });
   return true;
 }
+// The story page: one element for as long as a story is open. Finished passages stay on it untouched.
+const Page = { doc: null, char: null, seen: new Map(), keep: null };
 const SCROLLERS = ['.overlay .sheet', '.phonethread', '.attachgrid', '.withchips', '.traytools', '.sbcast2', '.irislog'];
 const render = (...nodes) => {
   const kept = [...document.querySelectorAll('[data-keep]')].map((el) => [el.id, el.dataset.keep, el.type === 'checkbox' ? el.checked : el.value]);
   const old = document.getElementById('scroller');
-  const keep = old ? { top: old.scrollTop, atEnd: old.scrollTop + old.clientHeight >= old.scrollHeight - 40 } : null;
+  const keep = Page.keep || (old ? { top: old.scrollTop, atEnd: old.scrollTop + old.clientHeight >= old.scrollHeight - 40 } : null);
+  Page.keep = null;
   // panels and rows remember where they were scrolled to
   const scrolls = SCROLLERS.flatMap((sel) => [...$app.querySelectorAll(sel)].map((el, i) => [sel, i, el.getAttribute('aria-label') || '', el.scrollTop, el.scrollLeft]));
-  const act = document.activeElement, all = [...nodes, ...[overlays()].filter(Boolean)];
-  let done = false;
-  if (isTextField(act) && act.id && $app.contains(act)) {
-    const box = document.createElement('div'); box.append(...all);
-    const twin = box.querySelector(`#${CSS.escape(act.id)}`);
-    if (twin && twin.tagName === act.tagName) {
-      const start = act.selectionStart, end = act.selectionEnd;
-      done = graft($app, box, pathIn(act, $app), pathIn(twin, box));
-      if (done && document.activeElement !== act) { act.focus({ preventScroll: true }); try { act.setSelectionRange(start, end); } catch {} }
-    }
-    if (!done) $app.replaceChildren(...box.childNodes);
-  } else $app.replaceChildren(...all);
+  const act = document.activeElement, over = overlays(), box = document.createElement('div');
+  box.append(...nodes, ...(over ? [over] : []));
+  if (over && !document.body.classList.contains('hasoverlay')) { over.classList.add('arrive'); over.querySelector('.sheet')?.classList.add('arrive'); }
+  document.body.classList.toggle('hasoverlay', !!over);
+  // what stays put: the box you're typing in, and the story page
+  const pairs = [], twin = isTextField(act) && act.id && $app.contains(act) ? box.querySelector(`#${CSS.escape(act.id)}`) : null;
+  if (twin && twin.tagName === act.tagName) pairs.push([act, twin]);
+  const page = box.querySelector('#scroller');
+  if (page && old && $app.contains(old) && page.dataset.page && page.dataset.page === old.dataset.page) pairs.push([old, page]);
+  else if (page && Page.doc) page.append(Page.doc);
+  const start = act?.selectionStart, end = act?.selectionEnd;
+  let done = patchKeep($app, box, pairs);
+  if (!done && pairs.length > 1) done = patchKeep($app, box, pairs.slice(0, 1)) && (pairs.length = 1, true);
+  if (page && Page.doc && !$app.querySelector('#scroller > .doc')) (done ? document.getElementById('scroller') : page).append(Page.doc);
+  if (!done) $app.replaceChildren(...box.childNodes);
+  if (twin && done && document.activeElement !== act) { act.focus({ preventScroll: true }); try { act.setSelectionRange(start, end); } catch {} }
   for (const [sel, i, label, top, left] of scrolls) {
     const el = [...$app.querySelectorAll(sel)][i];
     if (el && (el.getAttribute('aria-label') || '') === label) { if (top) el.scrollTop = top; if (left) el.scrollLeft = left; }
@@ -206,7 +252,7 @@ const render = (...nodes) => {
   for (const [id, k, v] of kept) { const el = id && document.getElementById(id); if (el && el.dataset.keep === k) { if (el.type === 'checkbox') el.checked = v; else el.value = v; } }
   const sc = document.getElementById('scroller');
   // while the narrator writes (and right after) the reader's position is never moved by a redraw
-  if (sc && keep && !S.scrollEnd) sc.scrollTop = S.live || S.holdScroll ? keep.top : keep.atEnd ? sc.scrollHeight : keep.top;
+  if (sc && keep && !S.scrollEnd) { const to = S.live || S.holdScroll || !keep.atEnd ? keep.top : sc.scrollHeight - sc.clientHeight; if (Math.abs(sc.scrollTop - to) > 1) sc.scrollTop = to; }
   S.holdScroll = false;
   watchReader(sc);
   syncToast();
@@ -271,6 +317,9 @@ async function rememberKey() {
 function forgetKey() { // Lock / sign-out: forget the key everywhere
   try { sessionStorage.removeItem(MARK); sessionStorage.removeItem(VIEW); } catch {}
   keyStore('readwrite', (st) => st.clear()).catch(() => {});
+  // nothing readable stays behind in memory either
+  saveView.last = null; for (const b of picBlobs.values()) URL.revokeObjectURL(b); picBlobs.clear();
+  Object.assign(Page, { doc: null, char: null, seen: new Map(), keep: null }); vnHeld = {};
 }
 function sweepKeys() { // drop keys left behind by tabs/apps that were closed long ago
   keyStore('readwrite', (st) => {
@@ -281,7 +330,8 @@ function sweepKeys() { // drop keys left behind by tabs/apps that were closed lo
 function saveView() {
   try {
     if (!S.key) return;
-    sessionStorage.setItem(VIEW, JSON.stringify({ charId: S.char?.id || null, tab: S.tab || 'story' }));
+    const v = JSON.stringify({ charId: S.char?.id || null, tab: S.tab || 'story' });
+    if (v !== saveView.last) { sessionStorage.setItem(VIEW, v); saveView.last = v; }
   } catch {}
 }
 async function restoreSession() {
@@ -339,6 +389,20 @@ function watchForUpdates() {
   setInterval(checkVersion, 5 * 60 * 1000);
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') checkVersion(); });
 }
+
+// ---------- press feedback ----------
+// Every button answers the moment it's touched (before the tap has even finished), and Android phones give a light tick.
+const PRESS = 'button, summary, .btn, .phead, .story, [role="button"]';
+let pressed = null, pressedAt = 0;
+const letGo = () => { const el = pressed; pressed = null; if (el) setTimeout(() => el.classList.remove('press'), Math.max(0, 110 - (performance.now() - pressedAt))); };
+document.addEventListener('pointerdown', (e) => {
+  const el = e.target.closest?.(PRESS); letGo();
+  if (!el || el.disabled) return;
+  pressed = el; pressedAt = performance.now(); el.classList.add('press');
+}, { passive: true });
+for (const ev of ['pointerup', 'pointercancel', 'dragstart']) document.addEventListener(ev, letGo, { passive: true });
+document.addEventListener('click', (e) => { const el = e.target.closest?.(PRESS); if (el && !el.disabled && settings.haptics) { try { navigator.vibrate?.(8); } catch {} } }, { capture: true, passive: true });
+document.addEventListener('touchstart', () => {}, { passive: true }); // iPhones only show pressed states once a page listens for touches
 
 window.__ffdraw = () => draw(); // lets tests (and the console) force a redraw
 window.__ffnpc = (n) => { const e = npcs().find((x) => x.name.startsWith(n)); return e ? { name: e.name, stats: e.stats, kind: e.kind, shown: npcStats(e), nudge: e.nudge || null, pinged: e.pinged ?? null } : null; }; // test hook
@@ -981,7 +1045,8 @@ async function openCharacter(c) {
     S.lore = (await Promise.all(l.data.map(async (r) => ({ id: r.id, ...(await unseal(r.data_ct, r.data_iv)) })))).filter((x) => x.name !== undefined);
     S.images = im.data.map((r) => ({ id: r.id, kind: r.kind, message_id: r.message_id, url: null }));
     const first = [...S.images.filter((i) => i.kind === 'portrait'), ...S.images.filter((i) => i.kind === 'scene').slice(-4)];
-    await Promise.all(first.map((p) => ensureImage(p).catch(() => null))); // one unreadable picture never stops the story opening
+    // the words come first; pictures fill in behind them (and one unreadable picture never stops the story opening)
+    for (const p of first) ensureImage(p).then(() => { clearTimeout(lazyDraw); lazyDraw = setTimeout(draw, 60); }).catch(() => {});
   } catch (e) { S.char = null; return fail(e); }
   S.busy = false; S.scrollEnd = true; S.recap = null; draw();
   { const last = S.messages.filter((m) => m.role === 'narrator').at(-1); if (last && Date.now() - new Date(last.created_at).getTime() > 6 * 3600e3) recapNow().catch(() => {}); }
@@ -1154,9 +1219,10 @@ function watchReader(sc) {
 function revealLoop() {
   Stream.raf = 0;
   if (!S.live) return;
-  const st = liveScene(S.live.raw);
+  if (Stream.rawSeen !== S.live.raw) { Stream.rawSeen = S.live.raw; Stream.target = liveText(S.live.raw); Stream.st = liveScene(S.live.raw); }
+  const st = Stream.st;
   if (st !== (Stream.scene ?? null)) { Stream.scene = st; document.getElementById('livehead')?.replaceChildren(...liveHead()); }
-  const target = liveText(S.live.raw);
+  const target = Stream.target;
   const backlog = target.length - Stream.shown;
   if (backlog > 0) {
     Stream.shown += Math.max(1, Math.ceil(backlog / 14)); // ~quarter second to catch up, never a jump
@@ -1221,11 +1287,40 @@ function passageTools(m, isLast, extra = []) {
     isLast && redoTop() ? h('button', { class: 'tool', onclick: () => redoLast() }, '↷ Redo') : null);
 }
 
+// everything a finished passage shows, in one line of text: the same line means the same passage, so it's left alone
+function passageKey(m, pics, dec, ctx) {
+  const x = m.meta || {}, faces = dec || x.cast ? ctx.faces : 0;
+  return JSON.stringify([m.text, x.kind, x.scene?.title, x.dream, x.dreamOf, x.roll, x.event, x.cancelled, x.selfies, x.selfieFrom, x.cast, dec?.trait_changes, faces, ctx.look,
+    pics.length || x.selfieFrom ? !!S.painting : 0,
+    pics.map((p) => [p.id, !!p.url, !!p.broken, ctx.veil && !(S.revealed || new Set()).has(p.id), ctx.anims.has(p.id), !!animJobs[p.id], ctx.bubs[p.id] || 0]),
+    (ctx.newFaces[m.id] || []).filter((f) => !ctx.names.has(String(f.name || '').toLowerCase()))]);
+}
 function drawStory() {
-  const doc = h('div', { class: 'doc' });
-  const decisionFor = (id) => S.decisions.find((d) => d.message_id === id);
+  const onScreen = document.getElementById('scroller'); // where the reader is, before anything changes
+  if (onScreen) Page.keep = { top: onScreen.scrollTop, atEnd: onScreen.scrollTop + onScreen.clientHeight >= onScreen.scrollHeight - 40 };
+  if (!Page.doc || Page.char !== S.char.id) { Page.doc = h('div', { class: 'doc' }); Page.char = S.char.id; Page.seen = new Map(); Page.keep = null; }
+  const doc = { list: [], append(...n) { this.list.push(...n); } };
+  const decs = new Map(S.decisions.map((d) => [d.message_id, d])), picsOf = new Map();
+  for (const im of S.images) if (im.message_id) picsOf.set(im.message_id, [...(picsOf.get(im.message_id) || []), im]);
+  const decisionFor = (id) => decs.get(id);
+  const lastTold = S.messages.findLast ? S.messages.findLast((x) => x.role === 'narrator') : [...S.messages].reverse().find((x) => x.role === 'narrator');
+  const firstTold = S.messages.findIndex((x) => x.role === 'narrator');
+  const ctx = { faces: [currentPortrait()?.url, ...S.lore.map((l) => l.portrait)].map((u) => (u ? `${u.length}${u.slice(-12)}` : '')).join('|'),
+    look: [settings.paragraphs, settings.avoidGod, settings.avoidWords, settings.bubbles, S.char.name].join('|'), veil: spice().art, anims: animIds(), bubs: bubbleStore(),
+    newFaces: chronicle()?.faces || {}, names: new Set(S.lore.map((l) => String(l.name).toLowerCase())) };
+  const seen = new Map(), all = doc.append.bind(doc);
   S.messages.forEach((m, i) => {
     const isLast = i === S.messages.length - 1;
+    // a finished passage nobody is touching: reuse it exactly as it stands
+    const still = m.id && !isLast && m !== lastTold && S.editing !== m.id && S.selected !== m.id && S.paintingFor !== m.id;
+    const mine = picsOf.get(m.id) || [], key = still ? `${i === firstTold}${passageKey(m, mine, decs.get(m.id), ctx)}` : null, hit = still && Page.seen.get(m.id);
+    if (hit && hit.m === m && hit.key === key && hit.pics.length === mine.length && hit.pics.every((p, k) => p === mine[k])) { all(...hit.nodes); seen.set(m.id, hit); return; }
+    const from = doc.list.length;
+    drawPassage(m, i, isLast, mine);
+    if (still) seen.set(m.id, { m, key, pics: mine, nodes: doc.list.slice(from) });
+  });
+  Page.seen = seen;
+  function drawPassage(m, i, isLast, pics) {
     const editing = S.editing === m.id;
     if (m.role === 'player' && m.meta?.kind !== 'story') {
       doc.append(selectable(m, h('div', { class: 'seg player' },
@@ -1239,9 +1334,8 @@ function drawStory() {
         !editing ? passageTools(m, isLast, [h('span', { class: 'muted small' }, '✍ your text')]) : null)));
       return;
     }
-    const pics = S.images.filter((im) => im.message_id === m.id);
     const dec = decisionFor(m.id);
-    if (m.meta?.scene?.title) doc.append(sceneBreak(m.meta.scene.title, i === 0 || !S.messages.slice(0, i).some((x) => x.role === 'narrator')));
+    if (m.meta?.scene?.title) doc.append(sceneBreak(m.meta.scene.title, i === 0 || i === firstTold));
     if (m.meta?.dream) doc.append(sceneBreak(m.meta.dreamOf ? `A dream of ${m.meta.dreamOf.split(/\s+/)[0]}` : 'A dream'));
     doc.append(selectable(m, h('div', { class: `seg narrator${m.meta?.dream ? ' dream' : ''}` },
       m.meta?.roll ? h('div', { class: `roll ${outcomeClass(m.meta.roll.outcome)}` }, rollLine(m.meta.roll),
@@ -1250,11 +1344,11 @@ function drawStory() {
       editing ? editorFor(m) : h('div', { class: 'prose' }, displayText(m.text)),
       newFacesRow(m),
       // pictures go under the passage they show
-      S.paintingFor === m.id ? h('div', { class: 'painting muted small' }, h('span', { class: 'spin' }, '🎨'), ' Painting this scene…') : null,
+      S.paintingFor === m.id ? h('div', { class: 'artph painting', role: 'status' }, h('span', { class: 'muted small' }, h('span', { class: 'spin' }, '🎨'), ' Painting this scene…')) : null,
       ...pics.map((p) => !p.url ? lazyPic(p) : h('figure', { class: `artwrap${spice().art && !(S.revealed || new Set()).has(p.id) ? ' veiled' : ''}`,
         onclick: (ev) => { if (!ev.currentTarget.classList.contains('veiled')) return; ev.stopPropagation(); (S.revealed ||= new Set()).add(p.id); ev.currentTarget.classList.remove('veiled'); } },
         h('div', { class: 'artframe' },
-          h('img', { class: 'art', src: p.url, alt: m.meta?.selfies?.[p.id] ? `Selfie from ${m.meta.selfies[p.id]}` : 'Scene illustration',
+          h('img', { class: 'art', src: p.url, decoding: 'async', style: p.ar ? `aspect-ratio:${p.ar}` : null, alt: m.meta?.selfies?.[p.id] ? `Selfie from ${m.meta.selfies[p.id]}` : 'Scene illustration',
             onclick: m.meta?.selfies?.[p.id] ? (ev) => { if (ev.currentTarget.closest('.veiled')) return; S.lightbox = { url: p.url, caption: `📸 ${m.meta.selfies[p.id]}` }; draw(); } : null }),
           !m.meta?.selfies?.[p.id] ? bubbleLayer(m, p) : null),
         m.meta?.selfies?.[p.id] ? h('figcaption', { class: 'muted small' }, `📸 Selfie from ${m.meta.selfies[p.id]}`) : null,
@@ -1279,21 +1373,25 @@ function drawStory() {
         ? h('button', { class: 'selfiebtn', disabled: !!S.painting, onclick: (ev) => { ev.stopPropagation(); askSelfie(m.meta.selfieFrom, m); } },
           S.painting === `selfie:${m.meta.selfieFrom}` ? '📸 Taking it…' : `📸 See ${m.meta.selfieFrom.split(/\s+/)[0]}’s selfie`) : null,
       castLine(m.meta?.cast),
-      m === [...S.messages].reverse().find((x) => x.role === 'narrator') && !S.live && !editing && npcs().length ? hereLine() : null,
-      m === [...S.messages].reverse().find((x) => x.role === 'narrator') && !S.live && !editing ? placeLine() : null,
-      m === [...S.messages].reverse().find((x) => x.role === 'narrator') && !S.live && !editing ? recapCard() : null,
+      m === lastTold && !S.live && !editing && npcs().length ? hereLine() : null,
+      m === lastTold && !S.live && !editing ? placeLine() : null,
+      m === lastTold && !S.live && !editing ? recapCard() : null,
       dec ? changeChips(dec.trait_changes) : null,
       !editing ? passageTools(m, isLast, [
         h('button', { class: 'tool', onclick: () => readAloud(m.text) }, '🔊 Read'),
         h('button', { class: 'tool', disabled: !!S.painting, onclick: () => pictureScene(m) }, S.painting === 'scene' ? '📸 Picturing…' : '📸 Picture it'),
         h('button', { class: 'tool', disabled: !!S.painting, onclick: () => illustrate(m) }, '🎨 Plan a shot')]) : null)));
-  });
+  }
 
   if (S.live) {
     doc.append(h('div', { class: 'seg narrator', id: 'liveseg' },
       h('div', { id: 'livehead' }, ...liveHead()),
       h('div', { class: 'prose' }, h('span', { id: 'live' }, liveText(S.live.raw).slice(0, Stream.shown)), h('span', { class: 'cursor', 'aria-hidden': 'true' }, '▍'))));
   }
+
+  { let at = Page.doc.firstChild; const want = new Set(doc.list);
+    for (const c of [...Page.doc.childNodes]) if (!want.has(c)) { if (c === at) at = c.nextSibling; c.remove(); }
+    for (const c of doc.list) { if (c === at) at = at.nextSibling; else Page.doc.insertBefore(c, at); } }
 
   const pr = pendingRoll();
   let composer;
@@ -1328,8 +1426,8 @@ function drawStory() {
       h('div', { class: 'row' },
         h('button', { onclick: () => bringIn(fresh) }, S.messages.length ? `✦ Bring ${fresh.length > 1 ? 'them' : fresh[0]} into the story` : '✦ Begin with them'),
         h('button', { class: 'ghost small', onclick: () => { S.pendingIntro = []; draw(); } }, 'Later'))) : null,
-    h('div', { id: 'scroller', class: 'scroller', onpointerdown: maybeRead,
-      onscroll: (e) => { e.currentTarget.dataset.atEnd = nearBottom() ? '1' : '0'; onUserScroll(); if (!S.live) maybeRead(e); } }, doc),
+    h('div', { id: 'scroller', class: 'scroller', 'data-page': S.char.id, onpointerdown: maybeRead,
+      onscroll: (e) => { e.currentTarget.dataset.atEnd = nearBottom() ? '1' : '0'; onUserScroll(); if (!S.live) maybeRead(e); } }),
     h('div', { class: 'dock' }, composer),
     settings.vn && S.messages.length ? vnView() : null);
 }
@@ -1432,6 +1530,18 @@ function vnPicture(i, list) {
   }
   return { p: null, own: false };
 }
+let vnHeld = {};
+function vnPic(p) { if (vnHeld.url !== p.url) vnHeld = { url: p.url, img: h('img', { class: 'vnpic', src: p.url, alt: 'Scene' }), back: null }; return vnHeld.img; }
+function vnBack(p) {
+  vnPic(p);
+  if (!vnHeld.back) {
+    const c = h('canvas', { class: 'vnbg', width: 18, height: 32, 'aria-hidden': 'true' }), im = vnHeld.img;
+    const paint = () => { try { c.getContext('2d').drawImage(im, 0, 0, 18, 32); } catch {} };
+    if (im.complete && im.naturalWidth) paint(); else im.addEventListener('load', paint, { once: true });
+    vnHeld.back = c;
+  }
+  return vnHeld.back;
+}
 function vnView() {
   const { v, list, i, m, beats } = vnState();
   const b = beats[v.beat] || { text: '' };
@@ -1446,8 +1556,8 @@ function vnView() {
     vnStep(ev.clientX - r.left < r.width * 0.3 ? -1 : 1);
   };
   return h('div', { class: 'vn', onclick: tapZone },
-    p?.url ? h('div', { class: 'vnbg', style: `background-image:url("${p.url}")` }) : null,
-    p?.url ? h('img', { class: 'vnpic', src: p.url, alt: 'Scene' }) : h('div', { class: 'vnpic vnempty' }, S.painting ? '🎨 Painting the scene…' : ''),
+    p?.url ? vnBack(p) : null,
+    p?.url ? vnPic(p) : h('div', { class: 'vnpic vnempty' }, S.painting ? '🎨 Painting the scene…' : ''),
     h('div', { class: 'vntop' },
       h('button', { class: 'vnbtn', 'aria-label': 'Leave visual-novel mode', onclick: () => { settings.vn = false; draw(); } }, '✕'),
       h('span', { class: 'vnpos' }, `${i + 1}/${list.length}`),
@@ -1542,13 +1652,14 @@ function rollCard(pr) {
 // the mode (✋ Do / 💬 Talk / ✍ Story), the text box itself, undo, and ➤ send (➜ continue when the box is empty).
 // Everything else lives in the ＋ tray, which opens only when you ask for it.
 const MODES = [['do', '✋', 'Do'], ['say', '💬', 'Talk'], ['story', '✍', 'Story']];
-const autosize = (el) => { if (!el) return; el.style.height = 'auto'; el.style.height = `${Math.min(el.scrollHeight + 2, 140)}px`; };
+const GROWS = !!window.CSS?.supports?.('field-sizing', 'content');
+const autosize = (el) => { if (!el || (GROWS && el.id === 'action')) return; el.style.height = 'auto'; el.style.height = `${Math.min(el.scrollHeight + 2, 140)}px`; };
 const keepFocus = (e) => { if (document.activeElement?.id === 'action') e.preventDefault(); }; // tapping a bar button keeps the keyboard up
 function syncSendBtn() {
   const b = document.getElementById('sendbtn'), has = !!(val('action') || '').trim();
   document.querySelector('.composer')?.classList.toggle('hastext', has);
   if (!b) return;
-  b.textContent = has ? '➤' : '➜';
+  if (b.dataset.has !== String(has)) { b.dataset.has = String(has); b.replaceChildren(icon(has ? 'send' : 'right')); }
   b.setAttribute('aria-label', has ? (S.inputMode === 'story' ? 'Add to the story' : 'Send') : 'Continue the story');
   b.classList.toggle('primary', has || !S.messages.length);
 }
@@ -2357,6 +2468,7 @@ function ensureImage(p) {
     p.url = await openPicture(data.data_ct, data.data_iv);
     // unreadable (e.g. saved under another passphrase): remember that, so nothing keeps retrying it in a loop
     if (!p.url) { p.broken = true; throw new Error('This picture can’t be opened.'); }
+    await shapeOf(p);
     return p.url;
   })().finally(() => imageLoads.delete(p.id)));
   return imageLoads.get(p.id);
@@ -2370,6 +2482,10 @@ const imgObserver = 'IntersectionObserver' in window ? new IntersectionObserver(
     ensureImage(p).then(() => { clearTimeout(lazyDraw); lazyDraw = setTimeout(draw, 60); }).catch(() => { en.target.textContent = 'Picture unavailable'; });
   }
 }, { rootMargin: '1200px 0px' }) : null;
+// read the picture's proportions (and decode it) before it goes on the page
+async function shapeOf(p) {
+  try { const im = new Image(); im.src = srcOf(p.url); await Promise.race([im.decode(), new Promise((r) => setTimeout(r, 2500))]); if (im.naturalWidth) p.ar = `${im.naturalWidth}/${im.naturalHeight}`; } catch {}
+}
 function lazyPic(p, cls = 'artph') {
   const el = h('div', { class: cls, 'data-img': p.id }, h('span', { class: 'muted small' }, '🖼 Loading picture…'));
   if (imgObserver) imgObserver.observe(el); else ensureImage(p).then(() => draw()).catch(() => {});
@@ -6194,6 +6310,7 @@ function settingsSheet() {
     h('div', { class: 'muted small' }, 'Text size'), segmented(settings.textSize, [['s', 'S'], ['m', 'M'], ['l', 'L'], ['xl', 'XL']], set('textSize')),
     h('div', { class: 'muted small' }, 'Line spacing'), segmented(settings.spacing, [['normal', 'Normal'], ['relaxed', 'Relaxed']], set('spacing')),
     h('div', { class: 'muted small' }, 'Theme'), segmented(settings.theme, [['dark', 'Dark'], ['sepia', 'Sepia'], ['light', 'Light']], set('theme')),
+    navigator.vibrate ? h('label', { class: 'muted small block' }, h('input', { type: 'checkbox', checked: settings.haptics, onchange: (e) => { settings.haptics = e.target.checked; } }), 'A light buzz when you press a button') : null,
     h('p', { class: 'prose sample' }, 'The rain had not stopped for three days, and the lanterns of Greyhaven burned low.')),
     fold('s_story', 'sect setgroup', '✦ Story & AI', false,
     h('h3', {}, 'Dice'),

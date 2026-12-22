@@ -97,17 +97,23 @@ export const ICONS = {
 };
 export const EMOJI_ICON = {"✦": "spark", "✨": "spark", "🌟": "spark", "🖼": "image", "🎨": "palette", "📸": "camera", "📷": "camera", "↻": "refresh", "↺": "refresh", "🔄": "refresh", "📱": "phone", "✓": "check", "✅": "check", "🗺": "map", "🔞": "heartlock", "✎": "pencil", "✏": "pencil", "✍": "pen", "🎲": "dice", "🎰": "dice", "📖": "book", "📚": "book", "📜": "scroll", "💬": "chat", "🗣": "chat", "⏳": "hourglass", "✕": "x", "✗": "x", "❌": "x", "×": "x", "👕": "shirt", "👗": "shirt", "👙": "shirt", "🌙": "moon", "🌑": "moon", "📌": "pin", "📍": "mappin", "👤": "user", "👥": "users", "▶": "play", "⏵": "play", "🔊": "sound", "＋": "plus", "➕": "plus", "■": "stop", "⏹": "stop", "➤": "send", "🔒": "lock", "🔓": "unlock", "🔑": "key", "📥": "inbox", "←": "left", "➜": "right", "✋": "hand", "👐": "hand", "💭": "thought", "🎬": "film", "🎥": "film", "🍀": "clover", "🌡": "heat", "⬇": "download", "⬆": "upload", "⋯": "more", "↷": "redo", "↶": "undo", "↩": "undo", "⚠": "warn", "⚙": "gear", "📋": "clip", "⤢": "expand", "🗑": "trash", "🐢": "slow", "🧩": "puzzle", "💗": "heart", "💞": "heart", "🌹": "heart", "💌": "heart", "💔": "broken", "⏭": "skip", "⏩": "skip", "⏮": "back", "⚡": "bolt", "👑": "crown", "🛏": "bed", "📞": "call", "💾": "save", "📁": "folder", "🎤": "mic", "🧠": "brain", "⇆": "swap", "⇶": "swap", "⏸": "pause", "⑂": "branch", "🔥": "flame", "🕯": "candle", "⚖": "scale", "👁": "eye", "👀": "eye", "🙈": "eyeoff", "🎚": "sliders", "🎧": "headphones", "🏆": "trophy", "📊": "chart", "📎": "attach", "🎭": "mask", "🚫": "ban", "☰": "menu", "ⓘ": "info", "↗": "link", "💡": "bulb", "🎁": "gift", "⚔": "swords", "🚶": "walk", "🏷": "tag", "🗜": "zip", "👂": "ear", "🏛": "landmark", "🎯": "target", "🕵": "search", "🔍": "search", "🏠": "home", "🌍": "globe"};
 
+const made = new Map(); // each icon is built once and then copied: far cheaper than parsing it every time
 export function icon(name, cls = '') {
+  const key = `${name}|${cls}`;
+  if (made.has(key)) return made.get(key).cloneNode(true);
   const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
   s.setAttribute('viewBox', '0 0 24 24'); s.setAttribute('class', `ic${cls ? ` ${cls}` : ''}`); s.setAttribute('aria-hidden', 'true');
   s.innerHTML = ICONS[name] || ''; // our own constant markup, never story text
-  return s;
+  made.set(key, s);
+  return s.cloneNode ? s.cloneNode(true) : s;
 }
 const RE = new RegExp(`(${Object.keys(EMOJI_ICON).sort((a, b) => b.length - a.length).join('|')})[\\uFE0E\\uFE0F]?`, 'gu');
 const LEFTOVER = /^(?:\p{Extended_Pictographic}[\uFE0F\u200D\p{Emoji_Modifier}]*)+\s+/u;
 // "📱 Phone" → [icon, " Phone"]. An emoji with no icon is dropped from the front of a label and left alone elsewhere.
+const MAYBE = /[\u00D7\u2190-\u2BFF\uFF0B\uD83C-\uD83E]/; // nothing icon-like in it: leave straight away
 export function iconify(text) {
   const t = String(text), out = [];
+  if (!MAYBE.test(t)) return [t];
   RE.lastIndex = 0;
   let at = 0, m;
   while ((m = RE.exec(t))) {
