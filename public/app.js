@@ -5,6 +5,7 @@ import { mountBubbles } from './bubbles.js';
 import { scrubWords, revealing } from './wordfilter.js';
 import { icon, iconify, plainLabel } from './icons.js';
 import { cut, mend } from './emoji.js';
+import { dropTags, cleanPassage } from './tags.js';
 import { noThink, isNarration, cleanThread, closing, replyPlan, replyDelay } from './textline.js';
 import { segmentSpeech, speechPlan, pickSeed, guessSex, SEED_POOLS, KOKORO, KOKORO_NARRATOR, kokoroLabel, pickKokoro, wav16 } from './voices.js';
 
@@ -1047,7 +1048,7 @@ async function openCharacter(c) {
     S.char.memory = await safeDecrypt(c.memory_ct, c.memory_iv);
     S.char.authorsNote = await safeDecrypt(c.authors_note_ct, c.authors_note_iv);
     S.char.appearance = await safeDecrypt(c.appearance_ct, c.appearance_iv);
-    S.messages = await Promise.all(m.data.map(async (r) => ({ ...r, meta: r.roll || {}, text: await safeDecrypt(r.ciphertext, r.iv) })));
+    S.messages = await Promise.all(m.data.map(async (r) => ({ ...r, meta: r.roll || {}, text: r.role === 'narrator' ? cleanPassage(await safeDecrypt(r.ciphertext, r.iv)) : await safeDecrypt(r.ciphertext, r.iv) })));
     S.decisions = await Promise.all(d.data.map(async (r) => ({ ...r, summary: await safeDecrypt(r.summary_ct, r.summary_iv) })));
     S.lore = (await Promise.all(l.data.map(async (r) => ({ id: r.id, ...(await unseal(r.data_ct, r.data_iv)) })))).filter((x) => x.name !== undefined);
     S.images = im.data.map((r) => ({ id: r.id, kind: r.kind, message_id: r.message_id, url: null }));
@@ -1167,8 +1168,7 @@ const knownCharactersRaw = () => {
 const avoidOpts = () => ({ god: settings.avoidGod, words: settings.avoidWords });
 const scrub = (t) => scrubWords(t, avoidOpts());
 function liveText(raw) {
-  return noThink(raw)
-    .replace(/\[\[[\s\S]*?\]\]/g, '').replace(/\[\[?[^\]]*$/, '').replace(/\n{3,}/g, '\n\n').trimStart().replace(/[\s\S]*/, (t) => scrub(t));
+  return dropTags(noThink(raw), { live: true }).trimStart().replace(/[\s\S]*/, (t) => scrub(t));
 }
 
 // ---- smooth streaming ----
@@ -1958,6 +1958,7 @@ async function runTurn(mode, opts = {}) {
     }
     if (!cancelled) await revealFinished();
     if (!done) throw new Error('The narrator was cut off. Try ↻ Retry.');
+    done.narrative = cleanPassage(done.narrative || ''); // whichever server wrote it
     if (!done.narrative && !done.rollRequest && !start?.roll) throw new Error('The narrator returned nothing. Try again.');
 
     // 1. save player's message

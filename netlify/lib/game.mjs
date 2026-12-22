@@ -3,6 +3,7 @@
 import { cut } from '../../public/emoji.js';
 import { readScene, maskQuotes } from './scene.mjs';
 import { noThink } from '../../public/textline.js';
+import { boxTags, dropTags } from '../../public/tags.js';
 import { randomInt, createHmac, timingSafeEqual } from 'node:crypto';
 
 export const MAX_DELTA_PER_TURN = 2;
@@ -266,7 +267,7 @@ export function momentInstruction(m = {}, lore = []) {
   if (m.roll) out.push(MOMENT_ROLL[m.roll] || '');
   out.push('Keep everyone\'s consent, limits and feelings real; end with the [[MOMENT]] line, then one line ' +
     '[[ACTIONS: … | … | … | …]] — 4 short, specific things the protagonist could do next right now (a touch, a word, a change of pace or position, ' +
-    'something in the room), from tender to bold, each within the partner\'s limits and written as the protagonist\'s action ("Kiss down her neck").');
+    'something in the room), from tender to bold, each within the partner\'s limits and written as the protagonist\'s action ("Kiss down her neck"). Both lines keep their double square brackets.');
   return out.filter(Boolean).join(' ');
 }
 
@@ -615,7 +616,7 @@ export function optionsMessages({ passage, request, traits = [] }) {
 }
 
 export function parseSegment(raw, traits = [], lore = []) {
-  let text = stripThink(raw);
+  let text = boxTags(stripThink(raw)); // notes that came without their brackets get them back
   let rollRequest = null;
   const traitChanges = {};
   const nm = text.match(/\[\[\s*NPC\s*:\s*([^\]]*)\]\]/i);
@@ -678,7 +679,7 @@ export function parseSegment(raw, traits = [], lore = []) {
       if (delta) traitChanges[known.name] = delta;
     }
   }
-  text = text.replace(/\[\[[\s\S]*?\]\]/g, '').replace(/\[\[[\s\S]*$/, '').replace(/\n{3,}/g, '\n\n').trim();
+  text = dropTags(text).trim();
   return { narrative: text, rollRequest, traitChanges, npcChanges, scene, castMarks, outfits, moment, actions };
 }
 

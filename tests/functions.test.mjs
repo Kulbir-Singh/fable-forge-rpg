@@ -2190,3 +2190,24 @@ test('😊 emoji: never cut in half, broken ones never shown or sent, tags with 
   assert.deepEqual(j, { replies: [], react: '🥺', wait: 'ignore' }); assert.ok(calls.filter((c) => c.url.includes('chat/completions')).every((c) => !/\\ud8/i.test(c.opts.body)));
   globalThis.textReply = null;
 });
+
+test('narrator notes without their brackets are still notes: used, and never shown — while writing, when saved, or in old passages', async () => {
+  const { parseSegment } = await import('../netlify/lib/game.mjs');
+  const { boxTags, dropTags, cleanPassage } = await import('../public/tags.js');
+  const lore = [{ npc: 'Serena Vance', name: 'Serena Vance', age: 27 }];
+  const acts = ["Follow Serena's lead", 'Pull her down beside you', 'Ask again who the girl is'];
+  const story = 'Serena smiles.\n\n“Stay,” she says.';
+  for (const tail of [`MOMENT: Serena Vance | heated\nACTIONS: ${acts.join(' | ')}`, `[MOMENT: Serena Vance | heated]\n[ACTIONS: ${acts.join(' | ')}]`, `**MOMENT:** Serena Vance | heated\n**ACTIONS:** ${acts.join(' | ')}`,
+    `MOMENT: Serena Vance | heated ACTIONS: ${acts.join(' | ')}`, `[[MOMENT: Serena Vance | heated]]\n[[ACTIONS: ${acts.join(' | ')}]]`, `[[MOMENT: Serena Vance | heated\n[[ACTIONS: ${acts.join(' | ')}`, `MOMENT: Serena Vance | heated\nACTIONS:\n- ${acts.join('\n- ')}`]) {
+    const seg = parseSegment(`${story}\n\n${tail}`, [], lore);
+    assert.equal(seg.narrative, story, tail); assert.deepEqual(seg.moment, { with: ['Serena Vance'], stage: 'heated' }, tail); assert.deepEqual(seg.actions, acts, tail);
+    assert.equal(cleanPassage(`${story}\n\n${tail}`), story, tail);
+  }
+  const seg = parseSegment('He nods.\nTRAITS: Charm +1\nROLL: Charm | hard | Talk him round', [{ name: 'Charm', value: 10 }], []);
+  assert.equal(seg.narrative, 'He nods.'); assert.deepEqual(seg.traitChanges, { Charm: 1 }); assert.equal(seg.rollRequest.difficulty, 'hard');
+  // while it's being written, no piece of a note flashes up
+  const full = `${story}\n\nMOMENT: Serena Vance | heated\nACTIONS: Follow her | Stay`;
+  for (let i = story.length; i <= full.length; i++) { const t = dropTags(full.slice(0, i), { live: true }).trim(); assert.ok(t === story, JSON.stringify(t.slice(-30))); }
+  // capitals that are story stay
+  for (const t of ['The sign reads:\nSCENE: a locked room\nYou step back.', 'STOP: no entry.\nYou wait.', 'It was a moment: brief, bright.', 'The file says\nOPTIONS: none\nand nothing else.']) { assert.equal(parseSegment(t, [], []).narrative, t); assert.equal(cleanPassage(t), t); }
+});

@@ -2,6 +2,7 @@
 // modes: begin | act (player input) | continue | roll (resolve a roll the narrator asked for)
 // Server-side dice; rolls are HMAC-signed so a retry can reuse the same result but can't be faked.
 // Plaintext only passes through memory here (NovelAI must read it); nothing is logged or stored.
+import { boxTags } from '../../public/tags.js';
 import { varietyInstruction } from '../lib/variety.mjs';
 import { env, json, verifyUser, rollSecret, naiHeaders, naiChat, replyText, writerModel, trackerModel, writerRefused, restWriter } from '../lib/common.mjs';
 import { readScene, maskQuotes } from '../lib/scene.mjs';
@@ -229,6 +230,7 @@ export default async (req) => {
         // ran out of room or time mid-way: keep it to the last complete sentence and let the app carry on
         // only carry on when it stopped clearly short of the length asked for (not when it's long enough already),
         // and never chain a continuation onto a continuation
+        full = boxTags(full);
         const words = full.replace(/\[\[[^\]]*\]\]?/g, '').split(/\s+/).filter(Boolean).length;
         const cut = (cutByTime || finish === 'length') && !resumeOf && words < LENGTHS[length][2] * 0.8;
         if (cutByTime || finish === 'length') full = trimToSentence(full);
