@@ -693,32 +693,8 @@ details.qptags { margin: 4px 0; } details.qptags > summary { font-size: .9rem; c
 
 .awayhint { color: var(--muted); margin: 4px 0; } .linkish { background: none; border: 0; padding: 0; min-height: 0; color: var(--gold); text-decoration: underline; font-size: inherit; }
 
-/* ---------- 📱 phone ---------- */
-.contacts { display: flex; flex-direction: column; gap: 6px; }
-.contact { display: flex; align-items: center; gap: 10px; text-align: left; padding: 8px 10px; border-radius: 12px; background: var(--bg); border: 1px solid var(--line); color: var(--ink); min-height: 56px; }
-.contact .avatar { width: 40px; height: 40px; margin: 0; }
-.clip1 { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 60vw; }
-.badge { background: var(--gold); color: #1a1208; border-radius: 999px; min-width: 22px; height: 22px; padding: 0 6px; display: inline-flex; align-items: center; justify-content: center; font-size: .8rem; font-weight: 700; }
-.phonehead { align-items: center; gap: 8px; } .phonehead .avatar { width: 30px; height: 30px; margin: 0; }
-.phonethread { display: flex; flex-direction: column; gap: 6px; max-height: 52vh; min-height: 30vh; overflow-y: auto; padding: 10px 4px; margin: 8px 0; background: rgba(0,0,0,.18); border-radius: 14px; }
-.txt { max-width: 78%; padding: 8px 12px; border-radius: 18px; line-height: 1.4; white-space: pre-wrap; word-wrap: break-word; font-size: .98rem; }
-.txt.me { align-self: flex-end; background: #3b6fd6; color: #fff; border-bottom-right-radius: 5px; }
-.txt.them { align-self: flex-start; background: #3a3633; color: #f2ece6; border-bottom-left-radius: 5px; }
-.txt.typing { display: flex; gap: 4px; padding: 12px 14px; }
-.txt.typing span { width: 7px; height: 7px; border-radius: 50%; background: #bbb; animation: vnblink 1s infinite; }
-.txt.typing span:nth-child(2) { animation-delay: .2s; } .txt.typing span:nth-child(3) { animation-delay: .4s; }
-.phonecompose { align-items: flex-end; gap: 6px; } .phonecompose textarea { flex: 1; min-height: 42px; max-height: 110px; resize: none; border-radius: 20px; padding: 10px 14px; }
-.phonecompose button { border-radius: 50%; width: 44px; height: 44px; padding: 0; }
 
-.voicemsg { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.vplay { width: 34px; height: 34px; min-height: 0; border-radius: 50%; padding: 0; background: var(--gold); color: #1a1208; border: 0; }
-.vwave { letter-spacing: 1px; opacity: .7; }
-.vtext { flex-basis: 100%; } .vtext summary { cursor: pointer; }
-.photomsg { padding: 4px; } .photomsg img { display: block; max-width: 220px; max-height: 300px; border-radius: 14px; cursor: zoom-in; }
-.photowait { padding: 30px 18px; }
-.phoneasks { margin: 4px 0; }
 
-.txt.fromstory::after { content: ' 📖'; font-size: .7em; opacity: .6; }
 
 .newfaces { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 6px 0 2px; }
 /* ✍ chapter wishes */
@@ -729,7 +705,6 @@ details.qptags { margin: 4px 0; } details.qptags > summary { font-size: .9rem; c
 .wishideas .chip { white-space: nowrap; flex: 0 0 auto; font-size: .85em; }
 .wishbox > label { display: flex; flex-direction: column; align-items: stretch; gap: .3em; }
 /* 📎 sending pictures */
-.phonecompose .attachbtn { background: transparent; border: 1px solid rgba(255,255,255,.15); font-size: 1.1em; }
 .attach { border: 1px solid rgba(255,255,255,.1); border-radius: 14px; padding: .6em .7em; margin: .3em 0; display: grid; gap: .45em; background: rgba(255,255,255,.03); }
 .attach textarea { width: 100%; }
 .attachopts { display: grid; gap: .4em; }
@@ -744,8 +719,6 @@ details.qptags { margin: 4px 0; } details.qptags > summary { font-size: .9rem; c
 .pickpic.on { border-color: #d9a84e; box-shadow: 0 0 0 2px #d9a84e; }
 .pickpic img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block; }
 .pickpic > span.muted { position: absolute; inset: 0; display: grid; place-items: center; }
-.photomsg .pcap { padding: 4px 8px 2px; }
-.txt.me.photomsg { background: #3b6fd6; }
 .attach .err { color: #f19a8f; margin: 0; }
 .pickpic img:not(.in) { opacity: 0; } .pickpic img.in { opacity: 1; transition: opacity .2s; }
 .pickpic.broken { opacity: .35; }
@@ -833,18 +806,7 @@ body.typing .toast, body.trayopen .toast { opacity: 0 !important; pointer-events
 .heatmeter i { display: inline-block; width: 54px; height: 6px; border-radius: 99px; background: rgba(255,255,255,.12); overflow: hidden; }
 .heatmeter b { display: block; height: 100%; background: linear-gradient(90deg, #ffb199, #ff4d6d); }
 .poses .chips { max-height: 30vh; overflow-y: auto; }
-/* 📱 real-life texting */
-.txtstatus { align-self: flex-end; font-size: 11px; color: var(--muted); margin: -2px 6px 4px 0; }
-.txtsys { align-self: center; font-size: 11px; color: var(--muted); background: rgba(255,255,255,.05); border-radius: 99px; padding: 2px 10px; margin: 4px 0; white-space: pre-wrap; }
-.phonethread .txt + .txt.them, .phonethread .txt.me + .txt.me { margin-top: 2px; }
 
-/* 📱 human touches + 📌 plans */
-.txt.reacted { position: relative; margin-top: 12px !important; }
-.tapback { position: absolute; top: -12px; font-size: 13px; line-height: 1; background: #2a2a31; border: 2px solid var(--bg, #141418); border-radius: 99px; padding: 3px 5px; }
-.txt.me .tapback { left: -8px; } .txt.them .tapback { right: -8px; }
-.txtunsent { align-self: flex-start; font-size: 12px; font-style: italic; color: var(--muted); padding: 2px 6px; }
-.txtplans { display: flex; flex-direction: column; gap: 4px; margin: 0 0 6px; }
-.txtplan { background: rgba(212,166,74,.12); border: 1px solid rgba(212,166,74,.35); border-radius: 10px; padding: 5px 10px; }
 
 /* ---------- v50: one icon style, nothing on top of the story, controls that fit ---------- */
 .ic { width: 1.15em; height: 1.15em; flex: 0 0 auto; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; vertical-align: -.2em; }
@@ -941,12 +903,6 @@ button.working { position: relative; overflow: hidden; } button.working::after {
 .scroller { overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
 @media (prefers-reduced-motion: reduce) { .press:not(:disabled) { transform: none; } .artph::before, button.working::after, .sheet.arrive, .overlay.arrive, .irisorb.busy, .castpill.h4 { animation: none !important; } }
 
-/* ---------- texts: grouped like a phone does it ---------- */
-.phonethread { gap: 8px; } .phonethread .txt.more { margin-bottom: -5px; }
-.txt.me.more { border-bottom-right-radius: 18px; } .txt.them.more { border-bottom-left-radius: 18px; }
-.txt.me.more + .txt.me { border-top-right-radius: 7px; } .txt.them.more + .txt.them { border-top-left-radius: 7px; }
-.phonethread .txt + .txt.them, .phonethread .txt.me + .txt.me { margin-top: 0; }
-.txtlater { align-self: center; font-size: .74rem; color: var(--muted); padding: 8px 0 2px; }
 
 /* ---------- ✨ clips that play inside the story ---------- */
 .moving { position: absolute; left: 0; top: 6px; width: 100%; height: calc(100% - 12px); object-fit: cover; border-radius: 12px; opacity: 0; transition: opacity .28s ease; pointer-events: none; }
@@ -976,3 +932,88 @@ button.working { position: relative; overflow: hidden; } button.working::after {
 @media (prefers-reduced-motion: reduce) { .animscript.directing::after { animation: none; } }
 .animlabel .animscript textarea { display: block; width: 100%; margin: 0; }
 .pacebox { margin: 14px 0 6px; display: grid; gap: 6px; }
+
+/* ---------- 📱 phone: a messaging app of its own — header, chat and message box, with only the chat scrolling ---------- */
+.overlay.phone { bottom: auto; top: var(--vvtop, 0px); height: var(--vvh, 100dvh); }
+body.storymode .overlay.phone { top: 0; height: 100%; } /* there the page itself already follows the keyboard */
+.phoneui { --them: #35302c; --themtext: #f4eee6; --mine: #3566c8; display: flex; flex-direction: column; height: 100%; max-height: none; padding: 0; overflow: hidden; border-radius: 0; border-width: 0; background: var(--bg); }
+:root[data-theme="light"] .phoneui { --them: #e9e6df; --themtext: #1d1b18; } :root[data-theme="sepia"] .phoneui { --them: #e8dcc2; --themtext: #3b2f22; }
+@media (min-width: 620px) { .overlay.phone { align-items: center; } .phoneui { height: min(100% - 48px, 860px); width: 480px; border: 1px solid var(--line); border-radius: 20px; } }
+.phoneui .grow { min-width: 0; }
+.phonehead { flex: none; display: flex; align-items: center; gap: 4px; min-height: 60px; padding: calc(6px + env(safe-area-inset-top)) 8px 6px; background: var(--panel); border-bottom: 1px solid var(--line); }
+.phonehead h2 { margin: 0 0 0 10px; font-size: 1.35rem; }
+.pbtn { flex: none; position: relative; display: grid; place-items: center; width: 44px; height: 44px; padding: 0; border-radius: 50%; background: none; color: var(--ink); box-shadow: none; } .pbtn .ic { width: 22px; height: 22px; }
+.pbtn .dotn { position: absolute; top: 2px; right: 0; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 99px; background: var(--gold); color: #1a1208; font: 700 11px/18px Inter, sans-serif; text-align: center; }
+.pwho { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; padding: 2px 4px; min-height: 48px; background: none; color: var(--ink); text-align: left; box-shadow: none; }
+.pface { position: relative; flex: none; display: block; line-height: 0; } .pface .avatar { width: 38px; height: 38px; margin: 0; } .contact .pface .avatar { width: 48px; height: 48px; }
+.phoneui .avatar.empty { background: color-mix(in srgb, var(--gold) 22%, var(--panel)); color: var(--ink); font: 600 1rem/1 Inter, sans-serif; }
+.pface.here::after { content: ''; position: absolute; right: 0; bottom: 0; width: 12px; height: 12px; border-radius: 50%; background: #4fb06a; border: 2px solid var(--panel); box-sizing: border-box; } .contact .pface.here::after { width: 14px; height: 14px; border-color: var(--bg); }
+.cmid { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; line-height: 1.3; } .cmid strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.psub { font-size: .8rem; font-weight: 400; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.phonehead .heatmeter { flex: none; flex-direction: column; align-items: flex-end; gap: 3px; font-size: .72rem; color: var(--muted); } .phonehead .heatmeter i { width: 48px; }
+
+/* all chats */
+.phonelist { flex: 1; overflow-y: auto; overscroll-behavior: contain; padding: 4px 0 calc(20px + env(safe-area-inset-bottom)); }
+.phonelist > :not(.contacts) { margin-left: 16px; margin-right: 16px; } .phonelist > button.full { width: calc(100% - 32px); margin-top: 14px; }
+.contacts { display: flex; flex-direction: column; }
+.contact { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 72px; padding: 10px 16px; border-radius: 0; background: none; color: var(--ink); text-align: left; font-weight: 400; box-shadow: none; }
+.contact + .contact { border-top: 1px solid color-mix(in srgb, var(--line) 60%, transparent); }
+.cname { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: 1rem; } .cname strong { font-weight: 600; }
+.clast { font-size: .88rem; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cend { flex: none; display: flex; flex-direction: column; align-items: flex-end; gap: 5px; min-width: 30px; } .cwhen { font-size: .76rem; color: var(--muted); }
+.contact.unread .cname strong { font-weight: 700; } .contact.unread .clast { color: var(--ink); font-weight: 500; } .contact.unread .cwhen { color: var(--gold); font-weight: 600; }
+.badge { background: var(--gold); color: #1a1208; border-radius: 999px; min-width: 22px; height: 22px; padding: 0 6px; display: inline-flex; align-items: center; justify-content: center; font-size: .78rem; font-weight: 700; }
+.phonelabel { margin-top: 18px; margin-bottom: 2px; font-size: .8rem; font-weight: 600; color: var(--muted); }
+
+/* one chat */
+.txtplans { flex: none; display: flex; flex-direction: column; gap: 4px; max-height: 96px; overflow-y: auto; padding: 8px 12px 0; }
+.txtplan { background: color-mix(in srgb, var(--gold) 13%, transparent); border: 1px solid color-mix(in srgb, var(--gold) 35%, transparent); border-radius: 10px; padding: 6px 10px; }
+.threadwrap { flex: 1 1 0; min-height: 84px; position: relative; display: flex; }
+.phonethread { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 10px; overflow-y: auto; overscroll-behavior: contain; padding: 14px 12px 10px; outline: 0; }
+.phonethread > :first-child { margin-top: auto; } /* a short chat sits by the message box, like on a real phone */
+.txt { position: relative; flex: none; max-width: min(80%, 340px); padding: 8px 13px; border-radius: 19px; line-height: 1.4; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 1rem; }
+.txt.me { align-self: flex-end; background: var(--mine); color: #fff; border-bottom-right-radius: 5px; }
+.txt.them { align-self: flex-start; background: var(--them); color: var(--themtext); border-bottom-left-radius: 5px; }
+.txt.more { margin-bottom: -7px; } .txt.me.more { border-bottom-right-radius: 19px; } .txt.them.more { border-bottom-left-radius: 19px; }
+.txt.me.more + .txt.me { border-top-right-radius: 7px; } .txt.them.more + .txt.them { border-top-left-radius: 7px; }
+.txt.fresh { animation: txtin .18s cubic-bezier(.2,.8,.3,1.1); } @keyframes txtin { from { transform: translateY(10px) scale(.96); opacity: 0; } }
+.txt.fromstory::after { content: ' 📖'; font-size: .7em; opacity: .6; }
+.txt.reacted { margin-top: 12px; }
+.tapback { position: absolute; top: -15px; font-size: 14px; line-height: 1; background: var(--panel); border: 2px solid var(--bg); border-radius: 99px; padding: 4px 5px; } .txt.me .tapback { left: -14px; } .txt.them .tapback { right: -14px; }
+.txt.typing { display: flex; gap: 4px; padding: 14px; } .txt.typing span { width: 7px; height: 7px; border-radius: 50%; background: currentColor; opacity: .75; animation: vnblink 1s infinite; }
+.txt.typing span:nth-child(2) { animation-delay: .2s; } .txt.typing span:nth-child(3) { animation-delay: .4s; }
+.txtlater { flex: none; display: flex; align-items: center; gap: 10px; padding: 6px 0 0; font-size: .76rem; color: var(--muted); } .txtlater::before, .txtlater::after { content: ''; flex: 1; height: 1px; background: var(--line); }
+.txtlater.new { color: var(--gold); font-weight: 600; } .txtlater.new::before, .txtlater.new::after { background: color-mix(in srgb, var(--gold) 50%, transparent); }
+.txtsys { flex: none; align-self: center; max-width: 90%; text-align: center; font-size: .75rem; color: var(--muted); white-space: pre-wrap; }
+.txtunsent { flex: none; align-self: flex-start; font-size: .82rem; font-style: italic; color: var(--muted); padding: 2px 6px; }
+.txtstatus, .txttime { flex: none; align-self: flex-end; font-size: .75rem; color: var(--muted); margin: -6px 4px 0; } .txttime:not(.mine) { align-self: flex-start; }
+.txtstatus.bad { color: var(--down); font-size: .82rem; } .txtstatus.bad .linkish { padding: 8px 4px; box-shadow: none; }
+.voicemsg { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 9px 13px 7px 9px; }
+.vplay { display: grid; place-items: center; width: 40px; height: 40px; min-height: 0; border-radius: 50%; padding: 0; background: var(--gold); color: #1a1208; border: 0; }
+.vwave { display: flex; align-items: center; gap: 2px; height: 26px; } .vwave i { width: 3px; border-radius: 2px; background: currentColor; opacity: .5; } .voicemsg.on .vwave i { opacity: 1; background: var(--gold); }
+.vsecs { font-size: .8rem; opacity: .8; font-variant-numeric: tabular-nums; }
+.vtext { flex-basis: 100%; font-size: .9rem; } .vtext summary { cursor: pointer; list-style: none; padding: 4px; font-size: .8rem; opacity: .8; text-decoration: underline; text-underline-offset: 2px; } .vtext summary::-webkit-details-marker { display: none; } .vtext > div { padding: 2px 4px 4px; }
+.photomsg { padding: 4px; } .photomsg img { display: block; width: auto; max-width: 100%; max-height: min(320px, 44vh); border-radius: 15px; cursor: zoom-in; } .photomsg .pcap { padding: 6px 9px 4px; }
+.photowait { display: grid; place-items: center; align-content: center; gap: 8px; width: 190px; height: 250px; border-radius: 15px; background: rgba(128,120,110,.16); font-size: .85rem; } .photowait .ic { width: 28px; height: 28px; opacity: .7; } .photowait.coming { animation: softpulse 1.4s ease-in-out infinite; }
+.phoneempty { margin: auto; display: grid; justify-items: center; gap: 4px; text-align: center; padding: 24px; max-width: 320px; } .phoneempty .avatar { width: 72px; height: 72px; margin: 0 0 8px; font-size: 1.6rem; }
+.threadwrap .tojump { position: absolute; right: 12px; bottom: 10px; display: none; align-items: center; gap: 6px; min-width: 44px; height: 44px; padding: 0 11px; border-radius: 99px; background: var(--panel); color: var(--ink); border: 1px solid var(--line); box-shadow: var(--e2); font-size: .85rem; } .threadwrap.up .tojump { display: inline-flex; } .threadwrap:not(.up) .tojump { display: none; }
+.tojump .ic { width: 20px; height: 20px; transform: rotate(-90deg); } .tojump.news { background: var(--gold); color: #1a1208; border-color: transparent; padding-right: 15px; }
+
+/* the message box */
+.phonefoot { flex: 0 1 auto; min-height: 0; display: flex; flex-direction: column; background: var(--panel); border-top: 1px solid var(--line); padding: 8px 8px calc(8px + env(safe-area-inset-bottom)); }
+.phoneasks { flex: none; display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; margin: 0 -8px 8px; padding: 0 12px; } .phoneasks::-webkit-scrollbar { display: none; } .phoneasks .chip { flex: none; white-space: nowrap; }
+.phonefoot.hastext .phoneasks { display: none; }
+.phonecompose { flex: none; display: flex; align-items: flex-end; gap: 4px; }
+.phonecompose textarea { flex: 1; min-width: 0; min-height: 44px; max-height: 128px; margin: 0; resize: none; border-radius: 22px; padding: 10px 16px; line-height: 1.4; field-sizing: content; }
+.attachbtn { color: var(--muted); } .attachbtn.on { color: var(--gold); }
+.psend { flex: none; display: grid; place-items: center; width: 44px; height: 44px; padding: 0; border-radius: 50%; } .psend .ic { width: 20px; height: 20px; }
+.phonefoot:not(.hastext) .psend { background: none; color: var(--muted); box-shadow: none; }
+.phonefoot .attach { flex: 0 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; margin: 0 0 8px; }
+/* notes appear under the header, never over the message box */
+body.hasoverlay.inphone .toast, body.hasoverlay.inphone .achpop { top: calc(env(safe-area-inset-top) + 66px) !important; bottom: auto !important; transform: translateY(-180%) !important; } body.hasoverlay.inphone .toast.show, body.hasoverlay.inphone .achpop.show { transform: none !important; }
+body.inphone .speaking { display: none; }
+@media (prefers-reduced-motion: reduce) { .txt.fresh, .photowait.coming, .txt.typing span { animation: none; } }
+.phonefoot textarea:focus { outline: 0; border-color: var(--gold); } .athead .ic { color: var(--gold); margin-right: 4px; }
+.phonefoot .attach { gap: 8px; padding: 10px 12px; } .phonefoot .attach p { margin: 0; } .phonefoot .attach .row { margin: 0; flex-wrap: nowrap; } .phonefoot .attach label.block { display: grid; gap: 4px; } .phonefoot .attachprev { max-height: 22vh; }
+@media (min-width: 620px) { body.hasoverlay.inphone .toast, body.hasoverlay.inphone .achpop { top: 96px !important; left: calc(50% - 222px) !important; right: auto !important; width: 444px; } }
+.phonefoot .attachopts > * { margin: 0; min-height: 44px; } .phonefoot .attachopts .filebtn { display: flex; align-items: center; justify-content: center; padding: 10px 16px; font: 600 .95rem Inter, sans-serif; }

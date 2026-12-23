@@ -139,7 +139,7 @@ const $app = document.getElementById('app');
 // ---------- DOM helper (textContent only → no HTML injection) ----------
 // Controls, headings and help text show line icons; story text, chats and people's own words are never touched.
 const ICON_TAGS = new Set(['button', 'summary', 'label', 'h1', 'h2', 'h3', 'h4']);
-const ICON_CLASS = /(?:^|\s)(?:muted|ticon|spin|sbbusy|heatnum|awayhint|barctx|chip|vnpos|irisname|event|roll|achicon|txtsys|txtplan)(?:\s|$)/;
+const ICON_CLASS = /(?:^|\s)(?:muted|ticon|spin|sbbusy|heatnum|awayhint|barctx|chip|vnpos|irisname|event|roll|achicon|txtsys|txtplan|athead)(?:\s|$)/;
 // Pictures are kept as text (that's how they're encrypted). Handing that text to the browser again and again makes it decode
 // the whole picture every time, so each one is turned into a real picture file in memory once, and shown from there.
 const picBlobs = new Map();
@@ -240,6 +240,7 @@ const render = (...nodes) => {
   box.append(...nodes, ...(over ? [over] : []));
   if (over && !document.body.classList.contains('hasoverlay')) { over.classList.add('arrive'); over.querySelector('.sheet')?.classList.add('arrive'); }
   document.body.classList.toggle('hasoverlay', !!over);
+  document.body.classList.toggle('inphone', !!over?.classList.contains('phone'));
   // what stays put: the box you're typing in, and the story page
   const pairs = [], twin = isTextField(act) && act.id && $app.contains(act) ? box.querySelector(`#${CSS.escape(act.id)}`) : null;
   if (twin && twin.tagName === act.tagName) pairs.push([act, twin]);
@@ -256,7 +257,7 @@ const render = (...nodes) => {
     const el = [...$app.querySelectorAll(sel)][i];
     if (el && (el.getAttribute('aria-label') || '') === label) { if (top) el.scrollTop = top; if (left) el.scrollLeft = left; }
   }
-  const ab = document.getElementById('action'); if (ab?.value) autosize(ab);
+  for (const id of ['action', 'phonemsg']) { const ab = document.getElementById(id); if (ab?.value) autosize(ab); }
   for (const [id, k, v] of kept) { const el = id && document.getElementById(id); if (el && el.dataset.keep === k) { if (el.type === 'checkbox') el.checked = v; else el.value = v; } }
   const sc = document.getElementById('scroller');
   // while the narrator writes (and right after) the reader's position is never moved by a redraw
@@ -1104,13 +1105,14 @@ function syncViewport() {
     if (document.body.classList.contains('storymode') && (window.scrollX || window.scrollY) && !zoomed) window.scrollTo(0, 0);
     const sc = document.getElementById('scroller');
     if (sc && !S.live && sc.dataset.atEnd !== '0' && document.activeElement?.id === 'action') sc.scrollTop = sc.scrollHeight; // keep the latest line visible as the keyboard opens
+    if (S.sheet?.type === 'phone') stickThread();
   });
 }
 // Rotation: phones report the new size late and in several steps (and iOS sometimes skips the last resize event),
 // so measure again a few times until it settles, and ignore the scroll events the re-layout causes.
 function onRotate() {
   S.readingAt = Date.now() + 1200;
-  if (document.activeElement?.blur && document.activeElement.id !== 'action') document.activeElement.blur();
+  if (document.activeElement?.blur && !['action', 'phonemsg'].includes(document.activeElement.id)) document.activeElement.blur();
   rotTimers.forEach(clearTimeout);
   rotTimers = [0, 120, 300, 600, 1000, 1600].map((ms) => setTimeout(syncViewport, ms));
 }
@@ -1684,7 +1686,7 @@ function rollCard(pr) {
 // Everything else lives in the ＋ tray, which opens only when you ask for it.
 const MODES = [['do', '✋', 'Do'], ['say', '💬', 'Talk'], ['story', '✍', 'Story']];
 const GROWS = !!window.CSS?.supports?.('field-sizing', 'content');
-const autosize = (el) => { if (!el || (GROWS && el.id === 'action')) return; el.style.height = 'auto'; el.style.height = `${Math.min(el.scrollHeight + 2, 140)}px`; };
+const autosize = (el) => { if (!el || (GROWS && (el.id === 'action' || el.id === 'phonemsg'))) return; el.style.height = 'auto'; el.style.height = `${Math.min(el.scrollHeight + 2, 140)}px`; };
 const keepFocus = (e) => { if (document.activeElement?.id === 'action') e.preventDefault(); }; // tapping a bar button keeps the keyboard up
 function syncSendBtn() {
   const b = document.getElementById('sendbtn'), has = !!(val('action') || '').trim();
@@ -4874,10 +4876,17 @@ function phoneThread(e) {
 }
 const phoneUnread = (e) => phoneThread(e).filter((m) => m.from === 'them' && (m.inbox ? !m.read : m.t > (e.textsRead || 0))).length;
 const phoneUnreadAll = () => npcs().reduce((n, e) => n + phoneUnread(e), 0);
+const textDrafts = new Map(); // a text you started stays in its chat while you look elsewhere
+const draftKey = (name) => `${S.char?.id}|${name}`;
 function openPhone(name = null) {
-  S.sheet = { type: 'phone', with: name }; S.toolsOpen = false; draw();
-  if (name) markThreadRead(name);
-  setTimeout(() => { const t = document.querySelector('.phonethread'); if (t) t.scrollTop = t.scrollHeight; document.getElementById('phonemsg')?.focus(); }, 60);
+  const e = name && npcs().find((x) => x.name === name);
+  const isNew = (m) => m.from === 'them' && (m.inbox ? !m.read : m.t > (e.textsRead || 0));
+  S.sheet = { type: 'phone', with: name, ...(e ? { draft: textDrafts.get(draftKey(name)) || '', newFrom: phoneThread(e).find(isNew)?.t } : {}) }; S.toolsOpen = false; draw();
+  if (!e) return;
+  markThreadRead(name);
+  autosize(document.getElementById('phonemsg'));
+  if (window.matchMedia?.('(pointer: fine)').matches) document.getElementById('phonemsg')?.focus(); // on a phone the keyboard waits until you tap the box
+  scrollThread(true);
 }
 async function markThreadRead(name) {
   const e = npcs().find((x) => x.name === name); if (!e) return;
@@ -5026,16 +5035,30 @@ async function sendText(pic = null) {
   const text = (val('phonemsg') || '').trim(); if (!e || (!text && !pic)) return;
   if (pic && typeof pic.desc !== 'string') pic = null; // only a real picture, never a stray event
   const n = narratorCount(), mine = { from: 'you', text: cut(mend(text), 600), t: Date.now(), n, seen: false, ...(pic ? { photo: pic.desc.slice(0, 400), image: pic.image } : {}) };
-  sh.status = 'sent'; sh.draft = '';
+  sh.status = 'sent'; sh.draft = ''; delete sh.newFrom; textDrafts.delete(draftKey(e.name));
   { const box = document.getElementById('phonemsg'); if (box) { box.value = ''; box.dispatchEvent(new Event('input')); } }
   try {
     const { id, ...rest } = e;
     const saving = persistLore({ id, ...rest, texts: [...(e.texts || []), mine].slice(-80), textsRead: Date.now() });
-    draw(); scrollThread(); // on screen straight away
+    draw(); scrollThread(true); // on screen straight away
     await saving;
-  } catch (err) { return fail(err); }
+  } catch (err) { return textFailed(e.name, 'save', err); }
   setTimeout(() => { if (S.sheet === sh && sh.status === 'sent') { sh.status = 'delivered'; draw(); } }, 700);
   answerSoon(e.name, pickUpIn(e, text));
+}
+// kept per chat, so it's still there when you come back to it
+function textFailed(name, what, err) {
+  console.error(err);
+  const key = draftKey(name), c = Chats.get(key) || {}; Chats.set(key, c); c.failed = what;
+  if (S.sheet?.type === 'phone' && S.sheet.with === name) { S.sheet.status = null; draw(); scrollThread(); }
+  else if (S.char) { S.notice = `📱 ${name.split(/\s+/)[0]} didn’t get back to you — open the chat to try again.`; draw(); }
+}
+async function retryText(name) {
+  const e = npcs().find((x) => x.name === name), c = Chats.get(draftKey(name)); if (!e || !c) return;
+  c.failed = null; if (S.sheet?.with === name) S.sheet.status = 'sent'; draw(); scrollThread();
+  try { await persistLore(e); } catch (err) { return textFailed(name, 'save', err); }
+  if (S.sheet?.with === name) { S.sheet.status = 'delivered'; draw(); }
+  answerSoon(name, 300, { sooner: true });
 }
 function pickUpIn(e, said = '') {
   const last = phoneThread(e).filter((m) => m.from === 'them').at(-1), st = npcStats(e) || {};
@@ -5073,7 +5096,7 @@ async function answerNow(name, key, c) {
   const fresh = npcs().find((x) => x.name === name); if (!fresh) return;
   const mine = phoneThread(fresh).filter((m) => m.from === 'you' && m.seen === false); // everything they haven't looked at yet
   if (!mine.length) return;
-  c.busy = true; const n = narratorCount(), pic = [...mine].reverse().find((m) => m.photo), words = mine.map((m) => m.text).filter(Boolean).join('\n');
+  c.busy = true; c.failed = null; const n = narratorCount(), pic = [...mine].reverse().find((m) => m.photo), words = mine.map((m) => m.text).filter(Boolean).join('\n');
   const upTo = mine.at(-1).t, open = () => S.char?.id === charId && S.sheet?.type === 'phone' && S.sheet.with === name;
   const seenNow = async (extra = {}) => { const cur = npcs().find((x) => x.name === name); if (cur) { const { id, ...rest } = cur; await persistLore({ id, ...rest, texts: (cur.texts || []).map((m) => (m.seen === false && m.t <= upTo ? { ...m, seen: true, ...(m.t === upTo ? extra : {}) } : m)) }); } };
   try {
@@ -5091,7 +5114,7 @@ async function answerNow(name, key, c) {
     if (S.char?.id !== charId) return;
     await seenNow(); // these have been read now, answered or not
     await receiveTexts(fresh, { ...j, reading: words.length, answered: mine.length }, n);
-  } catch (err) { if (open()) S.sheet.status = null; fail(err); }
+  } catch (err) { if (S.char?.id === charId) textFailed(name, 'answer', err); }
   finally {
     c.busy = false; if (open()) S.sheet.typing = false; draw(); scrollThread();
     // you wrote again while they were answering
@@ -5175,23 +5198,36 @@ function prepareVoice(text, who) {
   } catch {}
 }
 const voiceSecs = (t) => Math.max(2, Math.round(String(t).split(/\s+/).length / 2.6));
+// the wave is drawn from the words, so every message has its own and keeps it
+const voiceBars = (t) => { let x = 7; const n = Math.min(26, 12 + Math.round(voiceSecs(t) / 2)); return Array.from({ length: n }, (_, i) => { x = (x * 31 + String(t).charCodeAt((i * 7) % t.length)) % 9973; return 25 + (x % 76); }); };
+const clockOf = (t) => {
+  const d = new Date(t), day = (x) => new Date(x).setHours(0, 0, 0, 0), days = Math.round((day(Date.now()) - day(t)) / 864e5), at = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  return days <= 0 ? at : days === 1 ? `Yesterday, ${at}` : `${d.toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short' })}, ${at}`;
+};
 function textBubble(m, e) {
+  const first = e.name.split(/\s+/)[0], me = m.from === 'you', sh = S.sheet;
   if (m.from === 'sys') return h('div', { class: 'txtsys' }, m.text);
-  if (m.unsent) return h('div', { class: 'txtunsent' }, `${e.name.split(/\s+/)[0]} unsent a message`);
-  if (m.voice) return h('div', { class: 'txt them voicemsg' },
-    h('button', { class: 'vplay', 'aria-label': 'Play voice message', onclick: () => readAloud(m.voice, { only: e.name }) }, '▶'),
-    h('span', { class: 'vwave' }, '▁▃▅▂▆▃▁▄▂▅'), h('span', { class: 'small muted' }, `0:${String(voiceSecs(m.voice)).padStart(2, '0')}`),
-    h('details', { class: 'vtext' }, h('summary', { class: 'small muted' }, 'Show text'), h('div', { class: 'small' }, m.voice)));
-  if (m.photo) {
-    const img = m.image ? S.images.find((i) => i.id === m.image) : null, me = m.from === 'you';
-    if (img && !img.url && !img.broken && !imageLoads.has(img.id)) ensureImage(img).then(() => { draw(); scrollThread(); }).catch(() => draw());
-    return h('div', { class: `txt ${me ? 'me' : 'them'} photomsg` },
-      img?.url ? h('img', { src: img.url, alt: m.photo, onclick: () => { S.lightbox = { url: img.url, caption: me ? `📷 You → ${e.name.split(/\s+/)[0]}` : `📷 ${e.name.split(/\s+/)[0]}` }; draw(); } })
-        : h('div', { class: 'photowait small muted' }, m.pending ? '📷 Sending a photo…' : m.failed ? '📷 Photo didn’t load' : '📷 Photo'),
-      m.text ? h('div', { class: 'pcap' }, me ? m.text : scrub(m.text)) : null);
+  if (m.unsent) return h('div', { class: 'txtunsent' }, `${first} unsent a message`);
+  if (m.voice) {
+    const on = speaking && sh?.playing === m.t;
+    return h('div', { class: `txt them voicemsg${on ? ' on' : ''}` },
+      h('button', { class: 'vplay', 'aria-label': on ? 'Stop' : `Play ${first}’s voice message`, onclick: () => { if (on) { sh.playing = null; stopReading(); } else { readAloud(m.voice, { only: e.name }); sh.playing = m.t; } draw(); } }, on ? '■' : '▶'),
+      h('span', { class: 'vwave', 'aria-hidden': 'true' }, ...voiceBars(m.voice).map((v) => h('i', { style: `height:${v}%` }))),
+      h('span', { class: 'vsecs' }, `${Math.floor(voiceSecs(m.voice) / 60)}:${String(voiceSecs(m.voice) % 60).padStart(2, '0')}`),
+      fold(`voice${m.t}`, 'vtext', 'Read it', false, h('div', {}, m.voice)));
   }
-  return h('div', { class: `txt ${m.from === 'you' ? 'me' : 'them'}${m.story ? ' fromstory' : ''}${m.react ? ' reacted' : ''}`, title: m.story ? 'Sent in the story' : '' }, m.from === 'you' ? m.text : scrub(m.text),
-    m.react ? h('span', { class: 'tapback', title: `${e.name.split(/\s+/)[0]} reacted` }, m.react) : null);
+  if (m.photo) {
+    const img = m.image ? S.images.find((i) => i.id === m.image) : null;
+    if (img && !img.url && !img.broken && !imageLoads.has(img.id)) ensureImage(img).then(() => { draw(); scrollThread(); }).catch(() => draw());
+    return h('div', { class: `txt ${me ? 'me' : 'them'} photomsg${m.react ? ' reacted' : ''}` },
+      img?.url ? h('img', { src: img.url, alt: m.photo, onload: stickThread, onclick: () => { S.lightbox = { url: img.url, caption: me ? `📷 You → ${first}` : `📷 ${first}` }; draw(); } })
+        : h('div', { class: `photowait${m.pending || (img && !img.broken) ? ' coming' : ''}` }, icon('camera'), h('span', {}, m.pending ? 'Sending a photo…' : m.failed || img?.broken ? 'Photo didn’t load' : 'Photo')),
+      m.text ? h('div', { class: 'pcap' }, me ? m.text : scrub(m.text)) : null,
+      m.react ? h('span', { class: 'tapback', title: `${first} reacted` }, m.react) : null);
+  }
+  // tap a text to see when it was sent
+  return h('div', { class: `txt ${me ? 'me' : 'them'}${m.story ? ' fromstory' : ''}${m.react ? ' reacted' : ''}`, onclick: () => { if (!sh || String(window.getSelection?.() || '')) return; sh.peek = sh.peek === m.t ? null : m.t; draw(); stickThread(); } },
+    me ? m.text : scrub(m.text), m.react ? h('span', { class: 'tapback', title: `${first} reacted` }, m.react) : null);
 }
 // 📎 Sending a picture: take one of yourself (painted like your story's pictures), pick one from the story, or upload one.
 // The character can't see pixels, so every picture goes with a short description of what's in it — that's what they react to.
@@ -5267,7 +5303,7 @@ async function sendPhoto() {
     if (at.mode === 'device') { at.busy = true; draw(); image = (await saveImage('scene', null, at.device)).id; }
     sh.attach = null; draw();
     await sendText({ desc: seen, image });
-  } catch (err) { at.busy = false; fail(err); }
+  } catch (err) { console.error(err); at.busy = false; at.err = `That picture couldn’t be sent: ${String(err.message || err).slice(0, 100)}`; sh.attach = at; draw(); }
 }
 // ✨ Animate: WaveSpeedAI brings a story picture to life. The picture is sent to WaveSpeed — the one place a picture leaves
 // your encryption — and the finished clip is kept on this device, encrypted with your passphrase. From then on the clip
@@ -5712,7 +5748,7 @@ function thumbOf(i) {
 function attachPanel(e) {
   const sh = S.sheet, at = sh.attach, first = e.name.split(/\s+/)[0];
   const close = h('button', { class: 'x', 'aria-label': 'Close', onclick: () => { sh.attach = null; draw(); } }, '×');
-  if (at.mode === 'menu') return h('div', { class: 'attach' }, h('div', { class: 'row' }, h('strong', { class: 'grow small' }, `Send ${first} a picture`), close),
+  if (at.mode === 'menu') return h('div', { class: 'attach' }, h('div', { class: 'row' }, h('strong', { class: 'grow small athead' }, `Send ${first} a picture`), close),
     h('div', { class: 'attachopts' },
       h('button', { class: 'ghost', onclick: () => { sh.attach = { mode: 'take', desc: '' }; draw(); setTimeout(() => document.getElementById('photodesc')?.focus(), 40); } }, '📸 Take one of me'),
       h('button', { class: 'ghost', onclick: () => { sh.attach = { mode: 'view', desc: '', who: inFront().filter((l) => l.name !== e.name).slice(0, 3).map((l) => l.name) }; draw(); } }, '👀 What I see'),
@@ -5723,24 +5759,23 @@ function attachPanel(e) {
     oninput: (ev) => { at.desc = ev.target.value; }, onchange: (ev) => { at.desc = ev.target.value; } });
   const err = at.err ? h('p', { class: 'small err' }, at.err) : null;
   const hint = photoOk(e) ? null : h('p', { class: 'muted small' }, `Pictures to ${first} stay fully clothed.`);
-  const caption = h('p', { class: 'muted small' }, 'Anything you type in the message box goes with it as a caption.');
-  const sendBtn = (label = '➤ Send') => h('button', { disabled: !!at.busy, onclick: sendPhoto }, at.busy ? '⏳ Sending…' : label);
+  const caption = h('p', { class: 'muted small' }, at.busy ? 'One moment…' : 'Add a caption below if you like, then send.'); // the box's own ➤ sends it
   const back = h('button', { class: 'ghost small', onclick: () => { sh.attach = { mode: 'menu' }; draw(); } }, '‹ Back');
   if (at.mode === 'take') {
-    if (at.preview) return h('div', { class: 'attach' }, h('div', { class: 'row' }, h('strong', { class: 'grow small' }, '📸 Your picture'), close),
-      h('img', { class: 'attachprev', src: at.preview.url, alt: at.preview.desc }), err, caption,
-      h('div', { class: 'row' }, h('button', { class: 'ghost small', disabled: !!at.busy, onclick: () => { at.preview = null; takePhoto(); } }, at.busy ? '⏳ Taking…' : '↻ Take another'), sendBtn()));
-    return h('div', { class: 'attach' }, h('div', { class: 'row' }, back, h('strong', { class: 'grow small' }, '📸 What’s in the picture?'), close),
+    if (at.preview) return h('div', { class: 'attach' }, h('div', { class: 'row' }, h('strong', { class: 'grow small athead' }, '📸 Your picture'), close),
+      h('img', { class: 'attachprev', onload: stickThread, src: at.preview.url, alt: at.preview.desc }), err, caption,
+      h('div', { class: 'row' }, h('button', { class: 'ghost small', disabled: !!at.busy, onclick: () => { at.preview = null; takePhoto(); } }, at.busy ? '⏳ Taking…' : '↻ Take another')));
+    return h('div', { class: 'attach' }, h('div', { class: 'row' }, back, h('strong', { class: 'grow small athead' }, '📸 What’s in the picture?'), close),
       descBox('e.g. a mirror selfie in my new red dress, wink'), hint, err,
       h('button', { disabled: !!at.busy, onclick: () => { at.desc = val('photodesc') || at.desc; if (!String(at.desc || '').trim()) { at.err = 'Say what’s in the picture first.'; return draw(); } takePhoto(); } }, at.busy ? '⏳ Taking the picture…' : '📸 Take it'));
   }
   if (at.mode === 'view') {
-    if (at.preview) return h('div', { class: 'attach' }, h('div', { class: 'row' }, h('strong', { class: 'grow small' }, '👀 What you see'), close),
-      h('img', { class: 'attachprev', src: at.preview.url, alt: at.preview.desc }),
+    if (at.preview) return h('div', { class: 'attach' }, h('div', { class: 'row' }, h('strong', { class: 'grow small athead' }, '👀 What you see'), close),
+      h('img', { class: 'attachprev', onload: stickThread, src: at.preview.url, alt: at.preview.desc }),
       h('label', { class: 'small block animlabel' }, `What’s in it (what ${first} sees)`, descBox('')), err, caption,
-      h('div', { class: 'row' }, h('button', { class: 'ghost small', disabled: !!at.busy, onclick: () => { at.desc = val('photodesc') || at.desc; at.preview = null; takeView(); } }, at.busy ? '⏳ Taking…' : '↻ Take another'), sendBtn()));
+      h('div', { class: 'row' }, h('button', { class: 'ghost small', disabled: !!at.busy, onclick: () => { at.desc = val('photodesc') || at.desc; at.preview = null; takeView(); } }, at.busy ? '⏳ Taking…' : '↻ Take another')));
     const people = inFront(), flip = (n) => { at.desc = val('photodesc') ?? at.desc; at.who = at.who.includes(n) ? at.who.filter((x) => x !== n) : [...at.who, n].slice(-3); draw(); };
-    return h('div', { class: 'attach' }, h('div', { class: 'row' }, back, h('strong', { class: 'grow small' }, '👀 A photo through your eyes'), close),
+    return h('div', { class: 'attach' }, h('div', { class: 'row' }, back, h('strong', { class: 'grow small athead' }, '👀 A photo through your eyes'), close),
       people.length ? h('div', { class: 'small muted' }, 'Who’s in the shot') : null,
       people.length ? h('div', { class: 'chips' }, ...people.map((l) => h('button', { class: `chip pick${at.who.includes(l.name) ? ' on' : ''}`, 'aria-pressed': String(at.who.includes(l.name)), disabled: !!at.busy, onclick: () => flip(l.name) }, l.name.split(/\s+/)[0]))) : null,
       descBox('What are you looking at? e.g. the view from the roof at night. Leave empty for what’s in front of you now.'),
@@ -5749,57 +5784,111 @@ function attachPanel(e) {
   }
   if (at.mode === 'story') {
     const pics = pickablePics(e);
-    return h('div', { class: 'attach' }, h('div', { class: 'row' }, back, h('strong', { class: 'grow small' }, '🖼 Pick a picture'), close),
+    return h('div', { class: 'attach' }, h('div', { class: 'row' }, back, h('strong', { class: 'grow small athead' }, '🖼 Pick a picture'), close),
       h('div', { class: 'attachgrid' }, ...pics.map((i) => h('button', { class: `pickpic${at.pick === i.id ? ' on' : ''}`, 'aria-label': 'Pick this picture',
         onclick: () => { if (i.broken) return; at.desc = val('photodesc') || at.desc; at.pick = i.id; if (!at.descEdited) at.desc = storyPicDesc(i); draw(); } }, thumbOf(i)))),
       hint, at.pick ? h('div', {}, h('label', { class: 'small block' }, 'What’s in it (what they’ll see)',
-        h('textarea', { id: 'photodesc', rows: 2, maxlength: 400, value: at.desc || '', oninput: (ev) => { at.desc = ev.target.value; at.descEdited = true; } })), err, caption, sendBtn()) : null);
+        h('textarea', { id: 'photodesc', rows: 2, maxlength: 400, value: at.desc || '', oninput: (ev) => { at.desc = ev.target.value; at.descEdited = true; } })), err, caption) : null);
   }
   // from your phone
-  return h('div', { class: 'attach' }, h('div', { class: 'row' }, back, h('strong', { class: 'grow small' }, '📁 Your picture'), close),
-    at.device ? h('img', { class: 'attachprev', src: at.device, alt: '' }) : h('p', { class: 'muted small' }, 'Opening…'),
+  return h('div', { class: 'attach' }, h('div', { class: 'row' }, back, h('strong', { class: 'grow small athead' }, '📁 Your picture'), close),
+    at.device ? h('img', { class: 'attachprev', onload: stickThread, src: at.device, alt: '' }) : h('p', { class: 'muted small' }, 'Opening…'),
     h('label', { class: 'small block' }, `What’s in it? ${first} can’t see the picture itself — they react to this.`, descBox('e.g. me at the beach at sunset, squinting into the sun')),
-    hint, err, caption, at.device ? sendBtn() : null);
+    hint, err, at.device ? caption : null);
 }
-function scrollThread() { setTimeout(() => { const t = document.querySelector('.phonethread'); if (t) t.scrollTop = t.scrollHeight; }, 30); }
+// The chat follows its newest message, unless you've scrolled up to read: then it stays put and "↓" brings you back.
+function stickThread() { const t = document.querySelector('.phonethread'); if (t && !S.sheet?.up) t.scrollTop = t.scrollHeight; }
+function scrollThread(force = false) {
+  if (force && S.sheet?.type === 'phone') { S.sheet.up = false; threadTouched = 0; showJump(); }
+  stickThread(); requestAnimationFrame(stickThread); setTimeout(stickThread, 60);
+}
+function showJump() { document.querySelector('.threadwrap')?.classList.toggle('up', !!S.sheet?.up); }
+let threadTouched = 0; const touchThread = () => { threadTouched = Date.now(); };
+function onThreadScroll(ev) {
+  const sh = S.sheet, t = ev.currentTarget; if (sh?.type !== 'phone' || !t.isConnected) return;
+  const left = t.scrollHeight - t.scrollTop - t.clientHeight, was = !!sh.up, tall = t.clientHeight;
+  if (sh.tall !== tall) { sh.tall = tall; if (!sh.up) return stickThread(); } // the room changed (keyboard, a panel), not your place
+  if (left < 60) { sh.up = false; sh.upAt = 0; } else if (!sh.up && Date.now() - threadTouched < 2500) { sh.up = true; sh.upAt = Date.now(); } // you did that, not a redraw
+  if (was !== !!sh.up) showJump();
+}
 const paceChoice = () => h('div', { class: 'pacebox' }, h('div', { class: 'muted small' }, 'How soon they text back'),
   segmented(settings.textPace, [['quick', 'Right away'], ['natural', 'Like real life'], ['slow', 'Takes a while']], (v) => { settings.textPace = v; draw(); }));
+const closePhone = () => { if (S.sheet?.playing) stopReading(); S.sheet = null; S.lightbox = null; draw(); };
+const phoneScreen = (label, ...kids) => h('div', { class: 'overlay phone', onclick: (ev) => { if (ev.target.classList.contains('overlay')) closePhone(); } },
+  h('div', { class: 'sheet phoneui', role: 'dialog', 'aria-label': label }, ...kids));
+const closeBtn = () => h('button', { class: 'pbtn', 'aria-label': 'Close the phone', onclick: closePhone }, icon('x'));
+function phoneList() {
+  const people = npcs().map((x) => { const t = phoneThread(x).filter((m) => m.from !== 'sys'); return { x, last: t.at(-1), unread: phoneUnread(x) }; });
+  const chats = people.filter((p) => p.last).sort((a, b) => (b.last.t || 0) - (a.last.t || 0)), others = people.filter((p) => !p.last).sort((a, b) => (b.x.present ? 1 : 0) - (a.x.present ? 1 : 0));
+  const said = ({ x, last }) => {
+    if (textDrafts.get(draftKey(x.name))?.trim()) return ['Draft: ', textDrafts.get(draftKey(x.name))];
+    if (Chats.get(draftKey(x.name))?.failed && last.from === 'you' && last.seen === false) return ['Not answered — tap to try again', ''];
+    if (last.unsent) return ['Unsent a message', ''];
+    return [last.from === 'you' ? 'You: ' : '', last.voice ? 'Voice message' : last.photo ? (last.text ? `Photo · ${last.text}` : 'Photo') : last.from === 'you' ? last.text : scrub(last.text)];
+  };
+  const row = (p) => {
+    const { x, last, unread } = p, when = last?.t ? ago(last.t).replace(/ ago$/, '').replace('just now', 'now') : '';
+    return h('button', { class: `contact${unread ? ' unread' : ''}`, onclick: () => openPhone(x.name) },
+      h('span', { class: `pface${x.present ? ' here' : ''}` }, face(x.name)),
+      h('span', { class: 'cmid' },
+        h('span', { class: 'cname' }, h('strong', {}, x.name), desireOn(x) && desireOf(x) >= 30 ? h('span', { class: 'heatnum small' }, `🌡️${desireOf(x)}`) : null),
+        h('span', { class: 'clast' }, ...(last ? said(p) : [x.present ? 'In the scene with you' : 'Say hi']).filter(Boolean).map((t) => h('span', {}, t)))),
+      h('span', { class: 'cend' }, when ? h('span', { class: 'cwhen' }, when) : null, unread ? h('span', { class: 'badge', 'aria-label': `${unread} new` }, String(unread)) : null));
+  };
+  return phoneScreen('Messages',
+    h('div', { class: 'phonehead' }, h('h2', { class: 'grow' }, 'Messages'), closeBtn()),
+    h('div', { class: 'phonelist' },
+      people.length ? null : h('p', { class: 'muted center phoneempty' }, 'No one to text yet. Characters appear here as you meet them.'),
+      chats.length ? h('div', { class: 'contacts' }, ...chats.map(row)) : null,
+      others.length ? [h('div', { class: 'phonelabel' }, chats.length ? 'Start a chat' : 'Who do you want to text?'), h('div', { class: 'contacts' }, ...others.map(row))] : null,
+      inbox().some((m) => m.kind === 'rumor' || m.kind === 'arrive') ? h('button', { class: 'ghost full', onclick: () => openInbox() }, '🗣 News & who’s on the way') : null,
+      people.length ? [paceChoice(), h('p', { class: 'muted small' }, 'Not every text gets an answer. You can close the phone and play on: you’ll get a note when someone writes. The narrator knows what you text.')] : null));
+}
+// what ➤ does right now: with a picture ready, it sends the picture (and your words as its caption)
+const pictureReady = (at) => !!at && (at.mode === 'device' ? !!at.device : at.mode === 'story' ? !!at.pick : !!at.preview);
+const sendNow = () => (pictureReady(S.sheet?.attach) ? (S.sheet.attach.busy ? null : sendPhoto()) : sendText());
 function phoneSheet() {
   const sh = S.sheet, e = sh.with ? npcs().find((x) => x.name === sh.with) : null;
-  if (!e) {
-    const people = [...npcs()].map((x) => ({ x, last: phoneThread(x).filter((m) => m.from !== 'sys' && !m.unsent).at(-1) })).sort((a, b) => (b.last?.t || 0) - (a.last?.t || 0));
-    return sheet('📱 Phone',
-      people.length ? h('div', { class: 'contacts' }, ...people.map(({ x, last }) => h('button', { class: 'contact', onclick: () => openPhone(x.name) },
-        face(x.name), h('div', { class: 'grow' }, h('div', { class: 'row' }, h('strong', {}, x.name), x.present ? h('span', { class: 'muted small' }, ' · here') : null,
-          desireOn(x) && desireOf(x) >= 30 ? h('span', { class: 'heatnum small' }, ` 🌡️${desireOf(x)}`) : null),
-          h('div', { class: 'muted small clip1' }, last ? `${last.from === 'you' ? 'You: ' : ''}${last.voice ? '🎤 Voice message' : last.photo ? '📷 Photo' : ''}` : 'No messages yet', last && !last.voice && !last.photo ? h('span', {}, last.text) : null)),
-        phoneUnread(x) ? h('span', { class: 'badge' }, String(phoneUnread(x))) : null)))
-        : h('p', { class: 'muted' }, 'No one to text yet — characters appear here as you meet them.'),
-      people.length ? paceChoice() : null,
-      inbox().some((m) => m.kind === 'rumor' || m.kind === 'arrive') ? h('button', { class: 'ghost small', onclick: () => openInbox() }, '🗣 News & who’s on the way') : null);
-  }
-  const thread = phoneThread(e), first = e.name.split(/\s+/)[0], lastSaid = thread.filter((m) => m.from !== 'sys').at(-1);
-  return sheet(`📱 ${first}`,
-    h('div', { class: 'row phonehead' }, h('button', { class: 'ghost small', onclick: () => { S.sheet = { type: 'phone', with: null }; draw(); } }, '‹ All chats'),
-      face(e.name), h('span', { class: 'grow small muted' }, e.present ? 'In the scene with you' : 'Not with you'),
-      desireOn(e) ? h('span', { class: 'heatmeter', title: `Desire: ${desireOf(e)} — ${heatLabel(desireOf(e))}` }, '🌡️', h('i', {}, h('b', { style: `width:${desireOf(e)}%` })), h('span', { class: 'small' }, heatLabel(desireOf(e)))) : null),
-    (e.plans || []).some((p) => p.status === 'open') ? h('div', { class: 'txtplans' }, ...(e.plans || []).filter((p) => p.status === 'open').map((p) => h('div', { class: 'txtplan small' }, `📌 ${fillNames(p.what, S.char.name, e.name)}${p.when ? ` · ${p.when}` : ''}`))) : null,
-    h('div', { class: 'phonethread' },
-      thread.length ? thread.map((m, i) => { const b = textBubble(m, e), nx = thread[i + 1], pv = thread[i - 1];
-        if (nx && nx.from === m.from && !nx.unsent && (nx.n ?? 0) === (m.n ?? 0)) b.classList.add('more');
-        return pv && (m.n ?? 0) > (pv.n ?? m.n ?? 0) && m.from !== 'sys' ? [h('div', { class: 'txtlater' }, m.at || 'Later'), b] : b; })
-        : h('p', { class: 'muted small center' }, `Say hi to ${first}.`),
-      lastSaid?.from === 'you' && !sh.typing && (sh.status || lastSaid.seen != null) ? h('div', { class: 'txtstatus' }, { sent: 'Sent', delivered: 'Delivered', read: 'Read' }[sh.status] || (lastSaid.seen ? 'Read' : 'Delivered')) : null,
-      sh.typing ? h('div', { class: 'txt them typing' }, h('span', {}), h('span', {}), h('span', {})) : null),
-    sh.attach ? null : h('div', { class: 'chips phoneasks' }, ...['📸 Send me a pic?', '🎤 Send a voice message?', 'What are you up to?'].map((q) =>
-      h('button', { class: 'chip pick', onclick: () => { const t = document.getElementById('phonemsg'); if (t) { t.value = q.replace(/^\S+\s/, ''); sh.draft = t.value; } sendText(); } }, q))),
-    sh.attach ? attachPanel(e) : null,
-    h('div', { class: 'row phonecompose' },
-      h('button', { class: 'ghost attachbtn', 'aria-label': 'Send a picture', onclick: () => { sh.attach = sh.attach ? null : { mode: 'menu' }; draw(); } }, '📎'),
-      h('textarea', { id: 'phonemsg', rows: 1, value: sh.draft || '', placeholder: `Text ${first}…`, oninput: (ev) => { sh.draft = ev.target.value; },
-        onkeydown: (ev) => { if (ev.key === 'Enter' && !ev.shiftKey) { ev.preventDefault(); sendText(); } } }),
-      h('button', { onpointerdown: (ev) => { if (document.activeElement?.id === 'phonemsg') ev.preventDefault(); }, onclick: () => { sendText(); }, 'aria-label': 'Send text' }, '➤')),
-    h('p', { class: 'muted small' }, 'They answer in their own time, and not every text gets an answer. Close this and play on: you’ll get a note. The narrator knows what you text.'));
+  if (!e) return phoneList();
+  const thread = phoneThread(e), first = e.name.split(/\s+/)[0], lastSaid = thread.filter((m) => m.from !== 'sys').at(-1), chat = Chats.get(draftKey(e.name));
+  const elsewhere = npcs().reduce((n, x) => n + (x === e ? 0 : phoneUnread(x)), 0), waiting = lastSaid?.from === 'you' && lastSaid.seen === false;
+  const seen = sh.shown, fresh = (m) => seen && !seen.has(m.t); sh.shown = new Set(thread.map((m) => m.t));
+  const plans = (e.plans || []).filter((p) => p.status === 'open');
+  const unseen = sh.up && thread.some((m) => m.from === 'them' && m.t > (sh.upAt || 0));
+  const has = !!(sh.draft || '').trim() || pictureReady(sh.attach);
+  const rows = thread.flatMap((m, i) => {
+    const b = textBubble(m, e), nx = thread[i + 1], pv = thread[i - 1], later = pv && (m.n ?? 0) > (pv.n ?? m.n ?? 0) && m.from !== 'sys';
+    if (nx && nx.from === m.from && m.from !== 'sys' && !m.unsent && !nx.unsent && (nx.n ?? 0) === (m.n ?? 0) && sh.newFrom !== nx.t && sh.peek !== m.t) b.classList.add('more');
+    if (fresh(m)) b.classList.add('fresh');
+    return [later ? h('div', { class: 'txtlater' }, h('span', {}, m.at || 'Later')) : null, sh.newFrom && m.t === sh.newFrom ? h('div', { class: 'txtlater new' }, h('span', {}, 'New')) : null, b,
+      sh.peek === m.t && m.t ? h('div', { class: `txttime${m.from === 'you' ? ' mine' : ''}` }, `${m.story ? 'Sent in the story · ' : ''}${clockOf(m.t)}`) : null];
+  });
+  return phoneScreen(`Messages with ${e.name}`,
+    h('div', { class: 'phonehead' },
+      h('button', { class: 'pbtn', 'aria-label': elsewhere ? `All chats, ${elsewhere} new` : 'All chats', onclick: () => { if (sh.playing) stopReading(); S.sheet = { type: 'phone', with: null }; draw(); } }, icon('left'), elsewhere ? h('i', { class: 'dotn' }, String(elsewhere)) : null),
+      h('button', { class: 'pwho', 'aria-label': `${e.name}: open their card`, onclick: () => { if (sh.playing) stopReading(); openCard(e.name); } },
+        h('span', { class: `pface${e.present ? ' here' : ''}` }, face(e.name)),
+        h('span', { class: 'cmid' }, h('strong', {}, e.name), h('span', { class: 'psub' }, sh.typing ? 'typing…' : e.present ? 'In the scene with you' : 'Not with you'))),
+      desireOn(e) ? h('span', { class: 'heatmeter', title: `Desire: ${desireOf(e)} — ${heatLabel(desireOf(e))}` }, h('i', {}, h('b', { style: `width:${desireOf(e)}%` })), h('span', {}, heatLabel(desireOf(e)))) : null,
+      closeBtn()),
+    plans.length ? h('div', { class: 'txtplans' }, ...plans.map((p) => h('div', { class: 'txtplan small' }, `📌 ${fillNames(p.what, S.char.name, e.name)}${p.when ? ` · ${p.when}` : ''}`))) : null,
+    h('div', { class: `threadwrap${sh.up ? ' up' : ''}` },
+      h('div', { class: 'phonethread', 'aria-label': `Chat with ${e.name}`, tabindex: '0', onscroll: onThreadScroll, onwheel: touchThread, ontouchmove: touchThread, onpointerdown: touchThread, onkeydown: touchThread },
+        thread.length ? rows : h('div', { class: 'phoneempty' }, face(e.name), h('strong', {}, e.name), h('p', { class: 'muted small' }, `This is the start of your chat with ${first}. They answer in their own time, and the narrator knows what you text.`)),
+        waiting && chat?.failed && !sh.typing ? h('div', { class: 'txtstatus bad' }, chat.failed === 'save' ? 'Not sent. ' : `${first} didn’t get this. `, h('button', { class: 'linkish', onclick: () => retryText(e.name) }, 'Try again'))
+          : lastSaid?.from === 'you' && !sh.typing && (sh.status || lastSaid.seen != null) ? h('div', { class: 'txtstatus' }, { sent: 'Sent', delivered: 'Delivered', read: 'Read' }[sh.status] || (lastSaid.seen ? 'Read' : 'Delivered')) : null,
+        sh.typing ? h('div', { class: 'txt them typing', role: 'img', 'aria-label': `${first} is typing` }, h('span', {}), h('span', {}), h('span', {})) : null),
+      h('button', { class: `tojump${unseen ? ' news' : ''}`, 'aria-label': unseen ? 'New message: go to it' : 'Go to the newest message', onclick: () => { scrollThread(true); draw(); } }, icon('left'), unseen ? h('span', {}, 'New message') : null)),
+    h('div', { class: `phonefoot${has ? ' hastext' : ''}` },
+      sh.attach ? attachPanel(e) : h('div', { class: 'phoneasks' }, ...['📸 Send me a pic?', '🎤 Send a voice message?', '💬 What are you up to?'].map((q) =>
+        h('button', { class: 'chip pick', onclick: () => { const t = document.getElementById('phonemsg'); if (t) { t.value = q.replace(/^\S+\s/, ''); sh.draft = t.value; } sendText(); } }, q))),
+      h('div', { class: 'phonecompose' },
+        h('button', { class: `pbtn attachbtn${sh.attach ? ' on' : ''}`, 'aria-label': sh.attach ? 'Don’t send a picture' : 'Send a picture', 'aria-expanded': String(!!sh.attach), onclick: () => { sh.attach = sh.attach ? null : { mode: 'menu' }; draw(); scrollThread(); } }, icon(sh.attach ? 'x' : 'camera')),
+        h('textarea', { id: 'phonemsg', rows: 1, value: sh.draft || '', placeholder: pictureReady(sh.attach) ? 'Add a caption…' : `Text ${first}…`, 'aria-label': `Text ${first}`, enterkeyhint: 'send', maxlength: 600,
+          oninput: (ev) => { sh.draft = ev.target.value; const on = !!sh.draft.trim(); if (on) textDrafts.set(draftKey(e.name), sh.draft); else textDrafts.delete(draftKey(e.name));
+            autosize(ev.target); ev.target.closest('.phonefoot')?.classList.toggle('hastext', on || pictureReady(sh.attach)); stickThread(); },
+          onkeydown: (ev) => { if (ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing) { ev.preventDefault(); sendNow(); } } }),
+        h('button', { class: 'psend', onpointerdown: (ev) => { if (document.activeElement?.id === 'phonemsg') ev.preventDefault(); }, disabled: !!sh.attach?.busy, onclick: () => { sendNow(); }, 'aria-label': pictureReady(sh.attach) ? 'Send the picture' : 'Send text' }, icon('send')))));
 }
 function inboxSheet() {
   const list = [...inbox()].reverse();
