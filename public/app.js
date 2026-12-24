@@ -3167,6 +3167,7 @@ async function quickEdit(msg, pic, instruction, same = true, tags = null) {
     const { plan: changed } = tagsOnly ? { plan } : await imageApi({ action: 'revise', plan, instruction: tags ? `${instruction}. ${tagsHint(tags)}` : instruction, character: heroInfo(), cast: castPayload(cast.map((l) => l.name)), looks });
     const old = { url: pic.url, memo };
     const { saved } = await renderPlan(msg, withTags(changed, tags), { replaceId: pic.id, seed: same && Number.isInteger(memo.seed) ? memo.seed : undefined });
+    if (memo.plan?.agreedFor) { const all = bubbleStore(); if (all[saved.id]) { all[saved.id].plan = { ...(all[saved.id].plan || changed), agreedFor: memo.plan.agreedFor }; bubbleSave(all); } } // still only for the person they agreed to
     S.painting = null; S.paintingFor = null; S.notice = null;
     S.lightbox = { url: saved.url, caption: `✏️ ${instruction}`, actions: [
       ['✏️ Edit more', () => openQuickPic('edit', msg, saved)],
@@ -5238,6 +5239,7 @@ function storyPicDesc(img) {
 }
 function pickablePics(e) {
   return S.images.filter((i) => i.kind !== 'portrait').slice().reverse().filter((i) => {
+    const only = bubbleStore()[i.id]?.plan?.agreedFor; if (only && only !== e.name) return false; // they agreed to this photo going to one person
     if (photoOk(e)) return true;
     // for anyone else, only pictures known to be fully clothed
     const p = bubbleStore()[i.id]?.plan;
@@ -5245,21 +5247,31 @@ function pickablePics(e) {
   }).slice(0, 30);
 }
 // 👀 What I see: a photo through your own eyes. You're behind the phone, so you're never in it; left empty, it's whatever
-// is in front of you in the story right now.
+// is in front of you in the story right now. Everyone in it is fully clothed, unless spicy is on, you, whoever it's for and
+// everyone in it are adults, AND they agreed to it in the story (the server checks all of that again).
 const inFront = () => npcs().filter((l) => l.present);
+const viewOk = (e, names) => photoOk(e) && names.length > 0 && names.every((n) => n !== S.char.name && isAdultName(n));
+const viewNames = (at) => [...new Set([...(at.who || []), ...namedIn(String(at.desc || '')).map((l) => l.name)])];
+const firsts = (names) => names.map((n) => n.split(/\s+/)[0]).join(' and ');
+// where someone could have said yes: the latest passages, and your texts with them
+const consentFacts = (names) => ({ story: S.messages.filter((m) => m.text).slice(-8).map((m) => ({ from: m.role === 'player' ? 'you' : 'story', text: fillNames(m.text, S.char.name).slice(-1800) })),
+  texts: Object.fromEntries(npcs().filter((l) => names.includes(l.name)).map((l) => [l.name, phoneThread(l).filter((m) => m.from !== 'sys' && !m.unsent && (m.text || m.voice)).slice(-12).map((m) => ({ from: m.from, text: m.text || m.voice }))])),
+  limits: Object.fromEntries(npcs().filter((l) => names.includes(l.name) && l.limits).map((l) => [l.name, l.limits])) });
 async function takeView() {
   const sh = S.sheet, at = sh?.attach, e = npcs().find((x) => x.name === sh?.with); if (!at || !e || at.busy) return;
-  const desc = String(at.desc || '').trim(), who = at.who || [];
-  if (revealing(desc)) { at.err = 'Photos of other people stay fully clothed.'; return draw(); }
-  at.busy = true; at.err = ''; draw();
+  const desc = String(at.desc || '').trim(), names = viewNames(at), ok = viewOk(e, names);
+  if (!ok && revealing(desc)) { at.err = 'This photo has to stay fully clothed.'; return draw(); }
+  at.busy = true; at.err = ''; at.note = ''; draw();
   try {
-    const m = lastNarrator(), named = namedIn(desc).map((l) => l.name), names = [...new Set([...who, ...named])];
+    const m = lastNarrator(), limit = ok ? { recipient: e.name } : { nsfw: false, spicy: false };
     await Promise.all(npcs().filter((l) => names.includes(l.name)).map((l) => ensureNpcLook(l).catch(() => '')));
-    const { plan } = await imageApi({ action: 'plan', pov: true, nsfw: false, spicy: false, text: m?.text ? fillNames(m.text, S.char.name).slice(-1700) : '', character: heroInfo(), cast: castPayload(names), only: names, present: names,
+    const { plan, agreed, held } = await imageApi({ action: 'plan', pov: true, ...limit, ...(ok ? { wish: desc, consent: consentFacts(names) } : {}), text: m?.text ? fillNames(m.text, S.char.name).slice(-1700) : '', character: heroInfo(), cast: castPayload(names), only: names, present: names,
       moment: desc ? `${S.char.name} holds up their phone and photographs what is in front of them: ${desc}` : `${S.char.name} holds up their phone and photographs what is in front of them as the passage ends${names.length ? `: ${names.join(', ')}` : ': the place itself, nobody in it'}` });
-    const j = await imageApi({ action: 'render', kind: 'scene', pov: true, nsfw: false, spicy: false, plan, character: heroInfo(), cast: castPayload(names), ...(await refsFor((plan.people || []).map((x) => x.name)).catch(() => ({}))) });
+    if (!plan) { at.err = `${firsts(held || names)} ${(held || names).length > 1 ? 'haven’t' : 'hasn’t'} agreed in the story to a photo like this going to ${firsts([e.name])}. Ask them in the story first, or describe a clothed one.`; return; }
+    if (held?.length) at.note = `Kept clothed: ${firsts(held)} ${held.length > 1 ? 'haven’t' : 'hasn’t'} agreed in the story to a photo like this going to ${firsts([e.name])}.`;
+    const j = await imageApi({ action: 'render', kind: 'scene', pov: true, ...(agreed ? { ...limit, agreed } : { nsfw: false, spicy: false }), plan, character: heroInfo(), cast: castPayload(names), ...(await refsFor((plan.people || []).map((x) => x.name)).catch(() => ({}))) });
     const saved = await saveImage('scene', null, j.image);
-    picSpots(saved?.id, j.characters, [], { plan: j.plan || plan, seed: j.seed });
+    picSpots(saved?.id, j.characters, [], { plan: { ...(j.plan || plan), ...(agreed ? { agreedFor: e.name } : {}) }, seed: j.seed });
     const seen = desc || String(plan.summary || plan.natural || plan.moment || '').replace(/\bthe viewer's\b/gi, `${S.char.name}'s`).replace(/\bthe viewer\b/gi, S.char.name).replace(/\s+/g, ' ').trim();
     at.desc = seen.slice(0, 300);
     at.preview = { image: saved.id, url: saved.url, desc: at.desc };
@@ -5772,14 +5784,14 @@ function attachPanel(e) {
   if (at.mode === 'view') {
     if (at.preview) return h('div', { class: 'attach' }, h('div', { class: 'row' }, h('strong', { class: 'grow small athead' }, '👀 What you see'), close),
       h('img', { class: 'attachprev', onload: stickThread, src: at.preview.url, alt: at.preview.desc }),
-      h('label', { class: 'small block animlabel' }, `What’s in it (what ${first} sees)`, descBox('')), err, caption,
+      h('label', { class: 'small block animlabel' }, `What’s in it (what ${first} sees)`, descBox('')), at.note ? h('p', { class: 'muted small' }, at.note) : null, err, caption,
       h('div', { class: 'row' }, h('button', { class: 'ghost small', disabled: !!at.busy, onclick: () => { at.desc = val('photodesc') || at.desc; at.preview = null; takeView(); } }, at.busy ? '⏳ Taking…' : '↻ Take another')));
     const people = inFront(), flip = (n) => { at.desc = val('photodesc') ?? at.desc; at.who = at.who.includes(n) ? at.who.filter((x) => x !== n) : [...at.who, n].slice(-3); draw(); };
     return h('div', { class: 'attach' }, h('div', { class: 'row' }, back, h('strong', { class: 'grow small athead' }, '👀 A photo through your eyes'), close),
       people.length ? h('div', { class: 'small muted' }, 'Who’s in the shot') : null,
       people.length ? h('div', { class: 'chips' }, ...people.map((l) => h('button', { class: `chip pick${at.who.includes(l.name) ? ' on' : ''}`, 'aria-pressed': String(at.who.includes(l.name)), disabled: !!at.busy, onclick: () => flip(l.name) }, l.name.split(/\s+/)[0]))) : null,
       descBox('What are you looking at? e.g. the view from the roof at night. Leave empty for what’s in front of you now.'),
-      h('p', { class: 'muted small' }, 'You’re holding the phone, so you’re not in the picture. Anyone you photograph stays fully clothed.'), err,
+      h('p', { class: 'muted small' }, `You’re holding the phone, so you’re not in the picture. ${!viewNames(at).length ? 'Anyone you photograph stays fully clothed.' : viewOk(e, viewNames(at)) ? `It matches the scene if ${firsts(viewNames(at))} agreed in the story to a photo like this going to ${first}. Otherwise it stays fully clothed.` : 'Everyone in this photo stays fully clothed.'}`), err,
       h('button', { disabled: !!at.busy, onclick: () => { at.desc = (val('photodesc') ?? at.desc ?? '').trim(); takeView(); } }, at.busy ? '⏳ Taking the picture…' : '📸 Take it'));
   }
   if (at.mode === 'story') {

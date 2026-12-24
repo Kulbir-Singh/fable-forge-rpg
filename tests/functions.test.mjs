@@ -88,6 +88,10 @@ const mockFetch = async (url, opts = {}) => {
     }
     if (sys.includes('You edit the shot plan') && globalThis.reviseJson) { globalThis.reviseSeen = body.messages.map((m) => m.content).join('\n');
       return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify(globalThis.reviseJson) } }] })); }
+    if (sys.includes('You check whether people agreed')) {
+      globalThis.consentAsked = body.messages;
+      return globalThis.consentReply === 'down' ? new Response('busy', { status: 503 }) : new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify(globalThis.consentReply || {}) } }] }));
+    }
     if (sys.includes('storyboard artist') && globalThis.planJson)
       return new Response(JSON.stringify({ choices: [{ message: { content: 'Sure: ' + JSON.stringify(globalThis.planJson) } }] }));
     if (sys.includes('Convert a character description')) return new Response(JSON.stringify({ choices: [{ message: { content: 'girl, silver hair, scar over left eye, grey cloak' } }] }));
@@ -2238,6 +2242,40 @@ test('👀 a photo through your eyes: you are never in it, others stay dressed, 
     const body = JSON.parse(calls.find((c) => c.url.includes('generate-image')).opts.body), sent = JSON.stringify([body.input, body.parameters.v4_prompt]);
     assert.match(sent, /pov/); assert.doesNotMatch(sent, /black hair|Alex|\bnude\b|nsfw/); assert.equal(/red hair/.test(sent), people.length > 1); if (people.length === 1) assert.match(sent, /no humans/);
   }
+});
+
+test('👀 what I see: undressed only when everyone is an adult, spicy is on, and they agreed in the story', async () => {
+  const { whoAgreed } = await import('../netlify/lib/consent.mjs');
+  const story = [{ from: 'you', text: 'I say Maya is fine with a photo for Kit.' }, { from: 'story', text: 'Maya stretches out on the bed. “Go on, take the picture. Send it to Kit, I don’t mind.”' }];
+  const yes = { name: 'Maya Reyes', photo: true, photo_quote: 'Go on, take the picture.', share: true, share_quote: "Send it to Kit, I don't mind", able: true }, names = ['Maya Reyes'];
+  const agrees = (x, o = {}) => whoAgreed({ people: [{ ...yes, ...x }] }, { names, story, ...o }).length === 1;
+  assert.ok(agrees({}));
+  for (const no of [{ photo: false }, { share: false }, { able: false }, { photo: 'true' }, { photo_quote: '' }, { share_quote: 'Send it to everyone you know' }, { photo_quote: 'Go on' }, { photo_quote: 'Maya is fine with a photo for Kit' }, { name: 'Bianca Ruiz' }]) assert.ok(!agrees(no), JSON.stringify(no));
+  assert.ok(agrees({ photo_quote: 'yes you can take it', share_quote: 'yes you can take it' }, { texts: { 'Maya Reyes': [{ from: 'them', text: 'Yes, you can take it!' }] } }));
+  assert.ok(!agrees({ photo_quote: 'yes you can take it', share_quote: 'yes you can take it' }, { texts: { 'Maya Reyes': [{ from: 'you', text: 'Yes, you can take it!' }] } }), 'your own words are not theirs');
+  assert.deepEqual(whoAgreed(null, { names, story }), []);
+
+  const cast = [{ name: 'Maya Reyes', imagePrompt: 'girl, red hair, green sweater', outfit: 'nude' }], bed = { setting: 'bedroom, night', camera: 'upper body', summary: 'Maya lies naked on the bed.', moment: 'Maya lies on the bed', people: [{ name: 'Maya Reyes', position: 'center', dress: 'nude', does: 'Maya lies on the bed.' }] };
+  const base = { pov: true, nsfw: true, spicy: true, character: { name: 'Alex Stone' }, protagonist: 'Alex Stone', recipient: 'Kit Lund', ages: { 'Maya Reyes': 22, 'Kit Lund': 25 }, cast, only: names, present: names, text: story[1].text, consent: { story } };
+  const plan = async (o = {}, reply = { people: [yes] }) => { calls = []; globalThis.planJson = structuredClone(bed); globalThis.consentReply = reply; const j = await (await image(req('/api/image', 'good', { action: 'plan', ...base, ...o }))).json(); globalThis.planJson = globalThis.consentReply = null; return j; };
+  const askedConsent = () => calls.some((c) => String(c.opts.body).includes('You check whether people agreed'));
+  let j = await plan();
+  assert.deepEqual(j.agreed, names); assert.equal(j.plan.people[0].dress, 'nude'); assert.ok(!j.held);
+  // no yes, or no answer at all: clothed, and it says who
+  for (const r of [{ people: [{ ...yes, share: false }] }, {}, 'down']) { j = await plan({}, r); assert.deepEqual(j.held, names); assert.ok(!j.agreed); assert.equal(j.plan.people[0].dress, 'dressed'); }
+  j = await plan({ wish: 'Maya naked on the bed' }, {}); assert.equal(j.plan, null); assert.deepEqual(j.held, names);
+  // one missing condition is enough, and then nobody is even asked
+  for (const o of [{ spicy: false }, { ages: { 'Maya Reyes': 17, 'Kit Lund': 25 } }, { ages: { 'Kit Lund': 25 } }, { ages: { 'Maya Reyes': 22, 'Kit Lund': 17 } }, { ages: { 'Maya Reyes': 22 } }, { recipient: '' }, { protagonistAge: 16 }, { only: [...names, 'Theo Finch'] }]) {
+    j = await plan(o); assert.ok(!j.agreed && !askedConsent(), JSON.stringify(o)); assert.equal(j.plan.people[0].dress, 'dressed'); }
+
+  // drawing checks everything again, whatever the app says
+  const draw = async (o = {}) => { calls = []; const r = await image(req('/api/image', 'good', { action: 'render', kind: 'scene', model: 'v5', ...base, plan: bed, agreed: names, ...o })); assert.equal(r.status, 200); const b = JSON.parse(calls.find((c) => c.url.includes('generate-image')).opts.body); return JSON.stringify([b.input, b.parameters.v4_prompt]); };
+  const shot = await draw(); assert.match(shot, /\bnude\b/); assert.doesNotMatch(shot, /Alex/);
+  for (const o of [{ agreed: undefined }, { agreed: ['Bianca Ruiz'] }, { spicy: false }, { recipient: '' }, { ages: { 'Maya Reyes': 17, 'Kit Lund': 25 } }, { ages: { 'Maya Reyes': 22, 'Kit Lund': 17 } }, { ages: { 'Kit Lund': 25 } }, { protagonistAge: 16 }])
+    assert.doesNotMatch(await draw(o), /\bnude\b|nsfw/, JSON.stringify(o));
+  // never a sex scene, and explicit pictures still need their own setting
+  assert.doesNotMatch(await draw({ plan: { ...bed, sex: { act: 'sex' } }, intimate: true, stage: 'heated' }), /\bsex\b/);
+  assert.doesNotMatch(await draw({ nsfw: false }), /nsfw|\bnude\b/);
 });
 
 test('story headers the model picked up in training are never part of the story: [Moment: ], [Style: prose], [Tags: ]', async () => {

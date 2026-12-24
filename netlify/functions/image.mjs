@@ -10,6 +10,8 @@
 import { cut } from '../../public/emoji.js';
 import { env, json, verifyUser, naiHeaders, firstFileFromZip, naiChat, replyText, trackerModel } from '../lib/common.mjs';
 import { stripThink, sceneLine } from '../lib/game.mjs';
+import { consentRequest, whoAgreed } from '../lib/consent.mjs';
+import { revealing } from '../../public/wordfilter.js';
 import { motionRequest, motionPrompt } from '../lib/motion.mjs';
 import { characterCaption, countTags, planToPrompt, cleanPlan, SEX_TAGS, cleanPromptText, undress, cleanTags, isClose, applyFigure, DRESS_RANK, undressClothing } from '../lib/art.mjs';
 
@@ -18,9 +20,10 @@ const NEGATIVE = 'lowres, artistic error, film grain, scan artifacts, worst qual
   'multiple views, logo, too many watermarks, negative space, blank page, @_@, mismatched pupils, glowing eyes, bad anatomy, bad hands, missing fingers, extra digits, fewer digits, ' +
   'text, signature, watermark, username, blurry, poorly drawn face, merged bodies, extra arms';
 // a photo through the protagonist's own eyes: they're the one holding the phone, so they're never in it
-export function povPlan(plan, name) {
+// `bare`: everyone in it is a confirmed adult who agreed to it, so they keep the state of dress the story gives them
+export function povPlan(plan, name, { bare = false } = {}) {
   const say = (t) => String(t || '').replace(new RegExp(`\\b(?:${[name, String(name).split(/\s+/)[0]].filter((x) => x && x.length > 1).map((x) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|') || '\\b\\B'})\\b`, 'g'), 'the viewer').replace(/\byour\b/gi, "the viewer's").replace(/\byou\b/gi, 'the viewer');
-  plan.people = (plan.people || []).filter((p) => p.name !== name).map((p) => ({ ...p, dress: 'dressed', ...(p.does ? { does: say(p.does) } : {}) }));
+  plan.people = (plan.people || []).filter((p) => p.name !== name).map((p) => ({ ...p, ...(bare ? {} : { dress: 'dressed' }), ...(p.does ? { does: say(p.does) } : {}) }));
   for (const k of ['summary', 'moment', 'natural']) if (plan[k]) plan[k] = say(plan[k]);
   delete plan.sex; plan.lines = [];
   const cam = String(plan.camera || '').split(',').map((x) => x.trim()).filter((x) => x && !/^(?:pov|selfie|solo focus|from behind)$/i.test(x));
@@ -107,13 +110,13 @@ async function revisePlan({ plan, instruction, character, cast, adults = null, s
   return cleanPlan({ ...parsed, lines: parsed.lines ?? plan.lines }, names);
 }
 
-async function planShot({ character, moment, passage, cast, only, present = null, adults = null, explicit = false, place = '', record = '', sexes = {}, pov = false }) {
+async function planShot({ character, moment, passage, cast, only, present = null, adults = null, explicit = false, place = '', record = '', sexes = {}, pov = false, bare = false }) {
   const outfits = [character.outfit ? `${character.name}: ${clip(character.outfit, 120)}` : '', ...cast.filter((c) => c.outfit).map((c) => `${c.name}: ${clip(c.outfit, 120)}`)].filter(Boolean).join('; ');
   const names = [character.name, ...cast.map((c) => c.name)].filter(Boolean);
   // who's who, so "she" and "he" in the passage resolve to the right person
   const WHO = { girl: 'woman', boy: 'man' };
   const roster = names.map((n) => `${n}${sexes[n] && WHO[sexes[n]] ? ` (${WHO[sexes[n]]}${n === character.name ? ', the protagonist — "you"/"I" in the story' : ''})` : n === character.name ? ' (the protagonist — "you"/"I" in the story)' : ''}`).join('; ');
-  const spicy = !pov && Array.isArray(adults) && adults.length;
+  const spicy = (!pov || bare) && Array.isArray(adults) && adults.length;
   const nsfwGuide = spicy ? '\nThis picture may be sensual or explicit. Only these people may be shown undressed or intimate: ' + adults.join(', ') +
     ' (all adults); everyone else stays fully clothed and non-sexual. Only consensual, affectionate or passionate moments. Add to each person "clothing": tags for their state of dress ' +
     '(e.g. fully clothed, lingerie, open shirt, topless, nude, towel). Use pose tags (e.g. lying on bed, on back, straddling, kneeling, sitting on lap, embrace), expression tags ' +
@@ -134,7 +137,7 @@ async function planShot({ character, moment, passage, cast, only, present = null
     'State of dress: read the passage carefully — if someone has taken clothes off, been undressed, is in the shower, in bed under the sheets, in a towel or only in underwear, say so ("dress"), and list only what they still wear ("clothing"). Otherwise "dressed", with their current outfit. Keep track of what came off earlier in the passage. ' +
     (spicy ? '' : '') + 'Rules: only people from the allowed list, max 4, only those actually visible in this moment. Interactions use one shared action tag (e.g. hug, holding hands, pointing at another, grabbing another\'s wrist, slapping, kissing cheek, looking at another): the one doing it is "source", the one receiving it is "target", both doing it is "mutual". Put characters who face each other on opposite sides. FACES AND LIFE — this matters most: give every person a specific, vivid face that matches exactly what they feel at this instant in the passage, never a neutral one. "expression" = 4-6 tags covering the emotion plus eyes, eyebrows, mouth and cheeks, e.g. happy: smile, :d, open mouth, sparkling eyes, laughing; shy: blush, averting eyes, embarrassed, closed-mouth smile, nose blush; angry: furrowed brow, glaring, clenched teeth, v-shaped eyebrows, angry; sad: frown, downturned eyes, teary eyes, tears, trembling lips; surprised: wide-eyed, open mouth, raised eyebrows, surprised, constricted pupils; smug: smirk, half-closed eyes, raised eyebrow; nervous: sweatdrop, nervous smile, wavy mouth, flustered; tender: gentle smile, soft eyes, light blush; determined: serious, narrowed eyes, determined; aroused: heavy breathing, half-closed eyes, parted lips, blush, drooling. "pose" = 3-5 tags of body language that shows the feeling and the action: what the hands do (hand on own chest, hand to mouth, hands clasped, clenched fist, pointing, waving, reaching out, arms crossed, hand on hip, hand in hair), posture (leaning forward, leaning back, head tilt, slouching, turning around, mid-stride, jumping, looking back), and contact with others. Prefer candid, mid-action moments and dynamic angles over people standing stiffly facing the camera. "lines": the last one or two things said out loud (or clearly thought) at this moment, in story order, each by someone in "people" — use the exact words from the passage (trim to under 90 characters), and work out carefully who actually said each one ("you"/"I" lines belong to the protagonist); "how" is shout for yelling, whisper for whispering or murmuring, thought for unspoken thoughts, shaky for gasping/stammering/sobbing, otherwise talk. Empty list if nobody speaks. No physical appearance details (hair, eyes, body) — those are added separately. Tags are danbooru-style: specific, concrete, no sentences (e.g. "sitting on bed", "hand on another\'s cheek", "holding umbrella", "rain", "classroom", "night", "window"). Every tag must match the summary. Before answering, check: the right people are in "people" (nobody who has left, nobody who is only mentioned or remembered, everyone who is visibly there doing something); each person\'s hands are doing only one or two things a body can do at once; "dress" and "clothing" agree with the summary; the setting is the place they are in NOW.',
     (pov ? `THIS IS A PHOTO TAKEN BY ${character.name}, seen through their eyes. ${character.name} is NOT in the picture and never in "people" (at most their own hands at the bottom edge). The camera is where ${character.name} stands. ` +
-      'In every sentence call them "the viewer", never by name and never "you". Show only who and what the description says is in front of them; everyone in it is fully dressed. "camera" starts with "pov". No people at all is fine: a view, a room, a thing. ' : '') +
+      `In every sentence call them "the viewer", never by name and never "you". Show only who and what the description says is in front of them; ${bare ? 'each person wears exactly what the passage says they are wearing (or not) right now, and nobody is having sex' : 'everyone in it is fully dressed'}. "camera" starts with "pov". No people at all is fine: a view, a room, a thing. ` : '') +
     nsfwGuide.trim() + (nsfwGuide ? '\n' : '') + (outfits ? `What they were last wearing: ${outfits}\n` : '') +
     (record ? `The scene record (where things stand — place, time, what each person is doing and holding; draw consistently with it unless the passage clearly changes it): ${clip(record, 700)}\n` : '') +
     (place ? `Where the last picture was (keep the SAME place — same room, furniture, props, colours — and reuse these tags in "setting"; set "moved": true only if the passage clearly goes somewhere else): ${clip(place, 300)}\n` : '') + `Setting of the story: ${clip(character.genre, 80)}\nThe protagonist is ${clip(character.name, 60)} (refer to them by that name).\nAllowed people: ${names.join(', ')}\n` +
@@ -293,7 +296,22 @@ export default async (req) => {
       return json({ error: 'The director came back with nothing usable. Try again, or write the motion yourself.' }, 502);
     }
     const pov = b.pov === true;
-    if (action === 'plan' && pov) return json({ plan: keepPlace(povPlan(await planShot({ character, moment: b.moment || description, passage: text, cast, only, present, place: scene.setting, record, sexes, pov }), character.name), scene) });
+    // a photo through your eyes is fully clothed, unless spicy is on and you, whoever it's sent to and everyone in it are confirmed adults — and they agreed (below)
+    const grown = (n) => Number(ages[n]) >= 18;
+    const mayBare = (names) => pov && b.spicy === true && !!character.name && b.protagonist === character.name && grown(character.name) && !!b.recipient && grown(clip(b.recipient, 80)) && names.length > 0 && names.every((n) => n !== character.name && grown(n));
+    if (action === 'plan' && pov) {
+      const shoot = async (bare) => keepPlace(povPlan(await planShot({ character, moment: b.moment || description, passage: text, cast, only, present, place: scene.setting, record, sexes, pov,
+        ...(bare ? { bare, adults: b.nsfw ? only.filter(grown) : null } : {}) }), character.name, { bare }), scene);
+      if (!mayBare(only || [])) return json({ plan: await shoot(false) });
+      const c = b.consent && typeof b.consent === 'object' ? b.consent : {}, o = { names: only, you: character.name, recipient: clip(b.recipient, 80), story: c.story, texts: c.texts || {}, limits: c.limits || {} }, ask = consentRequest(o);
+      const [seen, said] = await Promise.all([shoot(true), glm(ask.system, ask.user, 500, 0).catch(() => '')]);
+      const agreed = whoAgreed(parseJson(said), o), wish = revealing(b.wish);
+      const shows = wish || seen.people.some((p) => (p.dress && p.dress !== 'dressed') || dressFromOutfit(cast.find((x) => x.name === p.name)?.outfit) || revealing([p.clothing, p.does, p.pose].join(' '))) || revealing([seen.summary, seen.moment, seen.natural].join(' '));
+      if (!shows) return json({ plan: povPlan(seen, character.name) }); // nothing to ask about: an ordinary photo
+      if (only.every((n) => agreed.includes(n))) return json({ plan: seen, agreed });
+      const held = only.filter((n) => !agreed.includes(n));
+      return json({ held, plan: wish ? null : await shoot(false) }); // drawn afresh, so nothing of the other version is left in it
+    }
     if (action === 'plan') return json({ plan: keepPlace(await planShot({ character, moment: b.moment || description, passage: text, cast, only, present, adults, explicit: !!b.nsfw, place: scene.setting, record, sexes }), scene) });
 
     let input, chars = [], plan = null, heldBack = null, v45 = null;
@@ -305,7 +323,13 @@ export default async (req) => {
     } else {
       plan = b.plan ? cleanPlan(b.plan, [character.name, ...cast.map((c) => c.name)])
         : await planShot({ character, moment: (b.moment || description) + (b.intimate && b.nsfw ? ' (an intimate, sexual moment is under way — draw it explicitly)' : ''), passage: text, cast, only, present, adults, explicit: !!b.nsfw, place: scene.setting, record, sexes });
-      if (pov) { povPlan(plan, character.name); b.nsfw = false; b.spicy = false; } // other people, photographed: always dressed
+      if (pov) { // other people, photographed: dressed, unless every one of them is a confirmed adult who agreed
+        const inIt = plan.people.map((p) => p.name).filter((n) => n !== character.name), agreed = Array.isArray(b.agreed) ? b.agreed : [];
+        const bare = mayBare(inIt) && inIt.every((n) => agreed.includes(n));
+        povPlan(plan, character.name, { bare });
+        if (!bare) { b.nsfw = false; b.spicy = false; }
+        b.intimate = false;
+      }
       keepPlace(plan, scene);
       const looks = { ...(b.looks || {}) };
       if (character.outfit && looks[character.name]) looks[character.name] = wearOutfit(looks[character.name], character.outfit);
