@@ -4,6 +4,7 @@ import { cut, tapback } from '../../public/emoji.js';
 import { json, verifyUser, naiJson, looseJson, env, naiWrite } from '../lib/common.mjs';
 import { scrubWords, avoidInstruction, revealing } from '../../public/wordfilter.js';
 import { dropNarration, isNarration, spokenIn, unlabel } from '../../public/textline.js';
+import { movesRequest, cleanMoves } from '../lib/moves.mjs';
 import { TAPBACKS, stylePrompt, cleanStyle, pickTextShape, overused, chatLog, writerRules, parseChat, humanize, notesPrompt } from '../lib/texting.mjs';
 
 const clip = (s, n) => cut(String(s ?? '').trim(), n);
@@ -401,6 +402,12 @@ export default async (req) => {
     const out = { previously: clip(String(v.previously || '').trim(), 900), now: clip(String(v.now || '').trim(), 500),
       hanging: (Array.isArray(v.hanging) ? v.hanging : []).map((x) => clip(String(x || '').trim(), 160)).filter(Boolean).slice(0, 3) };
     return out.previously || out.now ? json(out) : json({ error: 'The recap came back empty. Try again.' }, 502);
+  }
+  if (b.action === 'moves') {
+    if (!String(b.recent || '').trim()) return json({ error: 'Start the story first.' }, 400);
+    const r = await naiJson({ tag: 'moves', maxTokens: 700, temperature: 0.85, parse: looseJson, ...movesRequest(b) });
+    const moves = r.error ? [] : cleanMoves(r.value, b);
+    return moves.length ? json({ moves }) : json({ error: r.error && r.error !== 'garbled' ? r.error : 'No ideas came through — try again.' }, 502);
   }
   if (b.action === 'plan') {
     const r = await planChapter(b);

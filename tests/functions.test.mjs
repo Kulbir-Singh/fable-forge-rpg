@@ -1432,7 +1432,7 @@ test('chapters: a planned mini-arc (goal, events that build, an open climax), gu
   assert.deepEqual(ev.at(-1).cast.beatsDone, [1]);
 });
 
-test('surprises: fitted to the scene, tied to the chapter goal, no cheerful bonus at the climax, and the label says what really happened', async () => {
+test('surprises: fitted to the scene, tied to the chapter goal, no cheerful bonus at the climax, and the label says what really happened', async (t) => {
   const { storyEvent, ledgerMessages, sanitizeLedger } = await import('../netlify/lib/game.mjs');
   const plan = { goal: 'Get into the archive before dawn', beats: [{ text: 'a', done: true }] };
   const lore = [{ name: 'Storyline', text: '- A later twist that must not come early\n- Another later twist' }];
@@ -1443,6 +1443,7 @@ test('surprises: fitted to the scene, tied to the chapter goal, no cheerful bonu
   assert.match(m[0].content, /what the planned surprise "Grace turns up unexpectedly" actually turned into/);
   assert.equal(sanitizeLedger({ surprise: '"Grace texts a warning"' }, { cast: [] }).surprise, 'Grace texts a warning');
   // at the chapter's climax no lucky charms pop up
+  t.mock.timers.enable({ apis: ['Date'], now: new Date(2026, 5, 10, 12) }); // an ordinary day: holidays have their own little surprise (easterEgg)
   globalThis.extraEnv = { BONUS_CHANCE: '100', EVENT_CHANCE: '0' }; scripted = 'Footsteps.';
   try {
     const ev = await readEvents(await turn(req('/api/turn', 'good', { mode: 'act', input: '> I wait.', traits, chapterPlan: { goal: 'x', beats: [{ text: 'a b c d e f g', done: true }], climax: 'c' } })));
@@ -2276,6 +2277,28 @@ test('👀 what I see: undressed only when everyone is an adult, spicy is on, an
   // never a sex scene, and explicit pictures still need their own setting
   assert.doesNotMatch(await draw({ plan: { ...bed, sex: { act: 'sex' } }, intimate: true, stage: 'heated' }), /\bsex\b/);
   assert.doesNotMatch(await draw({ nsfw: false }), /nsfw|\bnude\b/);
+});
+
+test('💡 ideas: four ways to move the chapter, without giving its secrets away', async () => {
+  const { movesRequest, cleanMoves } = await import('../netlify/lib/moves.mjs');
+  const { default: chapter } = await import('../netlify/functions/chapter.mjs');
+  const b = { protagonist: 'Alex', goal: 'Get the ledger back', arc: 'Clear your name', done: ['Kit admits the ledger is gone.'], threads: ['Who paid Kit?'], recent: 'Kit looks at the door.',
+    beats: [{ text: 'SECRET NEXT EVENT' }], twist: 'SECRET TWIST', climax: 'SECRET CLIMAX',
+    cast: [{ name: 'Kit Lund', present: true, age: 25 }, { name: 'Maya Reyes', present: false, age: 24 }, { name: 'Theo Finch', present: true, age: 16 }, { name: 'Sam Oak', present: true }] };
+  const r = movesRequest(b), all = r.system + r.user;
+  for (const x of ['Get the ledger back', 'Clear your name', 'Kit admits', 'Who paid Kit?', 'Not here: Maya Reyes']) assert.ok(all.includes(x), x);
+  assert.doesNotMatch(all, /SECRET/); assert.match(all, /Nothing romantic or sexual/);
+  assert.match(movesRequest({ ...b, spicy: true }).system, /only with: Kit Lund, Maya Reyes\. Nothing explicit/);
+  assert.match(movesRequest({ ...b, spicy: true, protagonistAge: 17 }).system, /Nothing romantic or sexual/);
+  const mv = (text, o = {}, extra = {}) => cleanMoves({ moves: [{ kind: 'goal', mode: 'do', text, ...o }] }, { ...b, ...extra });
+  assert.deepEqual(mv('“Who paid you?”', { kind: 'people', mode: 'say', with: 'kit' }), [{ kind: 'people', mode: 'say', with: 'Kit Lund', text: 'Who paid you?' }]);
+  assert.equal(mv('Where are you?', { mode: 'say', with: 'Maya Reyes' }).length, 0, 'she is not here');
+  assert.equal(mv('I search the desk.', {}, { not: ['i search the desk'] }).length, 0); assert.equal(mv('I search the desk.', { kind: 'odd' })[0].kind, 'side');
+  // romance: only adults, only with spicy on; nothing explicit for anyone
+  assert.equal(mv('I kiss Kit.').length, 0); assert.equal(mv('I kiss Kit.', {}, { spicy: true }).length, 1); assert.equal(mv('I kiss Kit.', {}, { spicy: true, protagonistAge: 17 }).length, 0);
+  for (const x of ['I kiss Theo.', 'I flirt with Sam.', 'I flirt with Kit while Theo watches.', 'I kiss them.', 'I ask Kit to get naked.']) assert.equal(mv(x, {}, { spicy: true }).length, 0, x);
+  assert.deepEqual(cleanMoves(null, b), []); assert.equal(cleanMoves({ moves: Array.from({ length: 9 }, (_, i) => ({ text: `I try door number ${i}.` })) }, b).length, 4);
+  assert.equal((await chapter(req('/api/chapter', 'good', { action: 'moves', recent: '' }))).status, 400);
 });
 
 test('story headers the model picked up in training are never part of the story: [Moment: ], [Style: prose], [Tags: ]', async () => {

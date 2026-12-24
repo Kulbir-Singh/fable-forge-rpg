@@ -1612,7 +1612,9 @@ function vnView() {
       : atEnd && pr ? h('div', { class: 'vnbar' }, h('button', { onclick: () => { setVn(false); } }, '🎲 A crucial moment — choose your move'))
       : atEnd ? h('div', { class: 'vnbar' },
           h('div', { class: 'vnmodes' }, ...[['do', 'Do'], ['say', 'Talk']].map(([k, l]) => h('button', { class: `chip pick${S.inputMode === k ? ' on' : ''}`, onclick: () => { S.draft = val('action'); S.inputMode = k; draw(); } }, l)),
+            h('button', { class: 'chip pick', onclick: () => { S.draft = val('action'); openIdeas(); } }, '💡 Ideas'),
             S.talkTo ? h('span', { class: 'muted small' }, `with ${S.talkTo.split(/\s+/)[0]}`) : null),
+          ideasPanel(),
           h('div', { class: 'row' },
             h('textarea', { id: 'action', rows: 1, value: S.draft || '', placeholder: S.inputMode === 'say' ? 'What do you say?' : 'What do you do?',
               oninput: (e) => { S.draft = e.target.value; },
@@ -1728,6 +1730,7 @@ function composerTray() {
     spicy() && !S.moment && S.messages.length ? h('div', { class: 'traymodes pace', role: 'group', 'aria-label': 'Pace' }, ...[['slow', 'Slow down'], ['linger', 'Linger'], ['skip', 'Skip'], ['fade', 'Fade out']]
       .map(([k, l]) => h('button', { onclick: () => { S.tray = false; runTurn('continue', { pace: k }); } }, l))) : null,
     h('div', { class: 'tiles' },
+      S.messages.some((m) => m.role === 'narrator') ? tile('💡', 'Ideas', () => openIdeas(), { disabled: S.busy }) : null,
       npcs().length ? tile('📱', 'Phone', () => openPhone(), { badge: phoneUnreadAll() }) : null,
       S.messages.length ? tile(S.painting === 'scene' ? '⏳' : '📸', 'Picture', () => pictureScene(), { disabled: !!S.painting || S.busy }) : null,
       tile('🎨', 'Describe', () => openQuickPic('describe', lastNarrator()), { disabled: !!S.painting }),
@@ -1741,6 +1744,51 @@ function composerTray() {
     hasCharm() ? h('div', { class: 'muted small' }, '🍀 Lucky charm: +2 on your next roll') : null,
     S.inputMode === 'story' ? h('button', { class: 'ghost small', onclick: () => { S.tray = false; addStoryText(false); } }, 'Add my text without continuing') : null);
 }
+// 💡 Ideas: four things you could do next, each a different way to move this chapter along. Tapping one puts it in the
+// box, so you can change it before you send it. Only what you already know goes in: never the plan's coming events.
+const MOVE_LABEL = { goal: ['🎯', 'Go for the goal'], people: ['💬', 'Work with people'], risk: ['⚡', 'Take a risk'], side: ['🗺', 'Try another way'] };
+const ideasNow = () => (S.ideas && S.ideas.charId === S.char?.id && S.ideas.msgId === lastNarrator()?.id ? S.ideas : null);
+async function openIdeas(more = false) {
+  const m = lastNarrator(); if (!m || S.busy) return;
+  S.tray = false; S.tab = 'story';
+  if (pendingRoll()) { S.notice = '🎲 The story is waiting for your choice first.'; return draw(); }
+  const old = ideasNow();
+  if (old && !more && (old.list?.length || old.busy)) { old.open = true; return draw(); }
+  if (old?.busy) return;
+  const it = S.ideas = { charId: S.char.id, msgId: m.id, open: true, busy: true, list: [], shown: old?.shown || [] }; draw();
+  try {
+    const ch = chronicle(), plan = settings.chapters ? ch?.plan : null, st = sceneState() || {}, fill = (t) => fillNames(t || '', S.char.name);
+    const res = await fetch('/api/chapter', { method: 'POST', headers: authHeaders(), body: JSON.stringify({ action: 'moves', protagonist: S.char.name, genre: S.char.genre, avoid: avoidOpts(),
+      arc: ch?.arc || '', goal: fill(plan?.goal), done: (plan?.beats || []).filter((x) => x.done).map((x) => fill(x.text)), decisive: !!plan && plan.beats.every((x) => x.done) && !plan.climaxed,
+      threads: st.threads || [], where: [st.place, st.time].filter(Boolean).join(', '), memory: fill(S.char.memory),
+      spicy: spicy(), protagonistAge: youAge() || 18,
+      cast: npcs().slice(0, 20).map((l) => ({ name: l.name, present: !!l.present, ...(l.age != null && l.age !== '' ? { age: Number(l.age) } : {}), about: fillNames(l.text, S.char.name, l.name).slice(0, 160),
+        feelings: Object.entries(npcStats(l) || {}).slice(0, 5).map(([k, v]) => `${k} ${v}`).join(', ') })),
+      recent: S.messages.filter((x) => x.text && !x.meta?.dream).slice(-5).map((x) => fill(x.text)).join('\n\n').slice(-3500), not: it.shown.slice(-12) }) });
+    const j = await res.json().catch(() => ({}));
+    if (!res.ok || !j.moves?.length) throw new Error(j.error || `Error ${res.status}`);
+    it.list = j.moves; it.shown = [...it.shown, ...j.moves.map((x) => x.text)];
+  } catch (e) { console.error(e); it.err = `No ideas this time: ${e.message}`; }
+  it.busy = false; if (S.ideas === it) draw();
+}
+function useIdea(x) {
+  const now = (val('action') || S.draft || '').trim(), it = ideasNow();
+  if (now && !it?.shown.includes(now) && !confirm('Replace what you’ve typed?')) return;
+  S.inputMode = x.mode; S.talkTo = x.mode === 'say' ? x.with : ''; S.draft = x.text; if (it) it.open = false;
+  draw(); const el = document.getElementById('action'); if (el) { el.value = x.text; autosize(el); } syncSendBtn();
+}
+function ideasPanel() {
+  const it = ideasNow(); if (!it?.open || S.busy) return null;
+  const plan = settings.chapters ? chronicle()?.plan : null;
+  return h('div', { class: 'ideas', role: 'group', 'aria-label': 'Ideas for what to do next' },
+    h('div', { class: 'ideahead' }, h('div', { class: 'grow' }, h('strong', { class: 'athead' }, '💡 What could you do?'), plan?.goal ? h('div', { class: 'ideagoal' }, `Your goal: ${fillNames(plan.goal, S.char.name)}`) : null),
+      h('button', { class: 'x', 'aria-label': 'Close the ideas', onclick: () => { S.draft = val('action'); it.open = false; draw(); } }, '×')),
+    it.busy ? h('p', { class: 'muted small', role: 'status' }, 'Thinking of ways forward…') : null,
+    it.err ? h('p', { class: 'err small', role: 'alert' }, it.err) : null,
+    ...it.list.map((x) => { const [ic, label] = MOVE_LABEL[x.kind] || MOVE_LABEL.side;
+      return h('button', { class: 'idea', onclick: () => useIdea(x) }, h('span', { class: 'idealabel athead' }, `${ic} ${label}${x.mode === 'say' ? ` · say to ${x.with.split(/\s+/)[0]}` : ''}`), h('span', { class: 'ideatext' }, x.mode === 'say' ? `“${x.text}”` : x.text)); }),
+    it.busy ? null : h('button', { class: 'ghost small', onclick: () => { S.draft = val('action'); openIdeas(true); } }, it.list.length ? '↻ Other ideas' : '↻ Try again'));
+}
 function composerBox() {
   const mode = MODES.find(([k]) => k === S.inputMode) || MODES[0];
   const draft = S.draft || '', to = S.talkTo ? S.talkTo.split(/\s+/)[0] : '';
@@ -1749,7 +1797,7 @@ function composerBox() {
   return h('div', { class: `composer${draft.trim() ? ' hastext' : ''}` },
     irisPopup(),
     momentPanel(),
-    S.tray ? composerTray() : null,
+    S.tray ? composerTray() : ideasPanel(),
     !S.tray && (to || S.inputMode !== 'do') ? h('div', { class: 'barctx small' }, S.inputMode === 'story' ? '✍ Writing the story yourself' : S.inputMode === 'say' ? `💬 Talking${to ? ` to ${to}` : ''}` : `✋ With ${to}`,
       h('button', { class: 'x', 'aria-label': 'Back to normal', onpointerdown: keepFocus, onclick: () => { S.draft = val('action'); S.talkTo = ''; S.inputMode = 'do'; draw(); } }, '×')) : null,
     h('div', { class: 'bar' },
@@ -4282,7 +4330,8 @@ function wishBox() {
       h('button', { class: 'x', 'aria-label': 'Forget the wish for the next chapter', onclick: async () => { const { nextWish, ...rest } = ch; try { await persistLore(rest); draw(); } catch (e) { fail(e); } } }, '×')) : null);
 }
 function chapterSheet() {
-  return sheet('🗺 This chapter', chapterPlanCard(),
+  return sheet('🗺 This chapter',
+    lastNarrator() && settings.chapters && chronicle()?.plan ? h('button', { class: 'full', disabled: S.busy, onclick: () => { S.sheet = null; setReading(false); openIdeas(); } }, '💡 What could I do next?') : null, chapterPlanCard(),
     S.messages.length ? h('button', { class: 'ghost full', onclick: () => { S.sheet = null; setReading(false); S.tab = 'character'; draw(); } }, '📖 The whole Chronicle') : null);
 }
 function chronicleCard() {

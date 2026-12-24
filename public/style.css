@@ -1017,3 +1017,11 @@ body.inphone .speaking { display: none; }
 .phonefoot .attach { gap: 8px; padding: 10px 12px; } .phonefoot .attach p { margin: 0; } .phonefoot .attach .row { margin: 0; flex-wrap: nowrap; } .phonefoot .attach label.block { display: grid; gap: 4px; } .phonefoot .attachprev { max-height: 22vh; }
 @media (min-width: 620px) { body.hasoverlay.inphone .toast, body.hasoverlay.inphone .achpop { top: 96px !important; left: calc(50% - 222px) !important; right: auto !important; width: 444px; } }
 .phonefoot .attachopts > * { margin: 0; min-height: 44px; } .phonefoot .attachopts .filebtn { display: flex; align-items: center; justify-content: center; padding: 10px 16px; font: 600 .95rem Inter, sans-serif; }
+
+/* 💡 ideas for what to do next */
+.ideas { display: grid; gap: 8px; margin: 0 0 8px; padding: 12px; border: 1px solid var(--line); border-radius: 14px; background: var(--panel); max-height: 56vh; overflow-y: auto; overscroll-behavior: contain; }
+.ideahead { display: flex; align-items: flex-start; gap: 8px; } .ideahead .grow { min-width: 0; } .ideahead .x { flex: none; background: none; color: var(--muted); min-width: 40px; min-height: 40px; margin: -8px -8px 0 0; padding: 0; box-shadow: none; }
+.ideagoal { font-size: .84rem; color: var(--muted); margin-top: 2px; } .ideas p { margin: 0; }
+.idea { display: grid; gap: 3px; width: 100%; min-height: 56px; padding: 10px 12px; text-align: left; font-weight: 400; color: var(--ink); background: var(--bg); border: 1px solid var(--line); border-radius: 12px; box-shadow: none; } .idea:active { background: var(--panel); border-color: var(--gold); }
+.idealabel { font-size: .78rem; font-weight: 600; color: var(--gold); } .ideatext { font-size: .95rem; line-height: 1.4; }
+.vnbar .ideas { max-height: 38vh; background: rgba(20,16,14,.6); }
