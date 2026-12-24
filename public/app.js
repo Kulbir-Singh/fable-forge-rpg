@@ -3,6 +3,7 @@ import { deriveKey, encrypt, decrypt, newSalt, makeKeyCheck, verifyKeyCheck, ope
 import { normalizeImport, summarize, EXAMPLE, fillNames, lenientParse } from './importer.js';
 import { mountBubbles } from './bubbles.js';
 import { loadAll, insertOnce } from './saving.js';
+import { storySoFar } from './chronicle.js';
 import { scrubWords, revealing } from './wordfilter.js';
 import { icon, iconify, plainLabel } from './icons.js';
 import { cut, mend } from './emoji.js';
@@ -1838,6 +1839,10 @@ function activeLore(msgs, input, talkTo, extra) {
       || (extra || []).some((n) => n.toLowerCase() === e.name.toLowerCase())
       || keys.some((k) => k && new RegExp(`(^|[^\\p{L}])${esc(k)}`, 'u').test(scan));
     if (!on) continue;
+    if (e.chronicle) { // the chapters always go along, however full the scene is (your own edits to the entry count too)
+      hits.unshift({ name: e.name, story: true, text: fillNames(e.chapters?.length && e.text === chronicleText(e.chapters) ? storySoFar(e.chapters) : e.text, S.char.name, e.name) });
+      continue;
+    }
     if (size + e.text.length > LORE_MAX_CHARS) continue;
     size += e.text.length;
     hits.push({ name: e.kind && e.kind !== 'other' ? `${e.name} (${e.kind})` : e.name, text: fillNames(e.text, S.char.name, e.name),

@@ -321,11 +321,19 @@ export const VOICES = `CHARACTERS ARE PEOPLE, NOT POLITE NPCs:
 - Show feelings through what they say and do (subtext, a look, a deflecting joke), never by announcing them ("I feel nervous"). Cut awkward filler like "Um, well, I mean…" unless it's a deliberate tic.
 - Let characters react to each other, not only to the protagonist — banter, rivalries, old history.`;
 
+// The chapter summaries may be longer than other entries. If they still don't fit, the oldest lines go, never the newest.
+export function newestPart(text, max = 7500) {
+  const s = String(text ?? ''); if (s.length <= max) return s;
+  const [head, ...lines] = s.split('\n'), kept = [];
+  let left = max - Math.min(head.length, 200) - 1;
+  for (const l of lines.reverse()) { if (l.length + 1 > left) break; left -= l.length + 1; kept.unshift(l); }
+  return kept.length ? [clip(head, 200), ...kept].join('\n') : s.slice(-max);
+}
 export function buildSystem({ character = {}, traits = [], lore = [], spice = null, facts = [] }) {
   const traitLines = traits.map((t) =>
     `- ${clip(t.name, 40)} (${t.value}/20)${t.description ? `: ${clip(t.description, 160)}` : ''}`).join('\n');
   const statLine = (st) => Object.entries(st || {}).slice(0, 30).map(([k, v]) => `${clip(k, 40)} ${Number(v)}`).join(', ');
-  const loreText = lore.map((l) => `[${clip(l.name, 80)}]${l.present ? ' — present in the current scene' : ''}\n${clip(l.text, 3000)}${l.appearance ? `\nAppearance: ${clip(l.appearance, 800)}` : ''}${Array.isArray(l.moments) && l.moments.length ? `\nKey moments with the protagonist so far: ${l.moments.slice(-8).map((m) => clip(m, 160)).join('; ')}` : ''}${l.traits && typeof l.traits === 'object' && Object.keys(l.traits).length ? `\nTheir traits (0-20, 10 = ordinary; write them true to these): ${Object.entries(l.traits).slice(0, 16).map(([k, v]) => `${clip(k, 30)} ${Math.max(0, Math.min(20, Number(v) || 10))}`).join(', ')}` : ''}${l.stats && Object.keys(l.stats).length
+  const loreText = lore.map((l) => `[${clip(l.name, 80)}]${l.present ? ' — present in the current scene' : ''}\n${l.story ? newestPart(l.text) : clip(l.text, 3000)}${l.appearance ? `\nAppearance: ${clip(l.appearance, 800)}` : ''}${Array.isArray(l.moments) && l.moments.length ? `\nKey moments with the protagonist so far: ${l.moments.slice(-8).map((m) => clip(m, 160)).join('; ')}` : ''}${l.traits && typeof l.traits === 'object' && Object.keys(l.traits).length ? `\nTheir traits (0-20, 10 = ordinary; write them true to these): ${Object.entries(l.traits).slice(0, 16).map(([k, v]) => `${clip(k, 30)} ${Math.max(0, Math.min(20, Number(v) || 10))}`).join(', ')}` : ''}${l.stats && Object.keys(l.stats).length
     ? `\nStats (0 = none, 10 = extreme): ${statLine(l.stats)}` : ''}${l.npc && spice ? spiceLines(l) : ''}${l.speech ? `\nHow ${clip(l.npc || l.name, 60)} talks — write their dialogue in this voice (vocabulary, rhythm, quirks), but never reuse these exact lines:\n${clip(l.speech, 1500)}` : ''}`).join('\n\n');
   const onStage = lore.filter((l) => l.present && l.npc).map((l) => l.npc);
   const hasNpcStats = lore.some((l) => l.npc && l.stats && Object.keys(l.stats).length);
