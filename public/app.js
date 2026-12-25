@@ -1763,6 +1763,7 @@ async function openIdeas(more = false, auto = false) {
   if (old && !more && (old.list?.length || old.busy)) { old.open = true; return show(); }
   if (old?.busy) return;
   const it = { open: true, busy: true, list: [], shown: old?.shown || [] }, stop = ideaAbort = new AbortController();
+  let late = false; const timer = setTimeout(() => { late = true; stop.abort(); }, 90000); // never "thinking" forever
   ideaLists.set(m.id, it); while (ideaLists.size > 12) ideaLists.delete(ideaLists.keys().next().value);
   show();
   try {
@@ -1778,9 +1779,10 @@ async function openIdeas(more = false, auto = false) {
     if (!res.ok || !j.moves?.length) throw new Error(j.error || `Error ${res.status}`);
     it.list = j.moves; it.shown = [...it.shown, ...j.moves.map((x) => x.text)];
   } catch (e) {
-    if (stop.signal.aborted) { if (ideaLists.get(m.id) === it) ideaLists.delete(m.id); return; } // you've already moved on
-    console.error(e); it.err = `No ideas this time: ${e.message}`;
+    if (stop.signal.aborted && !late) { if (ideaLists.get(m.id) === it) ideaLists.delete(m.id); return; } // you've already moved on
+    console.error(e); it.err = late ? 'It took too long to answer.' : /^(Failed to fetch|Load failed|NetworkError)/i.test(e.message) ? 'The connection dropped.' : e.message;
   }
+  clearTimeout(timer);
   it.busy = false; if (S.char && ideasNow() === it) { S.draft = val('action') || S.draft; S.holdScroll = true; draw(); } // whatever you're reading or typing stays put
 }
 // one tap plays it, exactly as if you'd typed and sent it; anything half-written in the box is left alone
@@ -1805,14 +1807,15 @@ function ideaRow(x) {
   return play ? h('div', { class: 'idearow' }, main, h('button', { class: 'ideaedit', 'aria-label': `Change this first: ${x.text}`, title: 'Change it first', onclick: () => useIdea(x) }, icon('pencil'))) : main;
 }
 // 🔀 at the end of the newest passage, in the story itself
+const inMoment = () => !!S.moment && !S.moment.min; // its panel offers its own steps; once it's put away, choices are back
 function choicesBlock() {
-  const m = lastNarrator(); if (!choicesInline() || !m || S.busy || S.unsaved || S.moment || S.editing || pendingRoll()) return null;
+  const m = lastNarrator(); if (!choicesInline() || !m || S.busy || S.unsaved || inMoment() || S.editing || pendingRoll()) return null;
   const it = ideasNow();
   return h('div', { class: 'movelist', role: 'group', 'aria-label': 'What do you do?', onpointerdown: (ev) => ev.stopPropagation() },
     !it ? h('button', { class: 'ghost small', onclick: () => { S.draft = val('action'); openIdeas(true, true); } }, '💡 Show choices')
       : [h('strong', { class: 'choicehead' }, 'What do you do?'),
         it.busy ? h('p', { class: 'muted small', role: 'status' }, 'Thinking of choices…') : null,
-        it.err ? h('p', { class: 'muted small' }, 'No choices came through this time. You can still write your own.') : null,
+        it.err ? h('p', { class: 'muted small' }, `No choices this time: ${it.err.replace(/[.!]?$/, '.')} You can still write your own.`) : null,
         ...it.list.map(ideaRow),
         it.busy ? null : h('div', { class: 'row' }, h('button', { class: 'ghost small', onclick: () => { S.draft = val('action'); openIdeas(true, true); } }, it.list.length ? '↻ Other choices' : '↻ Try again'),
           h('button', { class: 'ghost small', onclick: () => { S.draft = val('action'); settings.choices = false; it.open = false; S.notice = 'Choices are off. Turn them back on in Settings.'; draw(); } }, 'Turn off'))]);
@@ -1825,7 +1828,7 @@ function ideasPanel() {
     h('div', { class: 'ideahead' }, h('div', { class: 'grow' }, h('strong', { class: 'athead' }, '💡 What could you do?'), plan?.goal ? h('div', { class: 'ideagoal' }, `Your goal: ${fillNames(plan.goal, S.char.name)}`) : null),
       h('button', { class: 'x', 'aria-label': 'Close the ideas', onclick: () => { S.draft = val('action'); it.open = false; draw(); } }, '×')),
     it.busy ? h('p', { class: 'muted small', role: 'status' }, 'Thinking of ways forward…') : null,
-    it.err ? h('p', { class: 'err small', role: 'alert' }, it.err) : null,
+    it.err ? h('p', { class: 'err small', role: 'alert' }, `No ideas this time: ${it.err}`) : null,
     ...it.list.map(ideaRow),
     it.busy ? null : h('button', { class: 'ghost small', onclick: () => { S.draft = val('action'); openIdeas(true); } }, it.list.length ? '↻ Other ideas' : '↻ Try again'));
 }
@@ -2257,7 +2260,7 @@ async function saveTurn(turn, playerMsg = null) {
       hurryTexts(); // time has passed in the story: whoever owed you a text gets to it
       setTimeout(() => whileWriting().then(() => maybeEventText()).catch(() => {}), 9000 + Math.random() * 14000);
     }
-    if (settings.choices && mode !== 'dream' && !cancelled && !done.cut && !S.moment && S.char?.id === charId) openIdeas(false, true); // 🔀 on their own; nothing waits for them
+    if (settings.choices && mode !== 'dream' && !cancelled && !done.cut && !inMoment() && S.char?.id === charId) openIdeas(false, true); // 🔀 on their own; nothing waits for them
     if ((settings.autoRead || S.moment?.read) && done.narrative && !cancelled && !done.cut) readAloud(done.narrative);
     // ran out of room or time: carry straight on from where it stopped (up to twice)
     if (done.cut && !cancelled && !opts.resumed) {

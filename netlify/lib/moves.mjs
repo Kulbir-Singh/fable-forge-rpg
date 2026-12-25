@@ -1,6 +1,7 @@
 // 💡 Ideas: four things the player could do next, each a different way to move this chapter's arc.
 // The planner's secrets (coming events, the twist, the climax) are never sent here, so an idea can't give them away.
 import { cut } from '../../public/emoji.js';
+import { looseJson } from './common.mjs';
 import { scrubWords, avoidInstruction, revealing } from '../../public/wordfilter.js';
 
 const clip = (s, n) => cut(String(s ?? '').replace(/\s+/g, ' ').trim(), n);
@@ -18,7 +19,7 @@ export function movesRequest(b = {}) {
     system: `You suggest what the player could do next in an interactive story. They play ${you}. Give exactly 4 options that are really different from each other, one of each kind:\n` +
       '"goal": the most direct step toward the chapter goal from where they stand right now.\n"people": work on it through someone — ask, confront, convince, confide, team up.\n' +
       '"risk": a bold or sneaky move that could win a lot or go wrong.\n"side": a smaller or unexpected step that still feeds this chapter: look into an open question, prepare, repair something, follow a detail everyone overlooked.\n' +
-      `Each option is something ${you} can start doing THIS moment, in this place, with the people and things at hand. Tie it to concrete details from the story (names, objects, what was just said). It should matter for the chapter goal or an open question, never be filler.\n` +
+      `Each option is something ${you} can start doing THIS moment, in this place, with the people and things at hand. Tie it to concrete details from the story (names, objects, what was just said). Call people by name, never only "her", "him" or "them". It should matter for the chapter goal or an open question, never be filler.\n` +
       'Write only what they try, never how it turns out or how others react. Never reveal or guess secrets, future events or facts the player hasn\'t learned; no meta talk (no "chapter", "plot", "goal").\n' +
       '"mode" is "do" for an action: one sentence starting with "I", under 25 words. "mode" is "say" for speech: only the exact words spoken, under 25 words, with "with" = the person in the scene they say it to.\n' +
       (adults.length ? `Romance or flirting only if it fits the moment, and only with: ${adults.join(', ')}. Nothing explicit. Keep everything with anyone else strictly non-romantic.\n` : 'Nothing romantic or sexual.\n') +
@@ -31,14 +32,25 @@ export function movesRequest(b = {}) {
   };
 }
 
+// Whatever shape the answer came back in: the asked-for object, a bare list, another label for the list or the words,
+// or a reply that was cut off partway (every option that was finished still counts).
+const LISTS = ['moves', 'options', 'choices', 'ideas', 'suggestions', 'actions'], WORDS = ['text', 'action', 'line', 'option', 'description', 'move'];
+export function readMoves(t) {
+  const s = String(t || '').replace(/```(?:json)?/gi, ''), j = looseJson(s);
+  let rows = Array.isArray(j) ? j : LISTS.map((k) => j?.[k]).find((x) => Array.isArray(x) && x.length);
+  if (!rows) rows = (s.match(/\{[^{}]*\}/g) || []).map(looseJson).filter(Boolean);
+  return { moves: rows.map((m) => (m && typeof m === 'object' ? { kind: m.kind || m.type, mode: m.mode, with: m.with ?? m.to, text: WORDS.map((k) => m[k]).find((x) => typeof x === 'string' && x.trim()) } : null)).filter((m) => m?.text) };
+}
+
 export function cleanMoves(j, b = {}) {
   const cast = list(b.cast, 20).filter((c) => c?.name), low = (x) => String(x || '').toLowerCase().trim(), first = (x) => low(x).split(/\s+/)[0];
   const find = (n) => (low(n) ? cast.find((c) => low(c.name) === low(n)) || cast.find((c) => first(c.name) === first(n)) : null);
   const old = new Set(list(b.not, 12).map((x) => low(x).replace(/[^\p{L}\p{N}]+/gu, ''))), out = [];
-  for (const m of list(Array.isArray(j) ? j : j?.moves, 8)) {
+  const here = cast.filter((c) => c.present);
+  for (const m of list(Array.isArray(j) ? j : j?.moves, 12)) {
     let text = clip(m?.text, 220).replace(/^>\s*/, ''); if (text.length < 6) continue;
-    const who = find(m.with), say = m.mode === 'say' && !!who?.present;
-    if (m.mode === 'say' && !say) continue; // you can only say something to someone who's there
+    const speech = low(m.mode) === 'say', who = find(m.with) || (speech && !low(m.with) && here.length === 1 ? here[0] : null), say = speech && !!who?.present; // nobody named, one person there: it's them
+    if (speech && !say) continue; // you can only say something to someone who's there
     if (say) text = text.replace(/^["“”']+|["“”']+$/g, '').trim();
     text = scrubWords(text, { god: b.avoid?.god !== false, words: list(b.avoid?.words, 20) });
     const key = low(text).replace(/[^\p{L}\p{N}]+/gu, ''); if (old.has(key)) continue;
@@ -49,7 +61,7 @@ export function cleanMoves(j, b = {}) {
       if (!named.length || !named.every((c) => grown(b, c))) continue;
     }
     old.add(key);
-    out.push({ kind: MOVE_KINDS.includes(m.kind) ? m.kind : 'side', mode: say ? 'say' : 'do', ...(who ? { with: who.name } : {}), text });
+    out.push({ kind: MOVE_KINDS.includes(low(m.kind)) ? low(m.kind) : 'side', mode: say ? 'say' : 'do', ...(who ? { with: who.name } : {}), text });
   }
   return out.slice(0, 4);
 }

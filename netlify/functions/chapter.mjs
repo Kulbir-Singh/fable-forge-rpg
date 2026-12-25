@@ -4,7 +4,7 @@ import { cut, tapback } from '../../public/emoji.js';
 import { json, verifyUser, naiJson, looseJson, env, naiWrite } from '../lib/common.mjs';
 import { scrubWords, avoidInstruction, revealing } from '../../public/wordfilter.js';
 import { dropNarration, isNarration, spokenIn, unlabel } from '../../public/textline.js';
-import { movesRequest, cleanMoves } from '../lib/moves.mjs';
+import { movesRequest, cleanMoves, readMoves } from '../lib/moves.mjs';
 import { TAPBACKS, stylePrompt, cleanStyle, pickTextShape, overused, chatLog, writerRules, parseChat, humanize, notesPrompt } from '../lib/texting.mjs';
 
 const clip = (s, n) => cut(String(s ?? '').trim(), n);
@@ -405,9 +405,12 @@ export default async (req) => {
   }
   if (b.action === 'moves') {
     if (!String(b.recent || '').trim()) return json({ error: 'Start the story first.' }, 400);
-    const r = await naiJson({ tag: 'moves', priority: 2, maxTokens: 700, temperature: 0.85, parse: looseJson, ...movesRequest(b) });
-    const moves = r.error ? [] : cleanMoves(r.value, b);
-    return moves.length ? json({ moves }) : json({ error: r.error && r.error !== 'garbled' ? r.error : 'No ideas came through — try again.' }, 502);
+    let best = []; // fewer than two that can be used: ask once more, and keep whichever answer gave the most
+    const parse = (t) => { const m = cleanMoves(readMoves(t), b); if (m.length > best.length) best = m; return m.length > 1 ? m : null; };
+    // on Render there's room to wait for a second try; Netlify's copy stops at 30 seconds
+    const r = await naiJson({ tag: 'moves', priority: 2, maxTokens: 1500, temperature: 0.85, parse, retryWithin: process.env.RENDER ? 45000 : 12000, ...movesRequest(b) });
+    const moves = r.value || best;
+    return moves.length ? json({ moves }) : json({ error: r.error && r.error !== 'garbled' ? r.error : 'The AI’s answer couldn’t be used.' }, 502);
   }
   if (b.action === 'plan') {
     const r = await planChapter(b);

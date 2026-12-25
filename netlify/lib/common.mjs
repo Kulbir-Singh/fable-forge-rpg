@@ -144,11 +144,11 @@ export const writerRefused = (status) => [400, 401, 402, 403, 404, 422].includes
 export const restWriter = (ms = 600000) => { writerDownUntil = Date.now() + ms; };
 
 // Ask for JSON: one call, and if nothing usable comes back, one more with more room and a firmer instruction.
-export async function naiJson({ system, user, maxTokens = 900, temperature = 0.7, tag = 'json', parse, writer = null, priority }) {
+export async function naiJson({ system, user, maxTokens = 900, temperature = 0.7, tag = 'json', parse, writer = null, priority, retryWithin = 12000 }) {
   let model = writer ? writerModel(writer) : trackerModel();
   const t0 = Date.now();
   for (let attempt = 0; attempt < 2; attempt++) {
-    if (attempt && Date.now() - t0 > 12000) break; // no time for a second try inside the request limit
+    if (attempt && Date.now() - t0 > retryWithin) break; // no time for a second try inside the request limit
     if (attempt) model = trackerModel(); // the writer didn't give clean data: the bookkeeper will
     const sys = attempt ? `${system}\nIMPORTANT: do not think out loud or explain. Output the JSON object immediately and nothing else.` : system;
     const res = await naiChat({ method: 'POST', headers: naiHeaders(), body: JSON.stringify({ model, temperature, max_tokens: attempt ? Math.max(1600, maxTokens * 2) : maxTokens,

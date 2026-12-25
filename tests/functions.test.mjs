@@ -2301,6 +2301,36 @@ test('💡 ideas: four ways to move the chapter, without giving its secrets away
   assert.equal((await chapter(req('/api/chapter', 'good', { action: 'moves', recent: '' }))).status, 400);
 });
 
+test('🔀 choices: a cut-off, bare or differently labelled answer still gives choices, and a bad one is asked for again', async () => {
+  const { readMoves, cleanMoves } = await import('../netlify/lib/moves.mjs');
+  const b = { protagonist: 'Alex', cast: [{ name: 'Kit Lund', present: true, age: 25 }, { name: 'Maya Reyes', present: false, age: 24 }] };
+  const n = (t, x = b) => cleanMoves(readMoves(t), x), one = '{"kind":"goal","mode":"do","with":"","text":"I open the drawer."}', two = '{"kind":"people","mode":"say","with":"Kit Lund","text":"Where is it?"}';
+  assert.equal(n(`{"moves":[${one},${two}]}`).length, 2);
+  assert.equal(n(`{"moves": [${one},${two},{"kind":"risk","mode":"do","text":"I sl`).length, 2, 'cut off');
+  assert.equal(n(`[${one},${two}]`).length, 2, 'a bare list'); assert.equal(n(`\`\`\`json\n[${one}]\n\`\`\``).length, 1);
+  assert.equal(n('{"options":[{"kind":"Goal","mode":"do","action":"I open the drawer."}]}')[0].kind, 'goal');
+  assert.equal(n('{"moves":[{"kind":"people","mode":"Say","with":"","text":"Where is it?"}]}')[0].with, 'Kit Lund', 'only one person is there');
+  assert.equal(n('{"moves":[{"kind":"people","mode":"say","with":"","text":"Where is it?"}]}', { cast: [] }).length, 0);
+  assert.equal(n('{"moves":[{"kind":"people","mode":"say","with":"Maya","text":"Where is it?"}]}').length, 0, 'she is not here');
+  for (const x of ['', 'no', '{}', '[1,2]', '{"moves":"x"}', '{"kind":"goal|people|risk|side","text":""}']) assert.deepEqual(n(x), [], x);
+  // the whole way through: a useless first answer is asked for again; two useless ones say so
+  const { default: chapter } = await import('../netlify/functions/chapter.mjs'), real = globalThis.fetch, quiet = console.error; console.error = () => {};
+  try {
+    let replies = [], asked = [];
+    globalThis.fetch = async (url, opts = {}) => {
+      if (!String(url).includes('chat/completions')) return real(url, opts);
+      asked.push(JSON.parse(opts.body)); return new Response(JSON.stringify({ choices: [{ message: { content: replies.shift() ?? '' } }] }), { headers: { 'content-type': 'application/json' } });
+    };
+    const go = async (...r) => { replies = r; asked = []; const res = await chapter(req('/api/chapter', 'good', { action: 'moves', recent: 'Kit looks at the door.', ...b })); return [res.status, await res.json()]; };
+    let [st, j] = await go('Let me think about this…', `{"moves":[${one},${two},{"kind":`); assert.equal(st, 200); assert.equal(j.moves.length, 2); assert.equal(asked.length, 2);
+    [st, j] = await go(`[${one},${two}]`); assert.equal(j.moves.length, 2); assert.equal(asked.length, 1); assert.ok(asked[0].max_tokens >= 1500);
+    [st, j] = await go(`[${one}]`, 'nope'); assert.equal(st, 200); assert.equal(j.moves.length, 1, 'one good choice is better than none');
+    [st, j] = await go('nope', 'nope'); assert.equal(st, 502); assert.match(j.error, /couldn’t be used/);
+  } finally { globalThis.fetch = real; console.error = quiet; }
+  // the adults-only filters see every shape too
+  assert.equal(n('[{"kind":"risk","mode":"do","action":"I kiss Kit."},{"kind":"risk","mode":"do","text":"I ask Kit to get naked."}]').length, 0);
+});
+
 test('story headers the model picked up in training are never part of the story: [Moment: ], [Style: prose], [Tags: ]', async () => {
   const { parseSegment } = await import('../netlify/lib/game.mjs');
   const { dropTags, cleanPassage, tidyProse } = await import('../public/tags.js');
