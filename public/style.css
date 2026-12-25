@@ -1025,3 +1025,8 @@ body.inphone .speaking { display: none; }
 .idea { display: grid; gap: 3px; width: 100%; min-height: 56px; padding: 10px 12px; text-align: left; font-weight: 400; color: var(--ink); background: var(--bg); border: 1px solid var(--line); border-radius: 12px; box-shadow: none; } .idea:active { background: var(--panel); border-color: var(--gold); }
 .idealabel { font-size: .78rem; font-weight: 600; color: var(--gold); } .ideatext { font-size: .95rem; line-height: 1.4; }
 .vnbar .ideas { max-height: 38vh; background: rgba(20,16,14,.6); }
+
+/* 🔀 choices at the end of a passage */
+.movelist { display: grid; gap: 8px; margin: 18px 0 14px; } .movelist p { margin: 0; } .choicehead { font-size: .95rem; } .movelist .row { margin: 0; justify-content: space-between; }
+.idearow { display: flex; align-items: stretch; } .idearow .idea { flex: 1; min-width: 0; border-radius: 12px 0 0 12px; border-right: 0; } .movelist .idea, .movelist .ideaedit { background: var(--panel); } .movelist .idea:active { background: var(--bg); }
+.ideaedit { flex: none; width: 46px; padding: 0; display: grid; place-items: center; background: var(--bg); color: var(--muted); border: 1px solid var(--line); border-radius: 0 12px 12px 0; box-shadow: none; } .ideaedit .ic { width: 18px; height: 18px; }

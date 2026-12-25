@@ -405,7 +405,7 @@ export default async (req) => {
   }
   if (b.action === 'moves') {
     if (!String(b.recent || '').trim()) return json({ error: 'Start the story first.' }, 400);
-    const r = await naiJson({ tag: 'moves', maxTokens: 700, temperature: 0.85, parse: looseJson, ...movesRequest(b) });
+    const r = await naiJson({ tag: 'moves', priority: 2, maxTokens: 700, temperature: 0.85, parse: looseJson, ...movesRequest(b) });
     const moves = r.error ? [] : cleanMoves(r.value, b);
     return moves.length ? json({ moves }) : json({ error: r.error && r.error !== 'garbled' ? r.error : 'No ideas came through — try again.' }, 502);
   }

@@ -117,6 +117,8 @@ const settings = {
   set vn(v) { try { localStorage.setItem('ff_vn', v ? '1' : '0'); } catch {} },
   get bubbles() { try { return localStorage.getItem('ff_bubbles') !== 'off'; } catch { return true; } },
   set bubbles(v) { try { localStorage.setItem('ff_bubbles', v ? 'on' : 'off'); } catch {} },
+  get choices() { try { return localStorage.getItem('ff_choices') !== 'off'; } catch { return true; } },
+  set choices(v) { try { localStorage.setItem('ff_choices', v ? 'on' : 'off'); } catch {} },
   get chapters() { try { return localStorage.getItem('ff_chplan') !== 'off'; } catch { return true; } },
   set chapters(v) { try { localStorage.setItem('ff_chplan', v ? 'on' : 'off'); } catch {} },
   get autoPicture() { try { return localStorage.getItem('ff_autopic') || 'every'; } catch { return 'every'; } },
@@ -1399,6 +1401,7 @@ function drawStory() {
         h('button', { class: 'tool', disabled: !!S.painting, onclick: () => illustrate(m) }, '🎨 Plan a shot')]) : null)));
   }
 
+  { const c = choicesBlock(); if (c) doc.append(c); }
   if (S.unsaved && !S.live) doc.append(...unsavedPassage(S.unsaved));
   if (S.live) {
     doc.append(h('div', { class: 'seg narrator', id: 'liveseg' },
@@ -1747,18 +1750,24 @@ function composerTray() {
 // 💡 Ideas: four things you could do next, each a different way to move this chapter along. Tapping one puts it in the
 // box, so you can change it before you send it. Only what you already know goes in: never the plan's coming events.
 const MOVE_LABEL = { goal: ['🎯', 'Go for the goal'], people: ['💬', 'Work with people'], risk: ['⚡', 'Take a risk'], side: ['🗺', 'Try another way'] };
-const ideasNow = () => (S.ideas && S.ideas.charId === S.char?.id && S.ideas.msgId === lastNarrator()?.id ? S.ideas : null);
-async function openIdeas(more = false) {
+// With 🔀 Choices on they appear by themselves at the end of each new passage, and one tap plays one (✏️ to change it first).
+const ideaLists = new Map(); // passage id → its ideas, so undo brings the earlier ones back
+const ideasNow = () => ideaLists.get(lastNarrator()?.id) || null;
+const choicesInline = () => settings.choices && !settings.vn;
+let ideaAbort = null;
+async function openIdeas(more = false, auto = false) {
   const m = lastNarrator(); if (!m || S.busy) return;
-  S.tray = false; S.tab = 'story';
-  if (pendingRoll()) { S.notice = '🎲 The story is waiting for your choice first.'; return draw(); }
-  const old = ideasNow();
-  if (old && !more && (old.list?.length || old.busy)) { old.open = true; return draw(); }
+  if (!auto) { S.tray = false; S.tab = 'story'; }
+  if (pendingRoll()) { if (!auto) { S.notice = '🎲 The story is waiting for your choice first.'; draw(); } return; }
+  const old = ideasNow(), show = () => { if (auto) S.holdScroll = true; else if (choicesInline() && !more) S.scrollEnd = true; draw(); };
+  if (old && !more && (old.list?.length || old.busy)) { old.open = true; return show(); }
   if (old?.busy) return;
-  const it = S.ideas = { charId: S.char.id, msgId: m.id, open: true, busy: true, list: [], shown: old?.shown || [] }; draw();
+  const it = { open: true, busy: true, list: [], shown: old?.shown || [] }, stop = ideaAbort = new AbortController();
+  ideaLists.set(m.id, it); while (ideaLists.size > 12) ideaLists.delete(ideaLists.keys().next().value);
+  show();
   try {
     const ch = chronicle(), plan = settings.chapters ? ch?.plan : null, st = sceneState() || {}, fill = (t) => fillNames(t || '', S.char.name);
-    const res = await fetch('/api/chapter', { method: 'POST', headers: authHeaders(), body: JSON.stringify({ action: 'moves', protagonist: S.char.name, genre: S.char.genre, avoid: avoidOpts(),
+    const res = await fetch('/api/chapter', { method: 'POST', headers: authHeaders(), signal: stop.signal, body: JSON.stringify({ action: 'moves', protagonist: S.char.name, genre: S.char.genre, avoid: avoidOpts(),
       arc: ch?.arc || '', goal: fill(plan?.goal), done: (plan?.beats || []).filter((x) => x.done).map((x) => fill(x.text)), decisive: !!plan && plan.beats.every((x) => x.done) && !plan.climaxed,
       threads: st.threads || [], where: [st.place, st.time].filter(Boolean).join(', '), memory: fill(S.char.memory),
       spicy: spicy(), protagonistAge: youAge() || 18,
@@ -1768,16 +1777,48 @@ async function openIdeas(more = false) {
     const j = await res.json().catch(() => ({}));
     if (!res.ok || !j.moves?.length) throw new Error(j.error || `Error ${res.status}`);
     it.list = j.moves; it.shown = [...it.shown, ...j.moves.map((x) => x.text)];
-  } catch (e) { console.error(e); it.err = `No ideas this time: ${e.message}`; }
-  it.busy = false; if (S.ideas === it) draw();
+  } catch (e) {
+    if (stop.signal.aborted) { if (ideaLists.get(m.id) === it) ideaLists.delete(m.id); return; } // you've already moved on
+    console.error(e); it.err = `No ideas this time: ${e.message}`;
+  }
+  it.busy = false; if (S.char && ideasNow() === it) { S.draft = val('action') || S.draft; S.holdScroll = true; draw(); } // whatever you're reading or typing stays put
+}
+// one tap plays it, exactly as if you'd typed and sent it; anything half-written in the box is left alone
+async function playIdea(x) {
+  if (S.busy || pendingRoll()) return;
+  const typed = (val('action') || S.draft || '').trim(), talkTo = x.mode === 'say' ? x.with : undefined;
+  S.draft = val('action') || S.draft;
+  await runTurn('act', { input: formatInput(x.mode, x.text, x.with), talkTo, ...(typed ? {} : { rawDraft: x.text }) });
+  if (!typed && !S.busy && S.draft === x.text) { S.inputMode = x.mode; if (talkTo) S.talkTo = talkTo; draw(); } // it didn't go through: it's in the box to try again
 }
 function useIdea(x) {
   const now = (val('action') || S.draft || '').trim(), it = ideasNow();
   if (now && !it?.shown.includes(now) && !confirm('Replace what you’ve typed?')) return;
-  S.inputMode = x.mode; S.talkTo = x.mode === 'say' ? x.with : ''; S.draft = x.text; if (it) it.open = false;
+  S.inputMode = x.mode; S.talkTo = x.mode === 'say' ? x.with : ''; S.draft = x.text; if (it && !settings.choices) it.open = false;
+  S.holdScroll = true; if (settings.choices) setReading(false);
   draw(); const el = document.getElementById('action'); if (el) { el.value = x.text; autosize(el); } syncSendBtn();
+  if (settings.choices) expandComposer(); // ✏️ means you want to type
+}
+function ideaRow(x) {
+  const [ic, label] = MOVE_LABEL[x.kind] || MOVE_LABEL.side, play = settings.choices;
+  const main = h('button', { class: 'idea', onclick: () => { play ? playIdea(x) : useIdea(x); } }, h('span', { class: 'idealabel athead' }, `${ic} ${label}${x.mode === 'say' ? ` · say to ${x.with.split(/\s+/)[0]}` : ''}`), h('span', { class: 'ideatext' }, x.mode === 'say' ? `“${x.text}”` : x.text));
+  return play ? h('div', { class: 'idearow' }, main, h('button', { class: 'ideaedit', 'aria-label': `Change this first: ${x.text}`, title: 'Change it first', onclick: () => useIdea(x) }, icon('pencil'))) : main;
+}
+// 🔀 at the end of the newest passage, in the story itself
+function choicesBlock() {
+  const m = lastNarrator(); if (!choicesInline() || !m || S.busy || S.unsaved || S.moment || S.editing || pendingRoll()) return null;
+  const it = ideasNow();
+  return h('div', { class: 'movelist', role: 'group', 'aria-label': 'What do you do?', onpointerdown: (ev) => ev.stopPropagation() },
+    !it ? h('button', { class: 'ghost small', onclick: () => { S.draft = val('action'); openIdeas(true, true); } }, '💡 Show choices')
+      : [h('strong', { class: 'choicehead' }, 'What do you do?'),
+        it.busy ? h('p', { class: 'muted small', role: 'status' }, 'Thinking of choices…') : null,
+        it.err ? h('p', { class: 'muted small' }, 'No choices came through this time. You can still write your own.') : null,
+        ...it.list.map(ideaRow),
+        it.busy ? null : h('div', { class: 'row' }, h('button', { class: 'ghost small', onclick: () => { S.draft = val('action'); openIdeas(true, true); } }, it.list.length ? '↻ Other choices' : '↻ Try again'),
+          h('button', { class: 'ghost small', onclick: () => { S.draft = val('action'); settings.choices = false; it.open = false; S.notice = 'Choices are off. Turn them back on in Settings.'; draw(); } }, 'Turn off'))]);
 }
 function ideasPanel() {
+  if (choicesInline()) return null;
   const it = ideasNow(); if (!it?.open || S.busy) return null;
   const plan = settings.chapters ? chronicle()?.plan : null;
   return h('div', { class: 'ideas', role: 'group', 'aria-label': 'Ideas for what to do next' },
@@ -1785,8 +1826,7 @@ function ideasPanel() {
       h('button', { class: 'x', 'aria-label': 'Close the ideas', onclick: () => { S.draft = val('action'); it.open = false; draw(); } }, '×')),
     it.busy ? h('p', { class: 'muted small', role: 'status' }, 'Thinking of ways forward…') : null,
     it.err ? h('p', { class: 'err small', role: 'alert' }, it.err) : null,
-    ...it.list.map((x) => { const [ic, label] = MOVE_LABEL[x.kind] || MOVE_LABEL.side;
-      return h('button', { class: 'idea', onclick: () => useIdea(x) }, h('span', { class: 'idealabel athead' }, `${ic} ${label}${x.mode === 'say' ? ` · say to ${x.with.split(/\s+/)[0]}` : ''}`), h('span', { class: 'ideatext' }, x.mode === 'say' ? `“${x.text}”` : x.text)); }),
+    ...it.list.map(ideaRow),
     it.busy ? null : h('button', { class: 'ghost small', onclick: () => { S.draft = val('action'); openIdeas(true); } }, it.list.length ? '↻ Other ideas' : '↻ Try again'));
 }
 function composerBox() {
@@ -1917,6 +1957,7 @@ async function runTurn(mode, opts = {}) {
     if (cast.length) opts = { ...opts, introduce: cast };
   }
   stopReading();
+  ideaAbort?.abort(); ideaAbort = null; // choices still on their way are no longer needed
   S.error = ''; S.busy = true; S.editing = null;
   const input = opts.input || '';
   const playerText = mode === 'roll' && opts.approach ? formatInput('do', opts.approach) : input;
@@ -2216,6 +2257,7 @@ async function saveTurn(turn, playerMsg = null) {
       hurryTexts(); // time has passed in the story: whoever owed you a text gets to it
       setTimeout(() => whileWriting().then(() => maybeEventText()).catch(() => {}), 9000 + Math.random() * 14000);
     }
+    if (settings.choices && mode !== 'dream' && !cancelled && !done.cut && !S.moment && S.char?.id === charId) openIdeas(false, true); // 🔀 on their own; nothing waits for them
     if ((settings.autoRead || S.moment?.read) && done.narrative && !cancelled && !done.cut) readAloud(done.narrative);
     // ran out of room or time: carry straight on from where it stopped (up to twice)
     if (done.cut && !cancelled && !opts.resumed) {
@@ -6863,6 +6905,9 @@ function settingsSheet() {
     navigator.vibrate ? h('label', { class: 'muted small block' }, h('input', { type: 'checkbox', checked: settings.haptics, onchange: (e) => { settings.haptics = e.target.checked; } }), 'A light buzz when you press a button') : null,
     h('p', { class: 'prose sample' }, 'The rain had not stopped for three days, and the lanterns of Greyhaven burned low.')),
     fold('s_story', 'sect setgroup', '✦ Story & AI', false,
+    h('h3', {}, 'Choices'),
+    h('label', { class: 'muted small block' }, h('input', { type: 'checkbox', checked: settings.choices, onchange: (e) => { settings.choices = e.target.checked; draw(); } }),
+      ' 🔀 Choices — four things you could do appear under each new passage. Tap one to play it, tap its pencil to change it first, or write your own as always (one extra AI request per passage)'),
     h('h3', {}, 'Dice'),
     h('p', { class: 'muted small' }, 'Besides crucial moments the narrator asks you to roll for, Do and Talk actions sometimes get a surprise roll. Talking to someone hostile is harder.'),
     h('select', { id: 'surprise', onchange: (e) => { settings.surprise = Number(e.target.value); S.notice = 'Dice setting saved.'; draw(); } },
