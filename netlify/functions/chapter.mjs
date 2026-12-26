@@ -4,6 +4,7 @@ import { cut, tapback } from '../../public/emoji.js';
 import { json, verifyUser, naiJson, looseJson, env, naiWrite } from '../lib/common.mjs';
 import { scrubWords, avoidInstruction, revealing } from '../../public/wordfilter.js';
 import { dropNarration, isNarration, spokenIn, unlabel } from '../../public/textline.js';
+import { CHAPTER_KINDS, nextKinds, goalStage } from '../../public/arcs.js';
 import { movesRequest, cleanMoves, readMoves } from '../lib/moves.mjs';
 import { TAPBACKS, stylePrompt, cleanStyle, pickTextShape, overused, chatLog, writerRules, parseChat, humanize, notesPrompt } from '../lib/texting.mjs';
 
@@ -20,9 +21,10 @@ export function cleanChapter(j = {}, cast = []) {
 // ---------- planning the next chapter as a mini-arc ----------
 // Pacing, as a story is built from many small arcs: each chapter has a goal the protagonist is chasing, a few events that
 // push and complicate it, and a mini-climax where it's won, lost or knocked sideways. Each chapter grows out of the last
-// ("therefore… / because of this…") and is a little bigger than the one before, all heading for the story's main goal.
+// ("therefore… / because of this…"), all heading for the story's main goal. Chapters differ in kind, tension comes in waves,
+// and what was already used (conflicts, twists, places) isn't used again. In the end the main goal is settled and a new one grows from it.
 const KINDS = ['setup', 'complication', 'turn', 'climax'];
-export function cleanPlan(j = {}, { number = 1, wish = '' } = {}) {
+export function cleanPlan(j = {}, { number = 1, wish = '', finale = false } = {}) {
   wish = clip(String(wish || '').trim(), 600);
   const beats = (Array.isArray(j.beats) ? j.beats : []).map((x) => ({
     text: clip(typeof x === 'string' ? x : x?.text || x?.event, 240),
@@ -37,6 +39,8 @@ export function cleanPlan(j = {}, { number = 1, wish = '' } = {}) {
     climax: clip(j.climax, 300),
     ...(j.arc ? { arc: clip(j.arc, 300) } : {}),
     ...(wish ? { wish } : {}),
+    ...(CHAPTER_KINDS[j.shape] ? { shape: j.shape } : {}),
+    ...(finale && j.settles !== false ? { finale: true } : {}), // its climax decides the main goal
     ...(j.reflection ? { reflection: clip(j.reflection, 400) } : {}),
     ...(j.link ? { link: clip(j.link, 300) } : {}),
     ...(j.conflict ? { conflict: clip(j.conflict, 300) } : {}),
@@ -58,20 +62,38 @@ async function planChapter(b) {
     (Array.isArray(pv.beats) ? pv.beats.slice(0, 5).map((x) => `${x?.done ? '✓ happened' : '✗ did NOT happen'}: ${clip(x?.text, 200)}`).join('\n') + '\n' : '') +
     `${pv.climax ? `Planned climax: ${clip(pv.climax, 200)}${pv.climaxed ? ' (reached)' : ' (not reached)'}\n` : ''}` : '';
   const mid = !!pv?.mid;
+  // what kind of chapter, what is worn out, and how far along the main goal is
+  const used = (Array.isArray(b.used) ? b.used : []).slice(-12).filter((u) => u && typeof u === 'object');
+  const settled = clip(b.settled, 300), stage = !b.arc || settled ? 'new' : mid ? (pv.finale ? 'finale' : 'mid') : goalStage(Number(b.goalAge) || 1);
+  const kindLine = (k) => `"${k}": ${CHAPTER_KINDS[k].what}`;
+  const kinds = mid ? [] : nextKinds((Array.isArray(b.kinds) ? b.kinds : []).map(String), { settled: !!settled, not: String(b.notKind || '') });
+  const quiet = mid ? !!CHAPTER_KINDS[pv.shape]?.calm : kinds.every((k) => CHAPTER_KINDS[k].calm);
+  const kindRule = mid ? (CHAPTER_KINDS[pv.shape] ? `This chapter is ${kindLine(pv.shape)}. Keep it that kind of chapter.\n` : '')
+    : stage === 'finale' ? '' : `KIND OF CHAPTER: this one is one of these; take the one that grows most naturally out of what just happened, and let it shape the goal, the events and the climax: ${kinds.map(kindLine).join('; ')}. Put its name in "shape".${wish ? ` If the player's wish asks for something else, their wish wins (any of: ${Object.keys(CHAPTER_KINDS).join(', ')}).` : ''}\n`;
+  const waveRule = quiet && stage !== 'finale' ? 'Tension comes in WAVES, and this is a calmer chapter after bigger ones: the stakes are personal, the conflict is between people who care about each other or have to get along, the twist is a quiet one (a truth said out loud, an unexpected kindness, a detail seen in a new light), and the climax is a moment between people. No attacks, disasters, chases or new villains' + (wish ? ' unless the player\'s wish asks for them' : '') + '.\n'
+    : stage !== 'finale' && (mid || kinds.some((k) => CHAPTER_KINDS[k].calm)) ? 'Tension comes in WAVES: match the size of the chapter to the kind it is. It doesn\'t have to be bigger than the last one, only different.\n'
+    : 'Tension comes in WAVES: this is one of the bigger chapters, so let it cost something and change something for good. Bigger means more personal or harder to undo, not louder.\n';
+  const goalRule = stage === 'finale' ? 'THE MAIN GOAL IS SETTLED NOW: this chapter is its finale. The chapter goal IS the main goal, the open threads that matter to it come together, and the climax is the moment it is won, lost or paid for, for good (which one is decided in play). No new mysteries, no postponing, no "but the real enemy is…". Leave "arc" empty. Set "settles" to true; only if the player\'s wish asks to hold off, plan another chapter toward it and set "settles" to false.\n'
+    : stage === 'close' ? 'The main goal has been chased for a while: bring it within reach. Close more threads than you open, start no new mystery about it, and end where the last step is in sight.\n'
+      : settled ? `The story's last main goal has just been settled: "${settled}". Never reopen it or undo how it ended. ${b.arc ? '' : 'Give a NEW main goal in "arc" that grows out of how it ended (what it cost, what it made possible, who it changed): a different kind of goal, wanted for a different reason. '}This chapter lets the ending sink in and lets the new goal begin.\n` : '';
+  const usedList = used.map((u) => { const c = clip(u.conflict, 140), t = clip(u.twist, 140), p = clip(u.place, 60);
+    return c || t ? `- ${Number(u.n) || '?'}${CHAPTER_KINDS[u.shape] ? ` (${u.shape})` : ''}${p ? `, ended at ${p}` : ''}: ${c ? `conflict: ${c}` : ''}${c && t ? ' | ' : ''}${t ? `twist: ${t}${u.landed ? '' : ' (never came out)'}` : ''}` : ''; }).filter(Boolean);
+  const freshRule = usedList.length ? 'NOTHING TWICE: the list of what earlier chapters were built on is below. Use a different kind of conflict, a different kind of twist and a different setting from all of them; the same thing with other names is still the same (another betrayal, another secret relative, another attack at night). A twist marked "never came out" may still land here if it fits.\n' : '';
   // the player's own wishes for the chapter come first; the plan is built around them
   const wishRule = wish ? `\nThe player has said what they want from this chapter. Build the plan around it: it comes FIRST, ahead of your own ideas — the goal, the events and the climax should deliver it. Work it in so it still follows from where the story is (find the "because of this…"), keep every established fact, and still never decide the protagonist's choices.${b.racy ? '' : ' Anything sexual stays off-page: plan the tension and the build-up, and leave the rest implied.'}` : '';
   return naiJson({
-    tag: 'chapter-plan', maxTokens: 1500, temperature: 0.85, parse: looseJson,
+    tag: 'chapter-plan', maxTokens: 1800, temperature: 0.85, parse: looseJson,
     system: `You plan the next chapter of a long interactive story, like a novelist plotting their next mini-arc. The protagonist is ${you} (the player controls them; written as "you").\n` +
       'How good pacing works: a story is many small arcs inside one big one. Each chapter is its own mini-arc with a beginning, rising tension and a mini-climax — and every chapter is a step on the road to the story\'s MAIN GOAL: it moves the main goal forward, or makes it harder, costlier or more personal. No filler chapters, no side trips that lead nowhere.\n' +
       'FIRST REFLECT on what actually happened. The story is what happened in play, not what was planned: compare the old plan with the real events. Where the player went somewhere else, that IS the story now — never snap back to the old plan or pretend it happened. Instead, bend the road: find how what really happened connects to the main goal (a new route to it, a new obstacle, a price to pay, an ally or enemy made) and plan from there. If the story has truly changed direction, update the main goal in "arc".\n' +
-      'The events must follow from each other and from how things stand: every event happens BECAUSE OF what came before ("therefore…", "because of this…"), never at random. Each chapter is a little bigger and more dramatic than the one before.\n' +
+      'The events must follow from each other and from how things stand: every event happens BECAUSE OF what came before ("therefore…", "because of this…"), never at random.\n' + kindRule + waveRule + goalRule + freshRule +
       'Never dull: every chapter needs (1) a real CONFLICT between people — clashing wants, jealousy, a rival, a secret coming out, a betrayal, a hard choice between two people — and (2) a TWIST the player won\'t see coming: a reveal, a reversal, someone not being who they seemed, a plan going wrong. The twist must be fair — set up by earlier details or an open thread, never random, never a cliché.\n' +
       'Pay off the past: advance or resolve at least one open thread (a promise, secret, mystery, debt, rivalry) and plant at most one new one.\n' +
       'The player decides what the protagonist does, so plan SITUATIONS and PRESSURES (what other characters want and do, what the world throws at them, what is revealed), never the protagonist\'s choices, and leave the outcome of the climax open — it is decided in play.\n' +
       'Reply with JSON only: {"reflection": "1-2 sentences: what really happened and what it means for where the story goes", "arc": "the story\'s main goal in one sentence (only if none is given, or if the story has truly changed direction)", "title": "short evocative chapter title", ' +
       '"goal": "what the protagonist is trying to accomplish in this chapter", "stakes": "what happens if they fail", "link": "how this chapter moves the main goal forward or complicates it", ' +
       '"conflict": "the clash between people at the heart of this chapter", "twist": "the surprise and what sets it up", ' +
+      '"shape": "the kind of chapter, from the list (empty if none is given)", ' + (stage === 'finale' ? '"settles": true, ' : '') +
       '"beats": [{"kind": "setup|complication|turn", "text": "one planned event, 1-2 sentences, concrete: who does what, and what it changes"}], ' +
       '"climax": "the mini-climax: the moment the chapter goal is won, lost or knocked sideways — the situation, not the result", ' +
       '"threads": ["up to 6 short open threads still in play after this chapter — old ones that remain plus any new one"]}\n' +
@@ -83,6 +105,7 @@ async function planChapter(b) {
       `${chapters.length ? `Chapters so far:\n${chapters.join('\n')}\n` : 'This is the first chapter.\n'}` +
       `${b.lastOutcome ? `How the last chapter ended: ${clip(b.lastOutcome, 600)} — this chapter grows out of that.\n` : ''}` +
       `${prevPlan ? `\n${prevPlan}` : ''}` +
+      `${usedList.length ? `Already used in earlier chapters (don't repeat):\n${usedList.join('\n')}\n` : ''}` +
       `${threads.length ? `Open threads:\n${threads.map((t) => `- ${t}`).join('\n')}\n` : ''}` +
       `${recent ? `\nWhere the story is right now (latest passages):\n${recent}\n` : ''}` +
       `${wish ? `\nWhat the player wants from this chapter: ${wish}\n` : ''}\n${mid ? `Re-plan the rest of chapter ${number}.` : `Plan chapter ${number}.`} JSON: /nothink`,
@@ -416,7 +439,7 @@ export default async (req) => {
     const r = await planChapter(b);
     if (r.error === 'garbled') return json({ error: 'The chapter plan came back garbled. Try again.' }, 502);
     if (r.error) return json({ error: r.error, detail: r.detail }, 502);
-    const plan = cleanPlan(r.value, { number: b.number, wish: b.wish });
+    const plan = cleanPlan(r.value, { number: b.number, wish: b.wish, finale: !!b.arc && !b.settled && !b.previous?.mid && goalStage(Number(b.goalAge) || 1) === 'finale' });
     return plan ? json({ plan }) : json({ error: 'The chapter plan came back empty. Try again.' }, 502);
   }
   const passages = (Array.isArray(b.passages) ? b.passages : []).map((p) => clip(p, 4000)).filter(Boolean);

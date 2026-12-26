@@ -44,7 +44,7 @@ export default async (req) => {
   const sceneState = b.sceneState && typeof b.sceneState === 'object' ? b.sceneState : null;
   // the chapter plan's events still to happen, for the bookkeeper to tick off
   const planBeats = mode !== 'dream' && b.chapterPlan && Array.isArray(b.chapterPlan.beats) && b.chapterPlan.beats.length
-    ? { pending: b.chapterPlan.beats.slice(0, 5).map((x, i) => ({ i, text: String(x?.text || ''), done: !!x?.done })).filter((x) => !x.done && x.text), climax: String(b.chapterPlan.climax || '') } : null;
+    ? { pending: b.chapterPlan.beats.slice(0, 6).map((x, i) => ({ i, text: String(x?.text || ''), done: !!x?.done })).filter((x) => !x.done && x.text), climax: String(b.chapterPlan.climax || '') } : null;
   // the whole cast (names + who's in the scene), for spotting entrances, exits and new characters
   const cast = (Array.isArray(b.cast) ? b.cast : []).slice(0, 80).map((c) => ({ name: String(c.name || '').slice(0, 80), present: !!c.present,
     sex: ['f', 'm', 'n'].includes(c.sex) ? c.sex : undefined,

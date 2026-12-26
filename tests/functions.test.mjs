@@ -1414,7 +1414,7 @@ test('chapters: a planned mini-arc (goal, events that build, an open climax), gu
   const { plan } = await r.json();
   assert.equal(plan.n, 3); assert.equal(plan.beats.length, 3); assert.ok(plan.beats.every((b) => b.done === false)); assert.equal(plan.arc, 'Find out who framed your father.');
   const asked = globalThis.planAsked.map((m) => m.content).join('\n');
-  assert.match(asked, /BECAUSE OF what came before/); assert.match(asked, /a little bigger/); assert.match(asked, /never the protagonist's choices/); assert.match(asked, /How the last chapter ended: You lost the ledger/);
+  assert.match(asked, /BECAUSE OF what came before/); assert.match(asked, /Tension comes in WAVES/); assert.doesNotMatch(asked, /a little bigger/); assert.match(asked, /never the protagonist's choices/); assert.match(asked, /How the last chapter ended: You lost the ledger/);
   assert.equal(cleanPlan({ beats: [] }), null);
   // the narrator gets it privately, with the next event marked
   const { chapterGuide } = await import('../netlify/lib/game.mjs');
@@ -1915,6 +1915,29 @@ test('chapters stay on the main arc: the planner reflects on what really happene
   await chapter(req('/api/chapter', 'good', { action: 'plan', number: 3, protagonist: 'Jake', previous: { mid: true, title: 'Bad Blood', goal: 'x', beats: [{ text: 'Rook calls a meeting', done: true }] } }));
   assert.match(globalThis.planAsked[0].content, /RE-PLAN in the middle of a chapter/); assert.match(globalThis.planAsked[1].content, /Re-plan the rest of chapter 3\./);
   assert.match(globalThis.planAsked[1].content, /The plan for THIS chapter so far/);
+});
+
+test('chapter plans stay fresh: kinds in waves, nothing used twice, and the main goal is settled in the end', async () => {
+  const { default: chapter } = await import('../netlify/functions/chapter.mjs');
+  const beats = [{ kind: 'setup', text: 'Rook calls a crew meeting.' }];
+  const go = async (o = {}, reply = {}) => { globalThis.chapterPlanReply = { title: 'T', goal: 'G', climax: 'C', beats, ...reply };
+    const { plan } = await (await chapter(req('/api/chapter', 'good', { action: 'plan', number: 9, protagonist: 'Jake', arc: 'Pull off the vault job', goalAge: 3, ...o }))).json();
+    return { plan, sys: globalThis.planAsked[0].content, user: globalThis.planAsked[1].content }; };
+  const used = [{ n: 7, shape: 'heist', place: 'the docks', conflict: 'Rook wants Jake out', twist: 'Mindy tipped off the guards', landed: true }, { n: 8, twist: 'The vault is empty', landed: false }, { n: 6 }, 'x'];
+  let r = await go({ used, kinds: ['heist', 'race'] }, { shape: 'bond' });
+  assert.match(r.sys, /NOTHING TWICE/); assert.match(r.user, /- 7 \(heist\), ended at the docks: conflict: Rook wants Jake out \| twist: Mindy tipped off the guards\n- 8: twist: The vault is empty \(never came out\)/);
+  assert.match(r.sys, /calmer chapter after bigger ones/); assert.equal(r.plan.shape, 'bond'); assert.ok(!r.plan.finale);
+  r = await go({ kinds: ['heist', 'bond'] }, { shape: 'nonsense' }); assert.match(r.sys, /one of the bigger chapters/); assert.equal(r.plan.shape, undefined); assert.doesNotMatch(r.sys, /NOTHING TWICE/);
+  // the main goal: within reach, then settled, then a new one
+  r = await go({ goalAge: 5 }); assert.match(r.sys, /bring it within reach/); assert.ok(!r.plan.finale);
+  r = await go({ goalAge: 7, kinds: ['heist', 'race'] }); assert.match(r.sys, /THE MAIN GOAL IS SETTLED NOW/); assert.doesNotMatch(r.sys, /KIND OF CHAPTER|calmer chapter/); assert.equal(r.plan.finale, true);
+  r = await go({ goalAge: 7, wish: 'keep the main goal going' }, { settles: false }); assert.ok(!r.plan.finale, 'you can hold it off');
+  r = await go({ arc: '', goalAge: 0, settled: 'Pull off the vault job' }, { arc: 'Give the money back' }); assert.match(r.sys, /has just been settled: "Pull off the vault job"/); assert.match(r.sys, /NEW main goal/); assert.match(r.sys, /calmer chapter/); assert.equal(r.plan.arc, 'Give the money back');
+  // re-plotting halfway keeps the kind, and a finale stays a finale
+  r = await go({ goalAge: 7, previous: { mid: true, shape: 'race', finale: true, title: 'x', beats } }); assert.match(r.sys, /This chapter is "race"/); assert.match(r.sys, /THE MAIN GOAL IS SETTLED NOW/);
+  r = await go({ goalAge: 5, previous: { mid: true, shape: 'race', title: 'x', beats } }); assert.doesNotMatch(r.sys, /KIND OF CHAPTER/);
+  // quiet chapter, but you asked for a fight: your wish wins
+  r = await go({ kinds: ['heist', 'race'], wish: 'a fight' }); assert.match(r.sys, /unless the player's wish asks for them/); assert.match(r.sys, /their wish wins/); assert.match(r.sys, /it comes FIRST/);
 });
 
 test('the narrator: characters get real voices; the chapter plan carries the main goal, the conflict and the twist', async () => {

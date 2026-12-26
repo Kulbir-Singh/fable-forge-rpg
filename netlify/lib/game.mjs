@@ -1,6 +1,7 @@
 // Core game rules: dice, outcomes, random events, prompt building and parsing.
 // No network calls here, so everything is unit-testable.
 import { cut } from '../../public/emoji.js';
+import { CHAPTER_KINDS } from '../../public/arcs.js';
 import { readScene, maskQuotes } from './scene.mjs';
 import { noThink } from '../../public/textline.js';
 import { boxTags, dropTags, tidyProse } from '../../public/tags.js';
@@ -459,19 +460,23 @@ function instructionCore({ mode, input, roll, event, talkTo, introduce = [] }) {
 // The chapter plan, as a private guide for the narrator: the goal, what has happened, the next planned event, the climax.
 export function chapterGuide(plan) {
   if (!plan || typeof plan !== 'object' || !Array.isArray(plan.beats) || !plan.beats.length) return '';
-  const beats = plan.beats.slice(0, 5).map((b) => ({ text: clip(b?.text, 240), done: !!b?.done })).filter((b) => b.text);
+  const beats = plan.beats.slice(0, 6).map((b) => ({ text: clip(b?.text, 240), done: !!b?.done })).filter((b) => b.text);
   const next = beats.findIndex((b) => !b.done);
   const lines = beats.map((b, i) => `${b.done ? '✓ happened' : i === next ? '→ NEXT' : '· later'}: ${b.text}`);
-  const atClimax = next < 0;
+  const rush = !!plan.rush && !plan.climaxed && next >= 0; // it has dragged on: the rest of the plan is dropped, the climax comes forward
+  const atClimax = next < 0 || rush, quiet = !!CHAPTER_KINDS[plan.shape]?.calm && !plan.finale;
   return `[Chapter plan — PRIVATE: never mention it, never show it, never call it a plan. It is the shape of this chapter, a mini-arc.\n` +
     `${plan.arc ? `The story's main goal: ${clip(plan.arc, 300)}. ` : ''}${plan.link ? `This chapter's part in it: ${clip(plan.link, 300)}\n` : plan.arc ? '\n' : ''}` +
     `Chapter ${Number(plan.n) || 1}: "${clip(plan.title, 80)}". The protagonist's goal: ${clip(plan.goal, 240)}${plan.stakes ? ` (stakes: ${clip(plan.stakes, 200)})` : ''}.\n` +
     `${plan.conflict ? `The conflict at its heart: ${clip(plan.conflict, 300)} — keep it alive in what people want, say and do.\n` : ''}` +
     `${plan.twist ? `The twist (never hint at it early; plant only the fair small clues, then let it land at the turn): ${clip(plan.twist, 300)}\n` : ''}` +
-    `${lines.join('\n')}\nMini-climax: ${clip(plan.climax, 300)}\n` +
+    `${(rush ? lines.filter((l) => l.startsWith('✓')) : lines).join('\n')}\nMini-climax: ${clip(plan.climax, 300)}\n` +
+    (plan.finale ? 'This chapter is the FINALE of the main goal: its climax settles that goal for good, one way or the other. Pay off what led here; open nothing new.\n' : '') +
+    (quiet ? 'This is a quieter chapter after bigger ones: keep it personal and unhurried, with no sudden attacks, disasters or new villains. What happens between people is the event.\n' : '') +
+    (rush ? 'This chapter has gone on long enough. Skip the events that have not happened, and let something that is already in play bring on the mini-climax within this passage or the next.\n' : '') +
     (atClimax
-      ? 'Every planned event has happened: bring the chapter to its mini-climax now — the decisive moment where the goal is won, lost or knocked sideways. Build the tension to it and stop at the moment of decision so the player chooses; its result follows from what they do.'
-      : 'Steer toward the NEXT event within the next one to three passages, so it grows naturally out of what just happened (because of this… therefore…). Bring it about through the world and the other characters — what they want and do, what is revealed — never by taking control of the protagonist. If the player heads somewhere else, follow them — the story is what they do — and adapt the event to fit where they are: its purpose matters more than its exact form, and the chapter goal and the main goal stay in view (bring the pressure to them). Keep the tension rising a little each passage.') + ']';
+      ? `${rush ? 'So now' : 'Every planned event has happened'}: bring the chapter to its mini-climax now — the decisive moment where the goal is won, lost or knocked sideways. Build the tension to it and stop at the moment of decision so the player chooses; its result follows from what they do.`
+      : 'Steer toward the NEXT event within the next one to three passages, so it grows naturally out of what just happened (because of this… therefore…). Bring it about through the world and the other characters — what they want and do, what is revealed — never by taking control of the protagonist. If the player heads somewhere else, follow them — the story is what they do — and adapt the event to fit where they are: its purpose matters more than its exact form, and the chapter goal and the main goal stay in view (bring the pressure to them). ' + (quiet ? 'Let closeness or honesty grow a little each passage; it does not need danger to matter.' : 'Keep the tension rising a little each passage.')) + ']';
 }
 
 export function buildMessages({ system, history = [], authorsNote, castNote = '', plan = '', scene = '', instruction, budget = 24000, reserve = 900 }) {

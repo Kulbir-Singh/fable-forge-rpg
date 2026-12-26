@@ -4,6 +4,7 @@ import { normalizeImport, summarize, EXAMPLE, fillNames, lenientParse } from './
 import { mountBubbles } from './bubbles.js';
 import { loadAll, insertOnce } from './saving.js';
 import { storySoFar } from './chronicle.js';
+import { CHAPTER_KINDS, goalSince, sameGoal, usedSoFar, withoutChapter } from './arcs.js';
 import { scrubWords, revealing } from './wordfilter.js';
 import { icon, iconify, plainLabel } from './icons.js';
 import { cut, mend } from './emoji.js';
@@ -1769,7 +1770,7 @@ async function openIdeas(more = false, auto = false) {
   try {
     const ch = chronicle(), plan = settings.chapters ? ch?.plan : null, st = sceneState() || {}, fill = (t) => fillNames(t || '', S.char.name);
     const res = await fetch('/api/chapter', { method: 'POST', headers: authHeaders(), signal: stop.signal, body: JSON.stringify({ action: 'moves', protagonist: S.char.name, genre: S.char.genre, avoid: avoidOpts(),
-      arc: ch?.arc || '', goal: fill(plan?.goal), done: (plan?.beats || []).filter((x) => x.done).map((x) => fill(x.text)), decisive: !!plan && plan.beats.every((x) => x.done) && !plan.climaxed,
+      arc: ch?.arc || '', goal: fill(plan?.goal), done: (plan?.beats || []).filter((x) => x.done).map((x) => fill(x.text)), decisive: !!plan && (plan.rush || plan.beats.every((x) => x.done)) && !plan.climaxed,
       threads: st.threads || [], where: [st.place, st.time].filter(Boolean).join(', '), memory: fill(S.char.memory),
       spicy: spicy(), protagonistAge: youAge() || 18,
       cast: npcs().slice(0, 20).map((l) => ({ name: l.name, present: !!l.present, ...(l.age != null && l.age !== '' ? { age: Number(l.age) } : {}), about: fillNames(l.text, S.char.name, l.name).slice(0, 160),
@@ -2344,12 +2345,12 @@ async function restorePresence(beforeIdx) {
 async function rewindChapter(msgId) {
   const ch = chronicle(); if (!ch) return;
   const chapters = ch.chapters || [], last = chapters.at(-1);
-  const untick = (plan) => plan ? { ...plan, climaxed: plan.climaxBy === msgId ? false : plan.climaxed, climaxBy: plan.climaxBy === msgId ? undefined : plan.climaxBy,
+  const untick = (plan) => plan ? { ...plan, climaxed: plan.climaxBy === msgId ? false : plan.climaxed, climaxBy: plan.climaxBy === msgId ? undefined : plan.climaxBy, ...(plan.rushBy === msgId ? { rush: false, rushBy: undefined } : {}),
     beats: (plan.beats || []).map((b) => (b.by === msgId ? { ...b, done: false, by: undefined } : b)) } : plan;
   if (last && last.upto === msgId) {
     const rest = chapters.slice(0, -1);
     for (const e of npcs()) if ((e.moments || []).some((x) => x.ch === last.n && x.src !== 'text')) { const { id, ...r } = e; await persistLore({ id, ...r, moments: e.moments.filter((x) => x.ch !== last.n || x.src === 'text') }).catch(() => {}); }
-    await persistLore({ ...ch, chapters: rest, text: chronicleText(rest), plan: untick(last.plan) || null });
+    await persistLore({ ...ch, chapters: rest, text: chronicleText(rest), plan: untick(last.plan) || null, ...(last.settled ? { ...last.settled, arcs: (ch.arcs || []).slice(0, -1) } : {}) }); // the main goal it settled is open again too
     S.notice = `📖 Chapter ${last.n} is open again (it ended on the passage you undid).`;
     return;
   }
@@ -4225,14 +4226,19 @@ async function chapterProgress(cast, msgId = null) {
   let changed = false;
   const beats = plan.beats.map((b, i) => (done.has(i) && !b.done ? ((changed = true), { ...b, done: true, by: msgId }) : b));
   const left = beats.filter((b) => !b.done).length;
-  const climaxed = !!cast?.climax && left <= 1; // the decisive moment came (allowing one event to have been skipped over)
+  const climaxed = !!cast?.climax && (left <= 1 || !!plan.rush); // the decisive moment came (allowing one event to have been skipped over)
   const stall = changed || climaxed ? 0 : (plan.stall || 0) + 1; // passages in a row where nothing planned happened
-  await persistLore({ ...ch, plan: { ...plan, beats, stall, ...(climaxed ? { climaxed: true, climaxBy: msgId } : {}) } });
+  // it has been re-plotted once and still nothing planned happens, or it has simply run long: the climax comes forward.
+  // Never in the middle of a Moment, and a chapter you just had planned again gets its full length.
+  const replotted = (plan.replans || 0) >= 1, ran = sinceLastChapter().filter((m) => m.role === 'narrator').length - (plan.from || 0);
+  const rush = !plan.rush && !climaxed && left > 0 && !inMoment() && ((replotted && stall >= DRIFT_AFTER) || ran >= CHAPTER_LONG);
+  await persistLore({ ...ch, plan: { ...plan, beats, stall, ...(climaxed ? { climaxed: true, climaxBy: msgId } : {}), ...(rush ? { rush: true, rushBy: msgId } : {}) } });
+  if (rush) { S.notice = '🗺 The chapter is heading for its climax.'; return; }
   if (changed && !climaxed) { const n = beats.length - left; S.notice = `🗺 The chapter moves on (${n} of ${beats.length})…`; }
   // the story went its own way: re-plot the rest of the chapter around what actually happened (not back to the old plan)
-  if (stall >= DRIFT_AFTER && !climaxed && (plan.replans || 0) < 2) setTimeout(() => planNextChapter({ mid: true }).catch(() => {}), 800);
+  if (stall >= DRIFT_AFTER && !climaxed && !plan.rush && !replotted) setTimeout(() => planNextChapter({ mid: true }).catch(() => {}), 800);
 }
-const DRIFT_AFTER = 5;
+const DRIFT_AFTER = 5, CHAPTER_LONG = 20;
 async function maybeChapter() {
   if (chapterBusy || !S.char) return;
   const msgs = sinceLastChapter(), n = msgs.filter((m) => m.role === 'narrator').length;
@@ -4258,10 +4264,11 @@ async function planNextChapter({ manual = false, wish = null, mid = false } = {}
     if (mid && !cur) return;
     // what was planned vs what really happened: the last chapter's plan (or this one's, when re-plotting mid-chapter)
     const prevPlan = cur || chapters.at(-1)?.plan;
-    const previous = prevPlan ? { mid, title: prevPlan.title, goal: prevPlan.goal, climax: prevPlan.climax, climaxed: !!prevPlan.climaxed,
+    const previous = prevPlan ? { mid, shape: prevPlan.shape || '', finale: !!prevPlan.finale, title: prevPlan.title, goal: prevPlan.goal, climax: prevPlan.climax, climaxed: !!prevPlan.climaxed,
       beats: (prevPlan.beats || []).map((x) => ({ text: fillNames(x.text, S.char.name), done: !!x.done })) } : null;
+    const number = mid ? cur.n : chapters.length + 1, since = goalSince(ch?.arcSince, number), over = ch?.arcs?.at(-1), settled = over && over.to === number - 1 ? over.goal : '';
     const res = await aiFetch('/api/chapter', { method: 'POST', headers: authHeaders(), body: JSON.stringify({
-      action: 'plan', number: mid ? cur.n : chapters.length + 1, protagonist: S.char.name, genre: S.char.genre,
+      action: 'plan', number, goalAge: ch?.arc ? number - since + 1 : 0, settled, used: usedSoFar(chapters), kinds: chapters.slice(-6).map((c) => c.plan?.shape || ''), notKind: mid ? '' : ch?.plan?.shape || '', protagonist: S.char.name, genre: S.char.genre,
       ...(previous ? { previous } : {}), threads: ch?.threads || [],
       premise: fillNames(S.char.backstory, S.char.name), memory: fillNames(S.char.memory, S.char.name), arc: ch?.arc || '',
       chapters: chapters.map((c) => ({ n: c.n, title: c.title, summary: c.summary })), lastOutcome: chapters.at(-1)?.summary || '',
@@ -4274,12 +4281,14 @@ async function planNextChapter({ manual = false, wish = null, mid = false } = {}
     const base = chronicle() || ch || { name: 'Chronicle', kind: 'other', keys: [], enabled: true, alwaysOn: true, chronicle: true, chapters: [], text: chronicleText([]) };
     const { nextWish, ...rest } = base;
     // mid-chapter: what already happened stays, the new beats carry on from there
-    const plan = mid && base.plan ? { ...fresh, n: base.plan.n, title: base.plan.title, beats: [...base.plan.beats.filter((x) => x.done), ...fresh.beats].slice(0, 6), stall: 0, replans: (base.plan.replans || 0) + 1 } : fresh;
-    await persistLore({ ...rest, plan, arc: arc || base.arc || '', ...(threads ? { threads } : {}), ...(nextWish && !fromNext && !mid ? { nextWish } : {}) });
+    const plan = mid && base.plan ? { ...fresh, n: base.plan.n, title: base.plan.title, from: base.plan.from || 0, shape: base.plan.shape, finale: base.plan.finale, beats: [...base.plan.beats.filter((x) => x.done), ...fresh.beats].slice(0, 6), stall: 0, replans: (base.plan.replans || 0) + 1 } : { ...fresh, from: sinceLastChapter().filter((m) => m.role === 'narrator').length };
+    // a goal in new words is still the same goal; only a really different one starts its count again
+    const turned = !!arc && !plan.finale && !(base.arc && sameGoal(arc, base.arc));
+    await persistLore({ ...rest, plan, arc: turned ? arc : base.arc || '', arcSince: turned ? number : since, ...(threads ? { threads } : {}), ...(nextWish && !fromNext && !mid ? { nextWish } : {}) });
     if (mid) S.notice = '🗺 The story took its own turn — the rest of this chapter now builds on what really happened.';
     else if (wish) { S.peekPlan = true; S.chWish = ''; } // you asked for it, so it's written out for you
     if (!mid) S.notice = wish ? `🗺 Chapter ${plan.n}: “${plan.title}” is planned around what you asked for.`
-      : `🗺 Chapter ${plan.n}: “${plan.title}” is planned.`;
+      : plan.finale ? `🏁 Chapter ${plan.n}: “${plan.title}” will settle the story’s main goal.` : `🗺 Chapter ${plan.n}: “${plan.title}” is planned.`;
   } catch (e) { if (manual) S.error = `Couldn’t plan the chapter: ${e.message}`; }
   finally { planBusy = false; }
   draw();
@@ -4299,8 +4308,11 @@ async function writeChapter({ manual = false } = {}) {
     if (S.char?.id !== charId) return;
     // undone while the chapter was being written? then it isn't over yet
     if (!S.messages.some((m) => m.id === msgs.at(-1).id) || (!manual && settings.chapters && chronicle()?.plan && !chronicle().plan.climaxed && sinceLastChapter().filter((m) => m.role === 'narrator').length < CHAPTER_MAX)) return;
-    const next = [...chapters, { n: chapters.length + 1, title: ch?.plan?.title || j.title, summary: j.summary, upto: msgs.at(-1).id, at: Date.now(), ...(ch?.plan ? { goal: ch.plan.goal, plan: ch.plan } : {}) }];
-    const entry = { ...(ch || { name: 'Chronicle', kind: 'other', keys: [], enabled: true, alwaysOn: true, chronicle: true }), chapters: next, text: chronicleText(next), plan: null };
+    const settles = !!(ch?.plan?.finale && ch.plan.climaxed && ch.arc); // 🏁 the main goal was won or lost: the next chapter finds a new one
+    const next = [...chapters, { n: chapters.length + 1, title: ch?.plan?.title || j.title, summary: j.summary, upto: msgs.at(-1).id, at: Date.now(), ...(sceneState()?.place ? { place: String(sceneState().place).slice(0, 80) } : {}),
+      ...(settles ? { settled: { arc: ch.arc, arcSince: ch.arcSince || 0 } } : {}), ...(ch?.plan ? { goal: ch.plan.goal, plan: ch.plan } : {}) }];
+    const entry = { ...(ch || { name: 'Chronicle', kind: 'other', keys: [], enabled: true, alwaysOn: true, chronicle: true }), chapters: next, text: chronicleText(next), plan: null,
+      ...(settles ? { arc: '', arcSince: 0, arcs: [...(ch.arcs || []), { goal: ch.arc, from: goalSince(ch.arcSince, next.length), to: next.length }].slice(-20) } : {}) };
     await persistLore(entry);
     // key moments go onto each character's timeline
     for (const m of j.moments || []) {
@@ -4310,7 +4322,7 @@ async function writeChapter({ manual = false } = {}) {
       const moments = [...(e.moments || []), { ch: next.length, text: m.text }].slice(-16);
       await persistLore({ id, ...rest, moments }).catch(() => {});
     }
-    S.notice = `📖 Chapter ${next.length}: “${next.at(-1).title}” added to the Chronicle.`;
+    S.notice = settles ? `🏁 Chapter ${next.length}: “${next.at(-1).title}” settled the main goal. A new one grows out of how it ended.` : `📖 Chapter ${next.length}: “${next.at(-1).title}” added to the Chronicle.`;
     achieve('chapter');
     autoMemory(); // in the background: Memory catches up with the chapter that just closed
     if (settings.chapters) setTimeout(() => planNextChapter().catch(() => {}), 500); // therefore… the next chapter grows out of this one
@@ -4333,6 +4345,8 @@ function chapterPlanCard() {
     h('h3', {}, `🗺 Chapter ${plan.n}: ${plan.title}`),
     plan.goal ? h('p', { class: 'small' }, h('strong', {}, 'Your goal: '), plan.goal) : null,
     ch.arc ? h('p', { class: 'muted small' }, h('strong', {}, 'The story’s main goal: '), ch.arc) : null,
+    plan.finale && !plan.climaxed ? h('p', { class: 'small' }, '🏁 This chapter decides the main goal, for good. Not ready? Write “keep the main goal going” under Change what happens.') : null,
+    plan.rush && !plan.climaxed ? h('p', { class: 'muted small' }, 'This chapter ran long, so its climax is coming up.') : null,
     plan.wish ? h('p', { class: 'muted small' }, h('strong', {}, 'You asked for: '), plan.wish) : null,
     h('div', { class: 'chprog', 'aria-label': `${doneN} of ${plan.beats.length} events` }, ...plan.beats.map((b) => h('span', { class: b.done ? 'on' : '' })),
       h('span', { class: `climax${plan.climaxed ? ' on' : ''}`, title: 'Climax' })),
@@ -4340,6 +4354,7 @@ function chapterPlanCard() {
     peek ? h('ol', { class: 'beats' }, ...plan.beats.map((b, i) => h('li', { class: b.done ? 'done' : '' },
       h('textarea', { rows: 2, value: b.text, onchange: (e) => save(plan.beats.map((x, k) => (k === i ? { ...x, text: e.target.value.trim() || x.text } : x))) }),
       h('button', { class: 'ghost small', title: b.done ? 'Mark as not happened yet' : 'Mark as happened', onclick: () => save(plan.beats.map((x, k) => (k === i ? { ...x, done: !x.done } : x))) }, b.done ? '✓' : '○')))) : null,
+    peek && CHAPTER_KINDS[plan.shape] ? h('p', { class: 'muted small' }, h('strong', {}, 'Kind of chapter: '), CHAPTER_KINDS[plan.shape].label) : null,
     peek && plan.stakes ? h('p', { class: 'muted small' }, h('strong', {}, 'If it fails: '), plan.stakes) : null,
     peek ? h('p', { class: 'small' }, h('strong', {}, 'Climax: '), plan.climax) : null,
     h('div', { class: 'row' },
@@ -4391,12 +4406,13 @@ function chronicleCard() {
     h('p', { class: 'muted small' }, settings.chapters
       ? `A chapter closes when its climax plays out (or after ${CHAPTER_MAX} passages): its summary is never forgotten, its key moments go on each character's timeline, and the next chapter is planned from how it ended. ${left} passage${left === 1 ? '' : 's'} in this chapter.`
       : `Every ${CHAPTER_EVERY} passages the story closes a chapter: a short summary the narrator never forgets, and key moments added to each character's timeline. ${left} passage${left === 1 ? '' : 's'} since the last chapter.`),
+    ch?.arcs?.length ? h('p', { class: 'muted small' }, h('strong', {}, '🏁 Main goals settled: '), ch.arcs.map((a) => `${a.goal.replace(/\.$/, '')} (chapter ${a.to})`).join('; ')) : null,
     ...chapters.slice().reverse().map((c) => h('details', { class: 'chapter' },
       h('summary', {}, h('strong', {}, `${c.n}. ${c.title}`)),
       h('p', { class: 'small' }, c.summary),
       h('button', { class: 'ghost small', onclick: async () => {
         const rest = chapters.filter((x) => x !== c).map((x, i) => ({ ...x, n: i + 1 }));
-        try { await persistLore({ ...ch, chapters: rest, text: chronicleText(rest) }); draw(); } catch (e) { fail(e); }
+        try { await persistLore({ ...ch, chapters: rest, text: chronicleText(rest), ...withoutChapter(ch, c.n) }); draw(); } catch (e) { fail(e); }
       } }, '✕ Remove this chapter'))),
     settings.chapters ? null : h('button', { class: 'ghost', disabled: chapterBusy || !left, onclick: () => writeChapter({ manual: true }) }, chapterBusy ? '📖 Writing…' : '✍ Close a chapter now'));
 }
