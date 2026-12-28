@@ -1,5 +1,6 @@
 // ⏮ When the story goes back, the phones go back with it. Everything a chat leaves behind carries the passage it happened
 // after (n, or `at` in the inbox and off-screen log), so whatever came later than the passage you go back to can be taken out again.
+import { rewindRomance } from './romance.js';
 const later = (n, keep) => Number.isFinite(Number(n)) && n != null && Number(n) > keep;
 
 // "Mindy · trust +1   You · Charm -1" under a chat is the record of what it changed: read back, so it can be undone.
@@ -27,7 +28,8 @@ export function rewindPerson(e, keep, { retold = false, chapter = Infinity } = {
   const gone = [], stay = [], changes = {};
   for (const m of e.texts || []) (later(m.n, keep) && (!retold || m.story || (m.from === 'sys' && /^[✓✗]/u.test(m.text || ''))) ? gone : stay).push(m);
   for (const m of gone) if (m.from === 'sys') for (const [k, v] of Object.entries(noteChanges(m.text, e.name))) changes[k] = (changes[k] || 0) + v;
-  const next = { ...e };
+  const love = rewindRomance(e, keep), next = love.entry; // where you two stood, what was in the air, how desire had cooled
+  if (love.give) changes[`${e.name} · tension`] = (changes[`${e.name} · tension`] || 0) + love.give;
   if (gone.length) next.texts = stay;
   if (e.moments?.length) next.moments = e.moments.filter((x) => !(x.src === 'text' && (retold ? later(x.n, keep) && x.kind === 'promise' : later(x.n, keep) || (x.n == null && later(x.ch, chapter)))));
   if (e.plans?.length) next.plans = retold ? e.plans.map((p) => { if (!later(p.settled, keep)) return p; const { settled, ...rest } = p; return { ...rest, status: 'open' }; }) : plansBack(e.plans, keep);
@@ -56,6 +58,9 @@ export function closeGap(e, at) {
   const down = (n) => (later(n, at) ? n - 1 : n), list = (l, k) => l?.map((x) => (later(x[k], at) ? { ...x, [k]: x[k] - 1 } : x));
   const next = { ...e, ...(e.texts ? { texts: list(e.texts, 'n') } : {}), ...(e.offlog ? { offlog: list(e.offlog, 'at') } : {}), ...(e.inbox ? { inbox: list(e.inbox, 'at') } : {}),
     ...(e.moments ? { moments: list(e.moments, 'n') } : {}), ...(e.plans ? { plans: list(list(e.plans, 'n'), 'settled') } : {}), ...(e.textMood ? { textMood: { ...e.textMood, n: down(e.textMood.n) } } : {}) };
-  for (const k of ['pinged', 'offAt', 'contactAt']) if (k in e) next[k] = down(e[k]);
+  if (e.bond?.log) next.bond = { ...e.bond, log: list(e.bond.log, 'n') };
+  for (const k of ['scenes', 'ebbs']) if (e[k]) next[k] = list(e[k], 'n');
+  if (e.echoes) next.echoes = list(list(list(e.echoes, 'n'), 'due'), 'done');
+  for (const k of ['pinged', 'offAt', 'contactAt', 'heatAt', 'bondAt']) if (k in e) next[k] = down(e[k]);
   return same(next, e) ? null : next;
 }

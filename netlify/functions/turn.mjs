@@ -4,6 +4,8 @@
 // Plaintext only passes through memory here (NovelAI must read it); nothing is logged or stored.
 import { boxTags, dropTags, newTextAt, countWords } from '../../public/tags.js';
 import { varietyInstruction } from '../lib/variety.mjs';
+import { romanceNote } from '../lib/romance.mjs';
+import { PACES } from '../../public/romance.js';
 import { env, json, verifyUser, rollSecret, naiHeaders, naiChat, replyText, writerModel, trackerModel, writerRefused, restWriter } from '../lib/common.mjs';
 import { readScene, maskQuotes } from '../lib/scene.mjs';
 import { scrubWords, avoidInstruction } from '../../public/wordfilter.js';
@@ -73,6 +75,10 @@ export default async (req) => {
   const mover = spice && b.makeMove ? lore.find((l) => l.npc && l.npc.toLowerCase() === String(b.makeMove).toLowerCase() && isAdult(l)) : null;
   // 👑 in the moment: a partner takes the lead
   const leader = momentOn && b.moment?.lead ? partners.find((l) => l.npc.toLowerCase() === String(b.moment.lead).toLowerCase()) : null;
+  // 💞 each romance at its own pace: only people confirmed as adults, only when romance is on
+  const adultNamed = (n) => lore.find((l) => l?.npc && l.npc.toLowerCase() === String(n || '').toLowerCase() && isAdult(l));
+  const romances = spice && spice.heat !== 'fade' && mode !== 'dream' ? (Array.isArray(b.romance) ? b.romance : []).filter((r) => r && PACES[r.pace] && adultNamed(r.name)).slice(0, 4) : [];
+  for (const r of romances) adultNamed(r.name).pace = r.pace;
   if (mode === 'act' && !String(input).trim()) return json({ error: 'Write an action first' }, 400);
 
   const secret = rollSecret();
@@ -85,7 +91,7 @@ export default async (req) => {
     if (egg) ({ label: event, detail: eventDetail } = egg);
     else if ('event' in b) { event = b.event ? String(b.event).slice(0, 200) : null; eventDetail = b.eventDetail ? String(b.eventDetail).slice(0, 600) : null; } // retries keep their event
     else if (partners.length && !pace && !['afterglow', 'end', 'fade'].includes(b.moment.step) && d(100) <= Math.max(0, Math.min(60, Number(b.moment.surprise ?? 25)))) {
-      const ev = momentEvent({ partners, cast, stage: b.moment.stage }); // something happens in the moment
+      const ev = momentEvent({ partners, cast, stage: b.moment.stage, used: arr(b.moment.used).map(String).slice(-12) }); // something happens in the moment
       if (ev) ({ label: event, detail: eventDetail } = ev);
     } else if (naturalBreak && !pace && d(100) <= Number(env('EVENT_CHANCE', String(RANDOM_EVENT_CHANCE)))) {
       const ev = storyEvent({ cast, lore, plan: b.chapterPlan && typeof b.chapterPlan === 'object' ? b.chapterPlan : null }); // a surprise that grows out of this story (and this chapter)
@@ -94,7 +100,7 @@ export default async (req) => {
     // a character with a spark takes the initiative
     if (!('event' in b) && !event && spice && spice.heat !== 'fade' && !pace && d(100) <= Math.max(0, Math.min(50, Number(b.initiativeChance) || 0))) {
       const cand = (Array.isArray(b.initiative) ? b.initiative : []).slice(0, 12).map((c) => ({ name: String(c.name || '').slice(0, 80), present: !!c.present,
-        age: lore.find((l) => l.npc === c.name)?.age ?? c.age }));
+        age: lore.find((l) => l.npc === c.name)?.age ?? c.age, pace: PACES[c.pace] ? c.pace : undefined }));
       event = initiativeEvent(cand);
     }
     // easter eggs (a hidden phrase, a special day) and, now and then, a small bonus
@@ -144,6 +150,7 @@ export default async (req) => {
   const instruction = mode === 'dream' ? dreamInstruction(b.dreamOf ? String(b.dreamOf).slice(0, 80) : '')
     : instructionFor({ mode, input, roll, event: eventDetail || event, talkTo, talkAway, introduce, involved }) + (pace ? `\n\n${PACE[pace]}` : '')
       + (momentOn ? `\n\n${momentInstruction({ ...b.moment, roll: roll && (partners.length ? roll.outcome : null) }, lore)}`.trimEnd() : '')
+      + (romances.length || (spice && spice.heat !== 'fade' && (partners.length || mover)) ? `\n\n${romanceNote(romances, { moment: partners.length > 0, charged: !!mover, scenes: arr(b.pastScenes).filter((s) => adultNamed(s?.name)) })}`.trimEnd() : '')
       + (mover ? `\n\n${mover.npc}'s desire for the protagonist has hit its peak — they can't hold back any longer. In this passage ${mover.npc} makes a move, in their own style (how dominant they are, what they're into): a bold kiss, pulling the protagonist close, a whispered invitation, a hand that lingers. Make it charged and specific — then stop and leave the protagonist room to answer: welcome it, slow it down, or turn it down (a "no" is respected).` : '')
       + (leader ? `\n\n${leader.npc} takes the lead now: THEY decide what happens next and guide the protagonist — what they want, how they want it, at their pace, true to their dominance and turn-ons (never past their or the protagonist's limits). Show their confidence (or nervous boldness) in what they say and do, and check in naturally.` : '')
       + (mode === 'dream' ? '' : b.paragraphs === 'short'

@@ -4,6 +4,7 @@ import { normalizeImport, summarize, EXAMPLE, fillNames, lenientParse } from './
 import { mountBubbles } from './bubbles.js';
 import { loadAll, insertOnce } from './saving.js';
 import { storySoFar } from './chronicle.js';
+import { PACES, PACE_KEYS, STAGES, STAGE_KEYS, ECHOES, naturalPace, paceWith, settle, readyFor, burnBeat, stageOf, stageLabel, openEchoes, dueEcho, applyVerdict } from './romance.js';
 import { rewindPerson, rewindInbox, closeGap } from './rewind.js';
 import { PERSONA_FIELDS, PERSONA_KEYS, hasPersona, personaNote, personaNudge, growPersona, secretOut, shrinkPersona } from './persona.js';
 import { CHAPTER_KINDS, goalSince, sameGoal, usedSoFar, withoutChapter } from './arcs.js';
@@ -1976,6 +1977,7 @@ async function runTurn(mode, opts = {}) {
   }
   const mover = mode !== 'dream' && mode !== 'begin' ? readyToMove() : null;
   if (mover) { S.notice = `🌡️ ${mover.name.split(/\s+/)[0]} can’t hold back any longer…`; const { id, ...rest } = mover; persistLore({ id, ...rest, movedAt: narratorCount() }).catch(() => {}); }
+  const romances = spicy() && mode !== 'dream' ? romanceRows([opts.talkTo, mover?.name]) : [];
   S.live = { raw: '', roll: null, event: null };
   S.abort = new AbortController();
   S.reading = true;
@@ -2004,11 +2006,12 @@ async function runTurn(mode, opts = {}) {
           introduce: opts.introduce,
           history: historyFrom(prior.filter((m) => !m.pending)),
           ...(S.char ? { spice: { heat: spice().heat } } : {}),
-          ...(spicy() ? { initiativeChance: spice().initiative, initiative: npcs().filter((l) => isAdult(l) && sparkOf(l) >= 7)
-            .map((l) => ({ name: l.name, present: !!l.present, age: Number(l.age) })) } : {}),
+          ...(spicy() ? { initiativeChance: spice().initiative, initiative: npcs().filter((l) => desireOn(l) && (paceNow(l) === 'fast' ? sparkOf(l) >= 5 : sparkOf(l) >= 7 && (paceNow(l) === 'easy' || outOfTen(npcStats(l)?.trust ?? 5) >= 6)))
+            .map((l) => ({ name: l.name, present: !!l.present, age: Number(l.age), pace: paceNow(l) })) } : {}),
+          ...(mode !== 'dream' && romances.length ? { romance: romances } : {}), ...(spicy() && (S.moment || mover) && pastScenes().length ? { pastScenes: pastScenes() } : {}),
           ...(opts.pace ? { pace: opts.pace } : {}), length: settings.passageLength, paragraphs: settings.paragraphs, style: storyStyle(), ...(hasCharm() && (mode === 'act' || mode === 'roll') ? { luck: true } : {}), ...(opts.resume ? { resume: String(opts.resume).slice(-1500) } : {}), ...(mode === 'dream' ? { dreamOf: opts.dreamOf || '' } : {}),
           ...(S.moment && spicy() && mode !== 'dream' ? { moment: { with: S.moment.with, focus: S.moment.focus, mood: S.moment.mood, thoughts: !!S.moment.thoughts,
-            stage: S.moment.stage, dice: S.moment.dice !== false, surprise: S.moment.surprise ?? 25,
+            stage: S.moment.stage, dice: S.moment.dice !== false, surprise: S.moment.surprise ?? 25, tried: S.moment.tried || [], used: S.moment.used || [],
             ...(opts.step ? { step: opts.step } : {}), ...(opts.into ? { into: opts.into } : {}), ...(opts.lead ? { lead: opts.lead } : {}) } } : {}),
         }),
       });
@@ -2074,7 +2077,7 @@ async function runTurn(mode, opts = {}) {
 
     // From here on the passage exists: it's kept on this device until the database has it.
     const { introduce, talkTo, dreamOf, pace, resumed, rawDraft } = opts;
-    const turn = { charId, mode, input, opts: { introduce, talkTo, dreamOf, pace, resumed, rawDraft }, start, done, cancelled, promises: S.promiseSnap || [],
+    const turn = { charId, mode, input, opts: { introduce, talkTo, dreamOf, pace, resumed, rawDraft }, start, done, cancelled, romances: romances.filter((r) => r.echoN != null).map(({ name, echoN }) => ({ name, echoN })), promises: S.promiseSnap || [],
       narrId: crypto.randomUUID(), decisionId: crypto.randomUUID(), ...(playerMsg ? { playerId: crypto.randomUUID(), playerText, playerMeta: playerMsg.meta } : {}) };
     await keepTurn(turn);
     return await saveTurn(turn, playerMsg);
@@ -2197,7 +2200,10 @@ async function saveTurn(turn, playerMsg = null) {
       S.talkTo = '';
     }
     if (added.length) await fillAges().catch(() => {});
+    const momentWas = S.moment ? { with: [...S.moment.with], n0: S.moment.n0 } : null;
+    if (S.moment && start?.event) S.moment.used = [...(S.moment.used || []), start.event].slice(-12);
     if (mode !== 'dream') momentFromTurn(done);
+    const momentOver = momentWas && !S.moment ? momentWas : null;
     rewardsFrom(start, done);
     if (mode !== 'dream') await chapterProgress(done.cast, narr?.id).catch(() => {});
     if (mode !== 'dream') setTimeout(() => whileWriting().then(() => runOffscreen({ force: !!done.scene && narratorCount() - (chronicle()?.offAt || 0) >= 2 })).catch(() => {}), 6000); // the others keep living
@@ -2246,6 +2252,13 @@ async function saveTurn(turn, playerMsg = null) {
         S.char.turn_count += 1;
         await S.sb.from('characters').update({ turn_count: S.char.turn_count, updated_at: new Date().toISOString() }).eq('id', S.char.id);
       }
+    }
+    if (spicy() && mode !== 'dream' && mode !== 'begin') { // 💞 what this passage did between you
+      for (const r of turn.romances || []) if (r.echoN != null && !cancelled) { const e = npcs().find((x) => x.name === r.name); if (e) { const { id, ...rest } = e; await persistLore({ id, ...rest, echoes: (e.echoes || []).map((x) => (x.n === r.echoN && x.done == null ? { ...x, done: narratorCount() } : x)) }).catch(() => {}); } }
+      await coolDown(narratorCount(), done.npcChanges || {}, momentOver).catch(() => {});
+      const now = narratorCount(), felt = (n) => Object.entries(done.npcChanges?.[n] || {}).reduce((a, [k, v]) => a + (/^(?:attraction|affection|trust)$/i.test(k) ? Math.abs(v) : 0), 0);
+      const who = momentOver ? momentOver.with : S.moment || cancelled ? [] : npcs().filter((e) => desireOn(e) && romantic(e) && felt(e.name) >= 2 && now - (e.bondAt ?? -99) >= 4).map((e) => e.name);
+      if (who.length) setTimeout(() => weighRomance(who, narr, momentOver ? { n: now, from: momentOver.n0 || now - 2, moment: true } : { n: now, from: now - 1 }).catch(() => {}), 3500);
     }
     if (added.length) {
       S.notice = added.length === 1 ? `New character: ${added[0]} — tap their face under the passage to see their card.` : `New characters: ${added.join(', ')}.`;
@@ -2369,6 +2382,7 @@ async function rewindPhones(keep, { retold = false } = {}) {
     for (const [k, c] of Chats) if (k.startsWith(`${S.char.id}|`)) { clearTimeout(c.timer); Chats.delete(k); }
     try { if (Number(localStorage.getItem(evtKey()) ?? -99) > keep) localStorage.setItem(evtKey(), String(keep)); } catch {}
   }
+  if (!retold && S.moment && (S.moment.n0 || 0) > keep) endMoment(); // it hasn't begun yet
   const chapter = (chronicle()?.chapters || []).length + 1, changes = {}; let texts = 0;
   for (const e of npcs()) {
     const r = rewindPerson(e, keep, { retold, chapter }); if (!r) continue;
@@ -4304,7 +4318,7 @@ async function planNextChapter({ manual = false, wish = null, mid = false } = {}
       ...(previous ? { previous } : {}), threads: ch?.threads || [],
       premise: fillNames(S.char.backstory, S.char.name), memory: fillNames(S.char.memory, S.char.name), arc: ch?.arc || '',
       chapters: chapters.map((c) => ({ n: c.n, title: c.title, summary: c.summary })), lastOutcome: chapters.at(-1)?.summary || '',
-      cast: npcs().slice(0, 20).map((l) => ({ name: l.name, summary: fillNames(l.text, S.char.name, l.name).slice(0, 200), ...(deepest.has(l.name) ? { depth: [personaText(l, { brief: true }), l.persona.hides && !l.persona.out ? `Hides: ${fillNames(l.persona.hides, S.char.name, l.name)}` : ''].filter(Boolean).join(' ') } : {}) })), recent,
+      cast: npcs().slice(0, 20).map((l) => ({ name: l.name, summary: fillNames(l.text, S.char.name, l.name).slice(0, 200), ...(desireOn(l) && bondLine(l) ? { bond: bondLine(l) } : {}), ...(deepest.has(l.name) ? { depth: [personaText(l, { brief: true }), l.persona.hides && !l.persona.out ? `Hides: ${fillNames(l.persona.hides, S.char.name, l.name)}` : ''].filter(Boolean).join(' ') } : {}) })), recent,
       ...(wish ? { wish, racy: spicy() } : {}) }) });
     const j = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(j.error || `Error ${res.status}`);
@@ -4536,18 +4550,85 @@ const heatLabel = (d) => d >= 90 ? 'can’t hold back' : d >= 70 ? 'burning' : d
 // someone whose desire has peaked makes a move (not more than once every 8 passages each)
 function readyToMove() {
   if (S.moment || !spicy() || !youAdult()) return null;
-  return presentAdults().filter((e) => ((Number(npcStats(e)?.tension) || 0) >= 10 || desireOf(e) >= 90) && narratorCount() - (e.movedAt ?? -99) >= 8).sort((a, b) => desireOf(b) - desireOf(a))[0] || null;
+  return presentAdults().filter((e) => readyFor({ pace: paceNow(e), desire: desireOf(e), trust: outOfTen(npcStats(e)?.trust ?? 5), stage: stageOf(e), since: narratorCount() - (e.movedAt ?? -99) })).sort((a, b) => desireOf(b) - desireOf(a))[0] || null;
 }
 const MOMENT_STAGES = [['building', 'Building'], ['heated', 'Heated'], ['peak', 'Peak'], ['afterglow', 'Afterglow']];
 const INTIMATE_CUES = /\b(kiss(?:es|ed|ing)?|moan(?:s|ed|ing)?|gasp(?:s|ed)?|undress\w*|unbutton\w*|naked|bare (?:skin|chest|shoulders)|her breasts?|his chest|thighs?|straddl\w*|arch(?:es|ed)? (?:her|his|your) back|between (?:her|his|your) legs|thrust\w*|climax\w*|pleasure|desire|aroused|bed(?:room)?|sheets|lips (?:find|on|against)|trail(?:s|ed)? kisses)\b/gi;
 function momentKey() { return `ff_moment_${S.char?.id}`; }
 function saveMoment() { try { S.moment ? localStorage.setItem(momentKey(), JSON.stringify(S.moment)) : localStorage.removeItem(momentKey()); } catch {} }
 function loadMoment() { try { S.moment = JSON.parse(localStorage.getItem(momentKey()) || 'null'); } catch { S.moment = null; } if (S.moment && !spicy()) S.moment = null; document.body.classList.toggle('inmoment', !!S.moment); }
+// ---------- 💞 how fast each person moves, where you two stand, what it leaves behind (adults only) ----------
+const outOfTen = (v) => { const x = Number(v) || 0; return x > 10 ? x / 10 : x; };
+const autoPace = (e) => naturalPace({ text: [e.text, e.note, e.persona?.core, e.persona?.ease, e.persona?.flaw, e.persona?.clash].filter(Boolean).join(' '), traits: S.traits.length && e.traits ? npcTraits(e) : {}, dominance: outOfTen(npcStats(e)?.dominance ?? 5) });
+const paceOf = (e) => (PACES[e.pace] ? e.pace : autoPace(e)); // yours, or worked out from who they are
+const paceNow = (e) => paceWith(paceOf(e), { trust: outOfTen(npcStats(e)?.trust ?? 5), stage: stageOf(e) }); // with you, today
+const romantic = (e) => { const st = npcStats(e) || {}; return stageOf(e) !== 'none' || openEchoes(e).length > 0 || (Number(st.attraction) || 0) >= 4 || (Number(st.tension) || 0) >= 3 || outOfTen(st.affection) >= 7 || paceOf(e) === 'fast'; };
+function romanceRows(extra = []) {
+  const n = narratorCount(), names = new Set([...extra.filter(Boolean), ...(S.moment?.with || [])]); let aired = false;
+  return npcs().filter((e) => desireOn(e) && (e.present || names.has(e.name)) && romantic(e)).sort((a, b) => names.has(b.name) - names.has(a.name) || desireOf(b) - desireOf(a)).slice(0, 4).map((e) => {
+    const st = npcStats(e) || {}, pace = paceNow(e), stage = stageOf(e), p = e.persona || {}, echo = aired ? null : dueEcho(e, n); if (echo) aired = true; // one consequence at a time
+    const beat = burnBeat({ name: e.name, pace, stage, attraction: outOfTen(st.attraction), tension: outOfTen(st.tension), n, moment: !!S.moment });
+    return { name: e.name, pace, stage, ...(e.secret ? { secret: true } : {}), why: e.bond?.log?.at(-1)?.why || '', self: fillNames([p.close, p.clash, p.fear && `Afraid of: ${p.fear}`].filter(Boolean).join(' '), S.char.name, e.name), ...(beat ? { beat } : {}), ...(echo ? { echo: fillNames(echo.what, S.char.name, e.name), echoN: echo.n } : {}) };
+  });
+}
+const pastScenes = () => npcs().filter(isAdult).flatMap((e) => (e.scenes || []).map((s) => ({ ...s, name: e.name }))).sort((a, b) => a.n - b.n).slice(-6);
+// For their texts and the chapter plans: where you two stand, in a line or two.
+function bondLine(e, { full = false } = {}) {
+  const s = stageOf(e), air = openEchoes(e).map((x) => fillNames(x.what, S.char.name, e.name)), why = e.bond?.log?.at(-1)?.why;
+  return [s !== 'none' ? `${stageLabel(e)}.${full ? ` ${STAGES[s].how}` : ''}${why ? ` Latest: ${why}.` : ''}` : '', full ? `Their pace: ${PACES[paceNow(e)].how}` : '', air.length ? `Still unresolved: ${air.join(' ')}` : ''].filter(Boolean).join(' ');
+}
+// After a passage: desire cools when nothing feeds it, stays under what has been earned, and comes down after a moment.
+async function coolDown(n, moved = {}, ended = null) {
+  for (const { name } of npcs().filter(desireOn)) {
+    const e = npcs().find((x) => x.name === name), st = e && npcStats(e); if (!st || !(Number(st.tension) > 0)) continue;
+    const over = !!ended?.with.includes(name); if (S.moment?.with?.includes(name)) continue;
+    const didMove = Object.entries(moved[name] || {}).some(([k, v]) => k.toLowerCase() === 'tension' && v);
+    const d = settle({ tension: Number(st.tension), trust: Number(st.trust ?? 5), pace: paceNow(e), stage: stageOf(e), n, heatAt: e.heatAt, moved: didMove, present: !!e.present, ended: over });
+    if (!d && !didMove && e.heatAt != null) continue;
+    const { id, ...rest } = e;
+    await persistLore({ id, ...rest, heatAt: n, ...(d ? { stats: { ...st, tension: Number(st.tension) + d }, ebbs: [...(e.ebbs || []), { n, d }].slice(-40) } : {}) });
+  }
+}
+// Something real happened with someone: where do you two stand now, and what will come of it?
+const verdictBusy = new Set();
+async function weighRomance(names, narr, { n, from, moment = false } = {}) {
+  const charId = S.char.id, age = phoneAge, still = () => S.char?.id === charId && age === phoneAge && S.messages.includes(narr);
+  for (const name of names.slice(0, 2)) {
+    await whileWriting(); if (!still()) return;
+    const e = npcs().find((x) => x.name === name); if (!e || !desireOn(e) || verdictBusy.has(name)) continue;
+    verdictBusy.add(name);
+    try {
+      const said = S.messages.filter((m) => m.role === 'narrator' && !m.pending && !m.meta?.dream), upto = said.indexOf(narr) + 1;
+      const res = await aiFetch('/api/profile', { method: 'POST', headers: authHeaders(), body: JSON.stringify({ action: 'romance', moment, protagonist: S.char.name, protagonistAge: youAge() || null, stage: stageOf(e), secret: !!e.secret, pace: paceNow(e),
+        character: { name, age: Number(e.age), about: fillNames(e.text || '', S.char.name, name), depth: hasPersona(e) ? personaText(e, { brief: true }) : '' },
+        feelings: Object.entries(npcStats(e) || {}).map(([k, v]) => `${k.replace(/_/g, ' ')} ${outOfTen(v)}`).join(', '), open: openEchoes(e).map((x) => fillNames(x.what, S.char.name, name)), others: npcs().filter((x) => x.name !== name).map((x) => x.name),
+        passages: said.slice(Math.max(0, Math.min(upto - 1, (from || upto) - 1)), upto).slice(-6).map((m) => fillNames(m.text, S.char.name)) }) });
+      const j = await res.json().catch(() => ({})); if (!res.ok || !still()) continue;
+      const cur = npcs().find((x) => x.name === name); if (!cur || !desireOn(cur)) continue;
+      const next = applyVerdict(cur, j, n); await persistLore(next);
+      if (stageOf(next) !== stageOf(cur)) S.notice = `💞 ${name.split(/\s+/)[0]} and you: ${stageLabel(next)}${j.why ? ` (${j.why})` : ''}.`;
+    } catch (err) { console.error(err); } finally { verdictBusy.delete(name); }
+  }
+  if (S.char?.id === charId) draw();
+}
+function romanceSection(e) {
+  const first = e.name.split(/\s+/)[0], stage = stageOf(e), natural = autoPace(e), now = paceNow(e), log = e.bond?.log || [], air = openEchoes(e);
+  const keep = async (patch) => { const cur = npcs().find((x) => x.id === e.id); if (!cur) return; const { id, ...rest } = cur; try { await persistLore({ id, ...rest, ...patch }); draw(); } catch (err) { fail(err); } };
+  return [h('h3', {}, '💞 You two'),
+    h('div', { class: 'row bondrow' },
+      h('label', { class: 'small' }, 'Where you stand', h('select', { id: 'npcstage', onchange: (ev) => { const n = narratorCount(), to = ev.target.value; keep({ bond: { ...(e.bond || {}), stage: to, log: [...log, { n, from: stage, to, why: '' }].slice(-20) } }); } },
+        ...STAGE_KEYS.map((k) => h('option', { value: k, selected: k === stage }, STAGES[k].label)))),
+      h('label', { class: 'small' }, `${first}’s pace`, h('select', { id: 'npcpace', onchange: (ev) => keep({ pace: ev.target.value || undefined }) },
+        h('option', { value: '', selected: !PACES[e.pace] }, `By personality (${PACES[natural].label.toLowerCase()})`), ...PACE_KEYS.map((k) => h('option', { value: k, selected: e.pace === k }, PACES[k].label))))),
+    now !== paceOf(e) ? h('p', { class: 'muted small' }, `With you, right now: ${PACES[now].label.toLowerCase()}. Trust and where you stand change that.`) : null,
+    air.length ? h('p', { class: 'small' }, h('strong', {}, 'Still in the air: '), air.map((x) => `${ECHOES[x.kind]}: ${fillNames(x.what, S.char.name, e.name)}`).join(' ')) : null,
+    log.length ? h('details', { class: 'small' }, h('summary', {}, 'How it got here'), h('ul', { class: 'muted' }, ...[...log].reverse().map((x) => h('li', {}, `${STAGES[x.to]?.label || x.to}${x.why ? `: ${x.why}` : x.from !== x.to ? ' (you set this)' : ''}.`)))) : null];
+}
 function startMoment(names, stage = 'heated', manual = false) {
   const adults = names.map((n) => S.lore.find((l) => l.name === n)).filter((l) => l && isAdult(l)).map((l) => l.name);
   if (!adults.length || !spicy()) return;
   const was = S.moment;
-  S.moment = { focus: null, mood: null, thoughts: false, read: false, ambient: false, ...(was || {}), with: adults, stage, min: was?.min && !manual ? was.min : false };
+  S.moment = { focus: null, mood: null, thoughts: false, read: false, ambient: false, n0: Math.max(1, narratorCount()), ...(was || {}), with: adults, stage, min: was?.min && !manual ? was.min : false };
   if (!was) S.notice = `🔥 In the moment with ${adults.map((n) => n.split(/\s+/)[0]).join(' & ')} — steer it from the panel below the story.`;
   document.body.classList.add('inmoment');
   saveMoment(); ambience(); draw();
@@ -4558,11 +4639,11 @@ function momentFromTurn(done) {
   const m = done.moment;
   if (m?.end) { if (S.moment) { endMoment(); S.notice = 'The moment has passed.'; } return; }
   const acts = Array.isArray(done.actions) ? done.actions : [];
-  if (S.moment) { S.moment.actions = acts; saveMoment(); }
+  if (S.moment) { S.moment.tried = [...(S.moment.tried || []), ...acts].slice(-14); S.moment.actions = acts; saveMoment(); }
   if (m?.with?.length) {
     if (S.moment?.dismissed && S.moment.with.join() === m.with.join()) { S.moment.stage = m.stage; saveMoment(); return; }
     startMoment(m.with, m.stage);
-    if (S.moment) { S.moment.actions = acts; saveMoment(); draw(); }
+    if (S.moment) { S.moment.tried = [...new Set([...(S.moment.tried || []), ...acts])].slice(-14); S.moment.actions = acts; saveMoment(); draw(); }
     return;
   }
   if (S.moment || spice().heat !== 'explicit') return;
@@ -5072,7 +5153,7 @@ function textBody(fresh, extra = {}, skip = null) {
       thread: list.map((m, i) => (m.unsent ? { from: 'them', unsent: m.unsent, ...(gap(m, i) ? { later: true } : {}) }
         : { ...(gap(m, i) ? { later: true } : {}), from: m.from, text: [m.photo ? `[sent a photo: ${m.photo}]` : m.voice ? `[voice message] ${m.voice}` : '', m.text || ''].filter(Boolean).join(' '), ...(m.react ? { react: m.react } : {}) })),
       character: { name: fresh.name, about: firstSentences(fillNames(fresh.text, S.char.name, fresh.name), 4), note: fresh.note ? fillNames(fresh.note, S.char.name, fresh.name) : '',
-        speech: fresh.speech ? fillNames(fresh.speech, S.char.name, fresh.name).slice(0, 600) : '', ...(hasPersona(fresh) ? { depth: personaText(fresh) } : {}),
+        speech: fresh.speech ? fillNames(fresh.speech, S.char.name, fresh.name).slice(0, 600) : '', ...(hasPersona(fresh) ? { depth: personaText(fresh) } : {}), ...(desireOn(fresh) && bondLine(fresh, { full: true }) ? { bond: bondLine(fresh, { full: true }) } : {}),
         age: fresh.age || '', ...(ownStyle(fresh) ? { textStyle: ownStyle(fresh) } : fresh.textStyle && fresh.textStyleV === 2 ? { textStyleWas: fresh.textStyle } : {}),
         ...(fresh.textMood && narratorCount() - (fresh.textMood.n ?? 0) <= 8 ? { mood: fresh.textMood.t } : {}),
         feelings: Object.entries(npcStats(fresh) || {}).filter(([, v]) => v >= 7 || v <= 2).map(([k, v]) => `${v >= 7 ? 'high' : 'little'} ${k.replace(/_/g, ' ')}`).join(', '),
@@ -6415,6 +6496,7 @@ function npcCard(name) {
           try { await persistLore({ id, ...rest, age: v }); if (v === undefined) delete e.age; draw(); } catch (err) { fail(err); } } }),
       h('span', { class: `chip ${isAdult(e) ? 'up' : ''}` }, isAdult(e) ? '✓ Adult' : 'Not confirmed as an adult')),
     !isAdult(e) ? h('p', { class: 'muted small' }, 'Romance, spicy scenes and explicit pictures only include characters whose age is set to 18 or older.') : null,
+    desireOn(e) ? romanceSection(e) : null,
     isAdult(e) ? [
       h('h3', {}, 'Desire & boundaries'),
       h('textarea', { id: 'npcons', rows: 2, value: e.turnOns || '', placeholder: 'Into / turn-ons (e.g. confidence, being teased, slow dancing)', onchange: () => saveDesire(e) }),

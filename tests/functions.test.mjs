@@ -2147,6 +2147,22 @@ test('📱 the writer just types: plain lines become bubbles, tags become touche
   assert.equal(cleanStyle({}), '');
 });
 
+test('💞 romance on the server: adults only, every time', async () => {
+  const { default: profile } = await import('../netlify/functions/profile.mjs'), real = globalThis.fetch;
+  try {
+    let asked = 0; globalThis.fetch = async (url, opts = {}) => { if (!String(url).includes('chat/completions')) return real(url, opts); asked++; return new Response(JSON.stringify({ choices: [{ message: { content: '{"stage":"together","why":"she said yes"}' } }] }), { headers: { 'content-type': 'application/json' } }); };
+    const go = async (o) => { const r = await profile(req('/api/profile', 'good', { action: 'romance', protagonist: 'Jake', character: { name: 'Mindy', age: 25 }, passages: ['She said yes.'], ...o })); return [r.status, await r.json()]; };
+    let [st, j] = await go({}); assert.equal(st, 200); assert.equal(j.stage, 'together');
+    asked = 0; for (const o of [{ character: { name: 'Mindy', age: 17 } }, { character: { name: 'Mindy' } }, { character: { name: 'Mindy', age: 'x' } }, { protagonistAge: 16 }]) assert.equal((await go(o))[0], 403, JSON.stringify(o)); assert.equal(asked, 0, 'never even asked');
+    assert.equal((await go({ passages: [] }))[0], 400);
+  } finally { globalThis.fetch = real; }
+  const lore = [{ name: 'Mindy Knowles (character)', npc: 'Mindy Knowles', text: 'x', age: 25, present: true }, { name: 'Lily Park (character)', npc: 'Lily Park', text: 'x', age: 16, present: true }, { name: 'Sam Roe (character)', npc: 'Sam Roe', text: 'x', present: true }];
+  const romance = ['Mindy Knowles', 'Lily Park', 'Sam Roe'].map((name) => ({ name, pace: 'fast', stage: 'flirting' }));
+  const sys = async (o) => { scripted = 'The door opens.'; calls = []; await readEvents(await turn(req('/api/turn', 'good', { mode: 'continue', character: { name: 'Jake' }, surpriseChance: 0, event: null, lore, romance, pastScenes: [{ name: 'Lily Park', mood: 'shy' }], ...o }))); return calls.filter((c) => c.url.includes('chat')).map((c) => c.opts.body).join(''); };
+  let t = await sys({ spice: { heat: 'suggestive' } }); assert.match(t, /- Mindy Knowles: They know what they want/); assert.doesNotMatch(t, /- (?:Lily Park|Sam Roe): They know/);
+  for (const o of [{ spice: { heat: 'fade' } }, {}, { spice: { heat: 'explicit' }, character: { name: 'Jake', age: 16 } }]) assert.doesNotMatch(await sys(o), /PERSON BY PERSON/, JSON.stringify(o));
+});
+
 test('🧠 personalities: worked out on the server, and used by the narrator, texts, plans and off-screen lives', async () => {
   const { default: profile } = await import('../netlify/functions/profile.mjs'), { default: chapter } = await import('../netlify/functions/chapter.mjs'), { PERSONA_KEYS } = await import('../public/persona.js'), real = globalThis.fetch;
   const P = Object.fromEntries(PERSONA_KEYS.map((k) => [k, `The ${k} sentence goes here`]));

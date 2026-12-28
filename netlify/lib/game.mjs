@@ -229,7 +229,7 @@ function spiceRules(spice, lore) {
 - ADULTS ONLY: the protagonist is an adult${Number(spice.protagonistAge) ? ` (${Number(spice.protagonistAge)})` : ''}. ${adults.length ? `Only these characters are confirmed adults and may be part of romantic or sexual content: ${adults.join(', ')}.` : 'No other character is confirmed as an adult yet.'} Anyone else is never flirted with sexually, sexualized or described sexually.
 - ${level}
 - Consent: characters only do what they would genuinely want; they can say no, set the pace, or stop. Never cross a character's hard limits.
-- Stats: attraction = how drawn they are to the protagonist; tension = unresolved spark that builds with flirting, touches and near-misses (when it is 8+, the character may start a charged moment themselves); dominance = their lean from 0 (submissive) to 10 (dominant). Compare it with the protagonist's Dominance trait to decide who leads — mismatched leans create friction or negotiation.
+- Stats: attraction = how drawn they are to the protagonist; tension = unresolved spark that builds with flirting, touches and near-misses (when it is 8+, the character may start a charged moment themselves); dominance = their lean from 0 (submissive) to 10 (dominant). Compare it with the protagonist's Dominance trait to decide who leads — mismatched leans create friction or negotiation. When a character's own pace is given for this passage, it decides how fast things go, not these numbers.
 - When the protagonist does something a character is into, raise their attraction or tension; something on their turn-offs lowers trust or attraction (use the NPC line).
 - Tension (their desire) rises with flirting, teasing, touches, near-misses, the protagonist wearing something revealing or getting undressed in front of them, and catching each other looking; it drops after a release (afterglow brings it down to 2-4), a rejection, or a turn-off. Move it every time something charged happens (use the NPC line).
 - In intimate scenes, partners with dominance 7+ or tension 9+ often take the initiative themselves — they steer by their own turn-ons instead of waiting for the protagonist.
@@ -266,6 +266,8 @@ export function momentInstruction(m = {}, lore = []) {
   if (m.into) out.push(`Weave in something ${adults[0]} is into: ${clip(m.into, 120)}.`);
   if (MOMENT_STEP[m.step]) out.push(MOMENT_STEP[m.step]);
   if (m.roll) out.push(MOMENT_ROLL[m.roll] || '');
+  const tried = (Array.isArray(m.tried) ? m.tried : []).slice(-14).map((x) => clip(x, 80)).filter(Boolean);
+  if (tried.length) out.push(`Already done or suggested in this moment, so move on to something new and never offer these again: ${tried.join('; ')}.`);
   out.push('Keep everyone\'s consent, limits and feelings real; end with the [[MOMENT]] line, then one line ' +
     '[[ACTIONS: … | … | … | …]] — 4 short, specific things the protagonist could do next right now (a touch, a word, a change of pace or position, ' +
     'something in the room), from tender to bold, each within the partner\'s limits and written as the protagonist\'s action ("Kiss down her neck"). Both lines keep their double square brackets.');
@@ -282,16 +284,19 @@ export const MOMENT_ROLL = {
 };
 
 // The partner's reaction to a bold move: easy when they're very into you, hard when the spark is low; never past a limit.
+const easier = { easy: 'easy', normal: 'easy', hard: 'normal' }, harder = { easy: 'normal', normal: 'hard', hard: 'hard' };
 export function intimateDifficulty(partner = {}, input = '') {
   const st = partner.stats || {};
   const spark = Math.max(Number(st.attraction) || 0, Number(st.tension) || 0, Number(st.affection) || 0);
   const limits = String(partner.limits || '').toLowerCase().split(/[,;\n]+/).map((x) => x.trim()).filter((x) => x.length > 2);
   if (limits.some((x) => String(input).toLowerCase().includes(x))) return 'extreme';
-  return spark >= 8 ? 'easy' : spark >= 5 ? 'normal' : 'hard';
+  const base = spark >= 8 ? 'easy' : spark >= 5 ? 'normal' : 'hard', trust = Number(st.trust ?? 5);
+  // the same move lands differently on someone bold and on someone who has to be won first
+  return partner.pace === 'fast' ? easier[base] : (partner.pace === 'guarded' && trust < 7) || (partner.pace === 'slow' && trust < 4) ? harder[base] : base;
 }
 
 // Little surprises inside an intimate moment, drawn from the partner: what they want, what they're into, who else is around.
-export function momentEvent({ partners = [], cast = [], stage = 'heated' } = {}, rng = d) {
+export function momentEvent({ partners = [], cast = [], stage = 'heated', used = [] } = {}, rng = d) {
   if (!partners.length) return null;
   const p = partners[rng(partners.length) - 1], first = String(p.npc).split(/\s+/)[0];
   const ons = String(p.turnOns || '').split(/[,;\n]+/).map((x) => x.trim()).filter(Boolean);
@@ -308,9 +313,10 @@ export function momentEvent({ partners = [], cast = [], stage = 'heated' } = {},
   if (others.length) add(2, 'Someone might hear', `A sound nearby: someone (perhaps ${others[rng(others.length) - 1].name}) might hear or walk in. Raise the risk; let the protagonist choose how to react.`);
   if (away.length) { const a = away[rng(away.length) - 1]; add(1, `A message from ${String(a.name).split(/\s+/)[0]}`, `A phone buzzes with a message from ${a.name} — bad timing. ${a.name} does not appear in person.`); }
   if (p.secret) add(2, 'Almost caught', `Someone nearly discovers the secret between the protagonist and ${p.npc}. Build the risk; don't resolve it yet.`);
-  const total = opts.reduce((t, o) => t + o.w, 0);
+  const seen = new Set(used), left = opts.filter((o) => !seen.has(o.label)); // nothing twice in one moment
+  const total = left.reduce((t, o) => t + o.w, 0); if (!total) return null;
   let r = rng(total);
-  for (const o of opts) { r -= o.w; if (r <= 0) return { label: o.label, detail: o.detail }; }
+  for (const o of left) { r -= o.w; if (r <= 0) return { label: o.label, detail: o.detail }; }
   return null;
 }
 
@@ -412,11 +418,14 @@ const MOVES_PRESENT = ['makes a bold move on the protagonist — a lingering tou
   'pulls the protagonist aside for a private moment, clearly wanting more'];
 const MOVES_AWAY = ['texts the protagonist late at night, clearly wanting them', 'shows up at the protagonist\'s door unannounced',
   'catches the protagonist alone at the first chance and makes their feelings obvious'];
+// for someone who takes their time, a first move is small and costs them something
+const SMALL_PRESENT = ['does something small and brave — says one honest thing they have been holding back, then waits', 'finds a reason to stay when everyone else leaves, and doesn\'t pretend it is about anything else'];
+const SMALL_AWAY = ['texts the protagonist something they clearly rewrote several times', 'turns up with a flimsy excuse, because they wanted to see the protagonist'];
 export function initiativeEvent(candidates = [], rng = d) {
   const c = candidates.filter((x) => x && x.name && isAdult(x));
   if (!c.length) return null;
   const who = c[rng(c.length) - 1];
-  const moves = who.present ? MOVES_PRESENT : MOVES_AWAY;
+  const moves = ['slow', 'guarded'].includes(who.pace) ? (who.present ? SMALL_PRESENT : SMALL_AWAY) : who.present ? MOVES_PRESENT : MOVES_AWAY;
   return `${clip(who.name, 60)} takes the initiative: ${clip(who.name, 60).split(' ')[0]} ${moves[rng(moves.length) - 1]}.`;
 }
 

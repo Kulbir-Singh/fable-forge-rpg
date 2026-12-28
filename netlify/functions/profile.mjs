@@ -2,6 +2,7 @@
 // starting stats, a few sample lines, and an age only if the idea makes it clear.
 import { cut } from '../../public/emoji.js';
 import { json, verifyUser, naiJson, looseJson, env } from '../lib/common.mjs';
+import { verdictRequest, cleanVerdict } from '../lib/romance.mjs';
 import { depthRequest, cleanPersona, growRequest, cleanGrowth } from '../lib/persona.mjs';
 
 const clip = (s, n) => cut(s, n);
@@ -100,6 +101,14 @@ export default async (req) => {
     if (!clip(b.character?.name, 60).trim()) return json({ error: 'Which character?' }, 400);
     const r = await naiJson({ tag: 'depth', maxTokens: 1700, temperature: 0.9, parse: (t) => cleanPersona(looseJson(t), { adult: !!b.adult }), ...depthRequest(b) });
     return r.value ? json({ persona: r.value }) : json({ error: r.error && r.error !== 'garbled' ? r.error : 'Their personality came back garbled. Try again.' }, 502);
+  }
+  // 💞 where two adults stand after something real happened, and what it leaves behind
+  if (b.action === 'romance') {
+    const you = b.protagonistAge == null || b.protagonistAge === '' ? null : Number(b.protagonistAge);
+    if (!(Number(b.character?.age) >= 18) || (you != null && !(you >= 18))) return json({ error: 'Adults only.' }, 403);
+    if (!clip(b.character?.name, 60).trim() || !(Array.isArray(b.passages) && b.passages.some((t) => String(t || '').trim()))) return json({ error: 'Nothing to go on.' }, 400);
+    const r = await naiJson({ tag: 'romance', maxTokens: 700, temperature: 0.6, parse: (t) => cleanVerdict(looseJson(t), { moment: !!b.moment }), ...verdictRequest(b) });
+    return r.value ? json(r.value) : json({ error: r.error || 'garbled' }, 502);
   }
   if (b.action === 'grow') {
     if (!clip(b.character?.name, 60).trim() || !b.persona || !String(b.chapter || '').trim()) return json({ error: 'Nothing to go on.' }, 400);
