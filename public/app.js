@@ -4,6 +4,7 @@ import { normalizeImport, summarize, EXAMPLE, fillNames, lenientParse } from './
 import { mountBubbles } from './bubbles.js';
 import { loadAll, insertOnce } from './saving.js';
 import { storySoFar } from './chronicle.js';
+import { rewindPerson, rewindInbox, closeGap } from './rewind.js';
 import { PERSONA_FIELDS, PERSONA_KEYS, hasPersona, personaNote, personaNudge, growPersona, secretOut, shrinkPersona } from './persona.js';
 import { CHAPTER_KINDS, goalSince, sameGoal, usedSoFar, withoutChapter } from './arcs.js';
 import { scrubWords, revealing } from './wordfilter.js';
@@ -2360,8 +2361,33 @@ async function rewindChapter(msgId) {
   const plan = untick(ch.plan);
   if (plan && JSON.stringify(plan) !== JSON.stringify(ch.plan)) await persistLore({ ...ch, plan });
 }
-async function removeNarrator(m) {
+// The phones go back with the story: texts sent after a passage that's gone, what they changed, and answers still on their way.
+let phoneAge = 0; // goes up with every rewind, so a reply to a text that no longer exists is thrown away
+async function rewindPhones(keep, { retold = false } = {}) {
+  if (!retold) {
+    phoneAge++;
+    for (const [k, c] of Chats) if (k.startsWith(`${S.char.id}|`)) { clearTimeout(c.timer); Chats.delete(k); }
+    try { if (Number(localStorage.getItem(evtKey()) ?? -99) > keep) localStorage.setItem(evtKey(), String(keep)); } catch {}
+  }
+  const chapter = (chronicle()?.chapters || []).length + 1, changes = {}; let texts = 0;
+  for (const e of npcs()) {
+    const r = rewindPerson(e, keep, { retold, chapter }); if (!r) continue;
+    texts += r.texts; for (const [k, v] of Object.entries(r.changes)) changes[k] = (changes[k] || 0) + v;
+    await persistLore({ ...r.entry, id: e.id });
+  }
+  if (!retold) { const r = rewindInbox(chronicle(), keep); if (r) { texts += r.texts; await persistLore(r.entry); } }
+  if (Object.keys(changes).length) await applyTraitChanges(changes, -1);
+  if (!retold) for (const e of npcs()) if ((e.texts || []).some((x) => x.from === 'you' && x.seen === false)) answerSoon(e.name, 4000); // sent before that point and still waiting
+  return texts;
+}
+const textsAfter = (keep) => npcs().reduce((n, e) => n + (e.texts || []).filter((m) => m.from !== 'sys' && (m.n ?? 0) > keep).length, 0) + inbox().filter((m) => (m.at ?? 0) > keep && (m.kind === 'text' || m.kind === 'call')).length;
+async function removeNarrator(m, { retold = false } = {}) {
   await rewindChapter(m.id).catch(() => {});
+  { // which passage this is, counted the way the phones count
+    const said = S.messages.filter((x) => x.role === 'narrator' && !x.pending), at = said.indexOf(m) + 1;
+    if (at && at === said.length) S.textsGone = await rewindPhones(at - 1, { retold });
+    else if (at) for (const e of [...npcs(), chronicle()].filter(Boolean)) { const next = closeGap(e, at); if (next) await persistLore(next); }
+  }
   if (m.meta?.before && S.messages.filter((x) => x.role === 'narrator').at(-1)?.id === m.id) await restoreScene(m.meta.before).catch(() => {});
   const idx = S.messages.indexOf(m);
   // new characters this passage created are removed; everyone else goes back to where they were
@@ -2413,7 +2439,8 @@ async function captureRedo(m) {
 const redoTop = () => { const r = S.redo?.at(-1); return r && r.charId === S.char?.id && r.after === (lastMsg()?.id || null) ? r : null; };
 async function redoLast() {
   const r = redoTop(); if (!r || S.busy || heldUp()) return;
-  S.busy = true; draw();
+  S.busy = true; phoneAge++; draw(); // the phones come back as they were, too
+  for (const c of Chats.values()) clearTimeout(c.timer); Chats.clear();
   try {
     const { id, user_id, created_at, updated_at, ...ch } = r.character;
     const steps = [
@@ -2451,7 +2478,8 @@ async function undoLast() {
     S.inputMode = m.meta?.kind === 'talk' ? 'say' : 'do';
   }
   if (snap && S.redo?.at(-1)) S.redo.at(-1).draft = mine != null ? S.draft : null;
-  S.notice = mine != null ? 'Undone — your words are back in the box. ↷ Redo brings it all back.' : 'Undone. ↷ Redo brings it back.';
+  const gone = m.role === 'narrator' && !S.messages.includes(m) ? S.textsGone || 0 : 0;
+  S.notice = mine != null ? 'Undone — your words are back in the box. ↷ Redo brings it all back.' : `Undone${gone ? `, with the ${gone === 1 ? 'text' : `${gone} texts`} sent after it` : ''}. ↷ Redo brings it back.`;
   draw();
   if (mine != null) expandComposer();
 }
@@ -2461,7 +2489,7 @@ async function retryLast() {
   if (!m || m.role !== 'narrator' || S.busy || heldUp()) return;
   const meta = m.meta || {};
   try {
-    await removeNarrator(m);
+    await removeNarrator(m, { retold: true }); // the same moment told again: your chats since then stay
     if (meta.mode === 'act') {
       const player = lastMsg();
       if (player?.role !== 'player') return runTurn('continue');
@@ -4783,7 +4811,7 @@ async function runOffscreen({ force = false } = {}) {
   const ch = chronicle() || {}, n = narratorCount();
   if (!force && n - (ch.offAt || 0) < OFFSCREEN_EVERY) return;
   const picks = offscreenPicks(); if (!picks.length) { if (force) { S.notice = 'Everyone is here with you — nobody is off living their own life right now.'; draw(); } return; }
-  offBusy = true; const charId = S.char.id;
+  offBusy = true; const charId = S.char.id, age = phoneAge;
   try {
     const noContact = !force && n - (ch.contactAt || -99) < CONTACT_GAP;
     const st = sceneState() || {};
@@ -4796,11 +4824,11 @@ async function runOffscreen({ force = false } = {}) {
         lately: (e.offlog || []).map((x) => x.did) })) }) });
     const j = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(j.error || `Error ${res.status}`);
-    if (S.char?.id !== charId) return;
+    if (S.char?.id !== charId || age !== phoneAge) return;
     for (const p of j.people || []) {
       const e = npcs().find((x) => x.name === p.name); if (!e || e.present) continue;
       const { id, ...rest } = e;
-      await persistLore({ id, ...rest, agenda: p.agenda || e.agenda, offlog: [...(e.offlog || []), { did: p.did, at: n }].slice(-5) }).catch(() => {});
+      await persistLore({ id, ...rest, agenda: p.agenda || e.agenda, offlog: [...(e.offlog || []), { did: p.did, at: n, was: e.agenda || '' }].slice(-5) }).catch(() => {});
     }
     const base = chronicle() || { name: 'Chronicle', kind: 'other', keys: [], enabled: true, alwaysOn: true, chronicle: true, chapters: [], text: chronicleText([]) };
     const patch = { offAt: n };
@@ -4846,7 +4874,7 @@ async function addPlan(e, plan, n, add) {
   const cur = npcs().find((x) => x.name === e.name); if (!cur) return;
   const open = (cur.plans || []).filter((p) => p.status === 'open');
   const old = open.find((p) => sameIdea(p.what, plan.what));
-  const plans = old ? (cur.plans || []).map((p) => (p === old ? { ...p, what: plan.what, when: plan.when || p.when || '', n } : p)) // a plan that changed
+  const plans = old ? (cur.plans || []).map((p) => (p === old ? { ...p, what: plan.what, when: plan.when || p.when || '', n, ...(p.n === n ? {} : { was: { what: p.what, when: p.when || '', n: p.n, ...(p.was ? { was: p.was } : {}) } }) } : p)) // a plan that changed
     : [...(cur.plans || []).filter((p) => p.status === 'open' || n - (p.settled ?? p.n ?? 0) <= 30), { id: Date.now(), what: plan.what, when: plan.when || '', n, status: 'open' }].slice(-8);
   { const { id, ...rest } = cur; await persistLore({ id, ...rest, plans }); }
   await add({ from: 'sys', text: `📌 ${old ? 'Plan changed' : 'Plan'}: ${fillNames(plan.what, S.char.name, e.name)}${plan.when ? ` · ${plan.when}` : ''}`, t: Date.now(), n });
@@ -4866,12 +4894,12 @@ async function settlePromises(doneList = [], snap = []) {
     const e = npcs().find((x) => x.name === p.who); if (!e || !(e.plans || []).some((x) => x.id === p.id && x.status === 'open')) continue;
     const kept = d.status === 'kept', first = e.name.split(/\s+/)[0];
     { const { id, ...rest } = e; await persistLore({ id, ...rest, plans: (e.plans || []).map((x) => (x.id === p.id ? { ...x, status: d.status, settled: n } : x)),
-      moments: [...(e.moments || []), { ch: (chronicle()?.chapters || []).length + 1, text: `📌 ${S.char.name} ${kept ? 'kept' : 'broke'} a promise to ${first}: ${p.what}`, src: 'text' }].slice(-16) }); }
+      moments: [...(e.moments || []), { ch: (chronicle()?.chapters || []).length + 1, text: `📌 ${S.char.name} ${kept ? 'kept' : 'broke'} a promise to ${first}: ${p.what}`, src: 'text', kind: 'promise', n }].slice(-16) }); }
     const applied = await applyTraitChanges(promiseFeel(e, kept), +1).catch(() => ({}));
     const parts = Object.entries(applied).map(([k, v]) => `${first} · ${k.split(' · ')[1].replace(/_/g, ' ')} ${v > 0 ? '+' : ''}${v}`);
     const cur = npcs().find((x) => x.name === e.name);
     if (cur) { const { id, ...rest } = cur; await persistLore({ id, ...rest, texts: [...(cur.texts || []), { from: 'sys', text: `${kept ? '✓ Kept' : '✗ Broken'}: ${p.what}${parts.length ? `   ${parts.join('   ')}` : ''}`, t: Date.now(), n }].slice(-80),
-      ...(!kept && !cur.present ? { nudge: { kind: 'stood', due: n, why: `${S.char.name} promised by text — "${p.what}"${p.when ? ` (${p.when})` : ''} — and didn't follow through. ${first} was let down and wants to know why (hurt, angry, cold or pretending not to care, depending on who they are).` } } : {}) }); }
+      ...(!kept && !cur.present ? { nudge: { kind: 'stood', n, due: n, why: `${S.char.name} promised by text — "${p.what}"${p.when ? ` (${p.when})` : ''} — and didn't follow through. ${first} was let down and wants to know why (hurt, angry, cold or pretending not to care, depending on who they are).` } } : {}) }); }
     S.notice = kept ? `📌 You kept your word to ${first}.` : `📌 You broke your promise to ${first} — they’ll remember.`;
   }
   // promises nobody followed up on quietly lapse
@@ -4906,7 +4934,7 @@ function queueAfterScene(left = [], done = {}) {
     const st = npcStats(e) || {}, moved = Object.values(done.npcChanges?.[name] || {}).reduce((a, v) => a + Math.abs(Number(v) || 0), 0);
     if (!(warmTo(e) || (st.hostility ?? 0) >= 6 || moved >= 2)) continue;
     const { id, ...rest } = e;
-    persistLore({ id, ...rest, nudge: { kind: 'after', due: n + 1 + Math.floor(Math.random() * 3), why: `${e.name.split(/\s+/)[0]} and ${S.char.name} were just together${place ? ` (${place})` : ''} and went their separate ways. How it ended: "${snippet}" — it's still on their mind.` } }).catch(() => {});
+    persistLore({ id, ...rest, nudge: { kind: 'after', n, due: n + 1 + Math.floor(Math.random() * 3), why: `${e.name.split(/\s+/)[0]} and ${S.char.name} were just together${place ? ` (${place})` : ''} and went their separate ways. How it ended: "${snippet}" — it's still on their mind.` } }).catch(() => {});
   }
 }
 async function maybeEventText({ force = false } = {}) {
@@ -4945,14 +4973,14 @@ async function maybeEventText({ force = false } = {}) {
     }
   }
   if (!pick) return;
-  evtBusy = true;
+  evtBusy = true; const age = phoneAge;
   try {
     try { localStorage.setItem(evtKey(), String(n)); } catch {}
     { const { id, ...rest } = pick; await persistLore({ id, ...rest, nudge: null, pinged: n, ...(hungT ? { hungT } : {}) }); } // null, not left out: the copy in memory merges
     const fresh = npcs().find((x) => x.name === pick.name) || pick;
     const res = await aiFetch('/api/chapter', { method: 'POST', headers: authHeaders(), body: JSON.stringify(textBody(fresh, { initiate: true, reason: why, when: sceneState()?.time || '', ...(desireOn(fresh) ? { desire: desireOf(fresh) } : {}) })) });
     const j = await res.json().catch(() => ({}));
-    if (!res.ok || S.char?.id !== charId) return;
+    if (!res.ok || S.char?.id !== charId || age !== phoneAge) return;
     await receiveTexts(fresh, { ...j, initiated: true }, n);
   } catch {} finally { evtBusy = false; }
 }
@@ -5064,7 +5092,7 @@ const someWait = () => { const r = Math.random(); return r < 0.35 ? 'instant' : 
 const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
 const between = ([a, b]) => a + Math.random() * (b - a);
 async function receiveTexts(e, j, n) {
-  const charId = S.char.id, here = () => S.char?.id === charId; // you may have opened another story by the time they answer
+  const charId = S.char.id, age = phoneAge, here = () => S.char?.id === charId && age === phoneAge; // rewound, or you may have opened another story by the time they answer
   const isOpen = () => here() && S.sheet?.type === 'phone' && S.sheet.with === e.name;
   const setSh = (patch) => { if (isOpen()) { Object.assign(S.sheet, patch); draw(); scrollThread(); } };
   const add = async (item) => {
@@ -5084,13 +5112,14 @@ async function receiveTexts(e, j, n) {
     await sleep(Math.min(2500, (j.reading || 0) * 18)); // a long message takes a moment to read
   }
   if (j.react && !j.initiated) { // a tapback on your last message
-    await sleep(between([500, 1300]));
+    await sleep(between([500, 1300])); if (!here()) return;
     const cur = npcs().find((x) => x.name === e.name);
     const mine = (cur?.texts || []).filter((m) => m.from === 'you').at(-1);
     if (mine) { const { id, ...rest } = cur; await persistLore({ id, ...rest, texts: cur.texts.map((m) => (m === mine ? { ...m, react: j.react } : m)) }); setSh({}); draw(); }
     if (!isOpen()) S.notice = `📱 ${e.name.split(/\s+/)[0]} reacted ${j.react} to your message`;
   }
   if (anything || j.unsent) await sleep(between(WAIT_MS[wait] || WAIT_MS.quick));
+  if (!here()) return;
   if (j.hesitate && (anything || j.unsent)) { // typing… stops… starts again
     setSh({ typing: true, status: null }); await sleep(between([1400, 2800]));
     setSh({ typing: false }); await sleep(between([1300, 2600]));
@@ -5126,6 +5155,7 @@ async function receiveTexts(e, j, n) {
     if (j.photo) paintTextPhoto(e.name, item.t, j.photo); // in the background; the bubble shows "sending a photo…"
     if (j.voice) prepareVoice(j.voice, e.name);
   }
+  if (!here()) return;
   if (!anything && !j.unsent && wait === 'ignore') setSh({ status: 'read' }); // left on read
   if (!j.initiated && j.replies.length + (j.photo || j.voice ? 1 : 0) && !j.shift && !j.moment && !j.plan) noteTexts(e, n, (j.answered || 1) + j.replies.length + (j.photo || j.voice ? 1 : 0)).catch(() => {}); // quietly, while the chat goes on
   else await applyTextNotes(e, j, n, add);
@@ -5133,12 +5163,12 @@ async function receiveTexts(e, j, n) {
 }
 // what an exchange changed is worked out after it has landed, so the writing never waits for the bookkeeping
 async function noteTexts(e, n, answered) {
-  const charId = S.char.id, cur = npcs().find((x) => x.name === e.name); if (!cur) return;
+  const charId = S.char.id, age = phoneAge, cur = npcs().find((x) => x.name === e.name); if (!cur) return;
   const newer = new Set((cur.texts || []).filter((m) => m.seen === false).map((m) => m.t)); // sent since: they belong to the next answer
   const body = textBody(cur, {}, newer); body.action = 'textnotes'; body.fresh = answered;
   const res = await aiFetch('/api/chapter', { method: 'POST', headers: authHeaders(), body: JSON.stringify(body) });
   const j = await res.json().catch(() => ({}));
-  if (!res.ok || S.char?.id !== charId) return;
+  if (!res.ok || S.char?.id !== charId || age !== phoneAge) return;
   await applyTextNotes(e, j, n, async (item) => {
     const now = npcs().find((x) => x.name === e.name); if (!now) return;
     const { id, ...rest } = now, open = S.sheet?.type === 'phone' && S.sheet.with === e.name;
@@ -5159,7 +5189,7 @@ async function applyTextNotes(e, j, n, add) {
   if (Object.keys(changes).length) applied = await applyTraitChanges(changes, +1).catch(() => ({}));
   if (j.moment) {
     const cur = npcs().find((x) => x.name === e.name);
-    if (cur) { const { id, ...rest } = cur; await persistLore({ id, ...rest, moments: [...(cur.moments || []), { ch: (chronicle()?.chapters || []).length + 1, text: `📱 ${j.moment}`, src: 'text' }].slice(-16) }).catch(() => {}); }
+    if (cur) { const { id, ...rest } = cur; await persistLore({ id, ...rest, moments: [...(cur.moments || []), { ch: (chronicle()?.chapters || []).length + 1, text: `📱 ${j.moment}`, src: 'text', n }].slice(-16) }).catch(() => {}); }
   }
   const first = e.name.split(/\s+/)[0];
   if (j.plan) await addPlan(e, j.plan, n, add).catch(() => {});
@@ -5235,6 +5265,7 @@ async function answerNow(name, key, c) {
   const fresh = npcs().find((x) => x.name === name); if (!fresh) return;
   const mine = phoneThread(fresh).filter((m) => m.from === 'you' && m.seen === false); // everything they haven't looked at yet
   if (!mine.length) return;
+  const age = phoneAge;
   c.busy = true; c.failed = null; const n = narratorCount(), pic = [...mine].reverse().find((m) => m.photo), words = mine.map((m) => m.text).filter(Boolean).join('\n');
   const upTo = mine.at(-1).t, open = () => S.char?.id === charId && S.sheet?.type === 'phone' && S.sheet.with === name;
   const seenNow = async (extra = {}) => { const cur = npcs().find((x) => x.name === name); if (cur) { const { id, ...rest } = cur; await persistLore({ id, ...rest, texts: (cur.texts || []).map((m) => (m.seen === false && m.t <= upTo ? { ...m, seen: true, ...(m.t === upTo ? extra : {}) } : m)) }); } };
@@ -5250,14 +5281,14 @@ async function answerNow(name, key, c) {
     const res = await aiFetch('/api/chapter', { method: 'POST', headers: authHeaders(), body: JSON.stringify(textBody(fresh, { message: words, ...(plan === 'bye' ? { ending: true } : {}), ...(pic ? { photo: pic.photo } : {}) }, new Set(mine.map((m) => m.t)))) });
     const j = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(j.error || `Error ${res.status}`);
-    if (S.char?.id !== charId) return;
+    if (S.char?.id !== charId || age !== phoneAge) return;
     await seenNow(); // these have been read now, answered or not
     await receiveTexts(fresh, { ...j, reading: words.length, answered: mine.length }, n);
-  } catch (err) { if (S.char?.id === charId) textFailed(name, 'answer', err); }
+  } catch (err) { if (S.char?.id === charId && age === phoneAge) textFailed(name, 'answer', err); }
   finally {
     c.busy = false; if (open()) S.sheet.typing = false; draw(); scrollThread();
     // you wrote again while they were answering
-    const cur = S.char?.id === charId && npcs().find((x) => x.name === name);
+    const cur = S.char?.id === charId && age === phoneAge && npcs().find((x) => x.name === name);
     if (cur && phoneThread(cur).some((m) => m.seen === false && m.t > upTo)) answerSoon(name, settings.textPace === 'quick' ? 600 : between([3000, 9000]));
   }
 }
@@ -5278,12 +5309,12 @@ async function maybeLateText({ force = false } = {}) {
   for (const x of pool) { r -= desireOf(x); if (r <= 0) { e = x; break; } }
   lateBusy = true;
   try { localStorage.setItem(lateKey(), String(Date.now())); } catch {}
-  const charId = S.char.id, n = narratorCount();
+  const charId = S.char.id, n = narratorCount(), age = phoneAge;
   try {
     const when = new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
     const res = await aiFetch('/api/chapter', { method: 'POST', headers: authHeaders(), body: JSON.stringify(textBody(e, { initiate: true, when: `${when} at night`, desire: desireOf(e) })) });
     const j = await res.json().catch(() => ({}));
-    if (!res.ok || S.char?.id !== charId) return;
+    if (!res.ok || S.char?.id !== charId || age !== phoneAge) return;
     await receiveTexts(e, { ...j, initiated: true }, n);
   } catch {} finally { lateBusy = false; }
 }
@@ -7240,7 +7271,8 @@ async function rewindTo(m) {
   const idx = S.messages.indexOf(m);
   const after = S.messages.length - 1 - idx;
   if (!after || S.busy || heldUp()) return;
-  if (!confirm(`Rewind to here? The ${after} passage${after > 1 ? 's' : ''} after this one will be deleted and the trait changes they caused undone.\n\nTip: “Branch” keeps the current story and starts a copy from here instead.`)) return;
+  const nTexts = textsAfter(S.messages.slice(0, idx + 1).filter((x) => x.role === 'narrator').length);
+  if (!confirm(`Rewind to here? The ${after} passage${after > 1 ? 's' : ''} after this one${nTexts ? ` and the ${nTexts === 1 ? 'text message' : `${nTexts} text messages`} sent since` : ''} will be deleted and the changes they caused undone.\n\nTip: “Branch” keeps the current story and starts a copy from here instead.`)) return;
   S.busy = true; S.notice = 'Rewinding…'; draw();
   try {
     while (S.messages.length - 1 > idx) {
@@ -7248,7 +7280,7 @@ async function rewindTo(m) {
       if (last.role === 'narrator') await removeNarrator(last);
       else { const { error } = await S.sb.from('messages').delete().eq('id', last.id); if (error) throw error; S.messages.pop(); }
     }
-    S.busy = false; S.selected = null; S.notice = 'Rewound.'; draw();
+    S.busy = false; S.selected = null; S.notice = nTexts ? 'Rewound, text messages too.' : 'Rewound.'; draw();
   } catch (e) { fail(e); }
 }
 
@@ -7260,6 +7292,9 @@ async function branchFrom(m) {
   // undo what later decisions did to traits and characters' stats
   const undo = {};
   for (const d of S.decisions) if (!keepIds.has(d.message_id)) for (const [k, v] of Object.entries(d.trait_changes || {})) undo[k] = (undo[k] || 0) + v;
+  // and the phones: the copy only has the chats up to here
+  const told = keep.filter((x) => x.role === 'narrator').length, back = new Map();
+  for (const l of S.lore) { const r = l.chronicle ? rewindInbox(l, told) : rewindPerson(l, told); if (!r) continue; back.set(l.id, r.entry); for (const [k, v] of Object.entries(r.changes || {})) undo[k] = (undo[k] || 0) + v; }
   const base = S.char.name.replace(/ ⑂ \d+$/, '');
   const all = [...S.characters.filter((c) => c.id !== S.char.id), S.char];
   const used = all.filter((c) => c.name === base || c.name.startsWith(`${base} ⑂ `))
@@ -7290,7 +7325,7 @@ async function branchFrom(m) {
       for (const n of c.entered || []) presence.set(n, false);
       for (const n of c.left || []) presence.set(n, true);
     }
-    const lore = S.lore.filter((l) => !(l.auto && addedLater.has(l.name))).map(({ id, ...l }) => {
+    const lore = S.lore.filter((l) => !(l.auto && addedLater.has(l.name))).map((l) => back.get(l.id) || l).map(({ id, ...l }) => {
       l = { ...l, present: presence.get(l.name) || undefined };
       if (!l.stats) return l;
       const stats = {};
