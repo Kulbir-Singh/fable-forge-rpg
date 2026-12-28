@@ -86,19 +86,15 @@ export function closing(text) {
   return onlyEmoji(t.replace(/[.!]+/g, ' ')) || (ACK.test(t) && t.split(/\s+/).length <= 5) ? 'ack' : '';
 }
 const HEAVY = /\b(?:sorry|love|miss(?:ed)?|hate|hurt|scared|afraid|died|dead|hospital|help|need you|forgive|lied|cheat\w*|truth|serious)\b/i;
-// What they do with what you just sent: 'answer' it, 'bye' (one short sign-off), 'react' (a tapback and nothing more),
-// or 'none' (they've read it, and that's the end of it for now).
+// What they do with what you just sent: 'answer' it, 'bye' (one short sign-off), or 'react' (a tapback and nothing more).
 export function replyPlan({ said = '', photo = false, theirs = '', hostile = false, rand = Math.random } = {}) {
   const lines = String(said).split(/\n+/).map((x) => x.trim()).filter(Boolean), last = lines.at(-1) || '';
   if (photo || !last || /\?/.test(said)) return 'answer';
   const end = closing(last), rest = lines.slice(0, -1).some((x) => !closing(x)), asked = /\?\s*[\p{P}\p{S}\s]*$/u.test(String(theirs)), r = rand();
-  if (end === 'bye') return closing(theirs) === 'bye' ? (r < 0.85 || hostile ? 'none' : 'react') : hostile && r < 0.6 ? 'none' : r < 0.75 ? 'bye' : 'react';
+  // nothing you send just disappears: at the very least you see a reaction
+  if (end === 'bye') return closing(theirs) === 'bye' ? 'react' : hostile || r < 0.8 ? 'bye' : 'react';
   if (rest || HEAVY.test(said)) return 'answer';
-  if (end === 'ack') return asked ? 'answer' : r < 0.7 || hostile ? 'none' : r < 0.9 ? 'react' : 'answer';
-  // you told them something, however short ("it was my boss again"): that gets an answer, unless they can't stand you
-  const words = said.trim().split(/\s+/).length;
-  if (theirs && !asked && hostile && words <= 5) return r < 0.25 ? 'none' : 'answer';
-  if (theirs && !asked && words <= 2) return r < 0.12 ? 'react' : 'answer';
+  if (end === 'ack') return !asked && closing(theirs) ? 'react' : 'answer'; // "yes" and "no" mean something; only an "ok" to an "ok" is the end
   return 'answer';
 }
 // How long before they pick up the phone, in milliseconds. pace: quick | natural | slow

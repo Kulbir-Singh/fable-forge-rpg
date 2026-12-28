@@ -947,6 +947,7 @@ body.storymode .overlay.phone { top: 0; height: 100%; } /* there the page itself
 @media (min-width: 620px) { .overlay.phone { align-items: center; } .phoneui { height: min(100% - 48px, 860px); width: 480px; border: 1px solid var(--line); border-radius: 20px; } }
 .phoneui .grow { min-width: 0; }
 .phonehead { flex: none; display: flex; align-items: center; gap: 4px; min-height: 60px; padding: calc(6px + env(safe-area-inset-top)) 8px 6px; background: var(--panel); border-bottom: 1px solid var(--line); }
+.phonehead { position: relative; } .phonehead::before { content: ''; position: absolute; top: calc(4px + env(safe-area-inset-top)); left: 50%; width: 36px; height: 4px; margin-left: -18px; border-radius: 2px; background: var(--muted); opacity: .45; } /* pull it down to close */
 .phonehead h2 { margin: 0 0 0 10px; font-size: 1.35rem; }
 .pbtn { flex: none; position: relative; display: grid; place-items: center; width: 44px; height: 44px; padding: 0; border-radius: 50%; background: none; color: var(--ink); box-shadow: none; } .pbtn .ic { width: 22px; height: 22px; }
 .pbtn .dotn { position: absolute; top: 2px; right: 0; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 99px; background: var(--gold); color: #1a1208; font: 700 11px/18px Inter, sans-serif; text-align: center; }

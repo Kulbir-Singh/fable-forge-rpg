@@ -5,8 +5,9 @@ import { json, verifyUser, naiJson, looseJson, env, naiWrite } from '../lib/comm
 import { scrubWords, avoidInstruction, revealing } from '../../public/wordfilter.js';
 import { dropNarration, isNarration, spokenIn, unlabel } from '../../public/textline.js';
 import { CHAPTER_KINDS, nextKinds, goalStage } from '../../public/arcs.js';
+import { closing } from '../../public/textline.js';
 import { movesRequest, cleanMoves, readMoves } from '../lib/moves.mjs';
-import { TAPBACKS, stylePrompt, cleanStyle, pickTextShape, overused, chatLog, writerRules, parseChat, humanize, notesPrompt, robotic, mostBubbles, textBudget, oneTurn, voiceAllowed, spokenNote, STYLE_MAX } from '../lib/texting.mjs';
+import { TAPBACKS, stylePrompt, cleanStyle, pickTextShape, overused, chatLog, writerRules, parseChat, humanize, notesPrompt, robotic, copiedExample, answerCheck, mostBubbles, textBudget, oneTurn, voiceAllowed, spokenNote, STYLE_MAX } from '../lib/texting.mjs';
 
 const clip = (s, n) => cut(String(s ?? '').trim(), n);
 
@@ -219,7 +220,7 @@ async function texting(b) {
   const name = clip(c.name, 60) || 'them';
   const thread = chatLog(b.thread, { name, you, brief: true });
   const sent = clip(String(b.photo || '').trim(), 400); // a photo the protagonist just sent
-  const said = String(b.message || '').trim();
+  const said = String(b.message || '').trim(), owed = clip(String(b.owed || '').replace(/\s+/g, ' ').trim(), 400);
   const stats = c.stats && typeof c.stats === 'object' ? Object.entries(c.stats).filter(([, v]) => Number.isFinite(Number(v))).slice(0, 10) : [];
   const traits = c.traits && typeof c.traits === 'object' ? Object.entries(c.traits).slice(0, 16) : [];
   const moments = (Array.isArray(c.moments) ? c.moments : []).slice(-10).map((m) => clip(m, 200)).filter(Boolean);
@@ -268,7 +269,7 @@ async function texting(b) {
       `${chapters.length ? `\n\nThe story so far: ${chapters.join(' ')}` : ''}${facts.length ? `\nEstablished facts: ${facts.join('; ')}` : ''}` +
       `${c.lately ? `\nLately: ${clip(c.lately, 300)}` : ''}${c.where ? `\nRight now they're: ${clip(c.where, 200)}` : ''}` +
       `${b.story ? `\n\nBackground, from ${you}'s side (it already happened — know it, never continue it or write like it): ${clip(b.story, 900)}` : ''}` +
-      `${thread ? `\n\nThe chat so far:\n${thread}` : ''}\n${b.later && thread ? '— later —\n' : thread ? '' : '\nThe chat:\n'}${sent ? `${you}: [sends a photo: ${sent}]\n` : ''}${said ? said.split(/\n+/).slice(-8).map((x) => `${you}: ${clip(x, 600)}\n`).join('') : ''}${b.initiate ? `(${name} texts first now.)\n` : ''}\nWhat ${name} types: /nothink` };
+      `${thread ? `\n\nThe chat so far:\n${thread}` : ''}\n${b.later && thread ? '— later —\n' : thread ? '' : '\nThe chat:\n'}${sent ? `${you}: [sends a photo: ${sent}]\n` : ''}${said ? said.split(/\n+/).slice(-8).map((x) => `${you}: ${clip(x, 600)}\n`).join('') : ''}${b.initiate ? `(${name} texts first now.)\n` : ''}${said && !b.initiate ? `\nEverything above the chat is background. ${name} has just read this from ${you} and is answering it, nothing else:\n${said.split(/\n+/).slice(-8).map((x) => `"${clip(x, 600)}"`).join('\n')}\n${owed ? `(They were still answering this from before, and it hasn't been answered yet: "${owed}". Cover it too if it still matters.)\n` : ''}` : ''}\nWhat ${name} types: /nothink` };
   const t0 = Date.now();
   let r = await naiWrite(ask);
   if (r.error) return r;
@@ -276,13 +277,24 @@ async function texting(b) {
   const read = (v) => (/^\s*(?:```(?:json)?\s*)?\{/.test(v) ? looseJson(v) : null) || parseChat(v, { name, you });
   let got = read(r.value);
   const lines = (g) => (Array.isArray(g.replies) ? g.replies : []).map(String);
-  const empty = (g) => !lines(g).some((x) => x.trim()) && !g.photo && !g.voice && !g.react && !g.wait;
+  const over = !!b.initiate || b.ending === true || (!!said && !!closing(said.split(/\n+/).at(-1)) && !/\?/.test(said));
+  const empty = (g) => !lines(g).some((x) => x.trim()) && !g.photo && !g.voice && (over ? !g.react && !g.wait : true); // left on read, or only a heart, is for when there was nothing to answer
   if (empty(got)) { const again = await naiWrite({ ...ask, writer: 'glm' }); if (!again.error) { r = again; got = read(again.value); } } // nothing usable (a broken emoji, say)
   // polite filler a chatbot would send: once more, told why. Kept if the second try is no better, or there's no time for one
   if (shape !== 'bye' && Date.now() - t0 < 12000 && !got.photo && !got.voice && robotic(lines(got), said)) {
     const again = await naiWrite({ ...ask, system: `${ask.system}\n\nThe last attempt was "${clip(lines(got).join(' / '), 200)}". That is polite filler anyone could have sent. Start from the feeling and from something only ${name} would think of.` });
     const second = again.error ? null : read(again.value);
     if (second && !empty(second) && !robotic(lines(second), said) && !lines(second).some((x) => isNarration(x, name))) { r = again; got = second; }
+  }
+  // is it an answer to what you wrote? A quick look, and if it isn't, once more, with the message put right in front of them
+  if (said && !over && !sent && lines(got).some((x) => x.trim()) && !lines(got).some((x) => isNarration(x, name)) && Date.now() - t0 < 14000) {
+    const wrote = lines(got), before = chatLog((Array.isArray(b.thread) ? b.thread : []).slice(-4), { name, you, brief: true });
+    const copied = copiedExample(wrote, `${before} ${said}`), look = copied ? null : await naiJson({ ...answerCheck({ you, name, said: [owed, said].filter(Boolean).join('\n'), replies: wrote, before }), parse: (t) => { const j = looseJson(t); return typeof j?.answers === 'boolean' ? j : null; } });
+    if (copied || look?.value?.answers === false) {
+      const again = await naiWrite({ ...ask, writer: 'glm', temperature: 0.8, system: `${ask.system}\n\nThe last attempt was "${clip(wrote.join(' / '), 200)}". It didn't answer what ${you} wrote${look?.value?.missed ? ` (${clip(look.value.missed, 100)})` : ''}. Reply to that, in ${name}'s own way of typing.` });
+      const second = again.error ? null : read(again.value);
+      if (second && lines(second).some((x) => x.trim()) && !copiedExample(lines(second), `${before} ${said}`) && !lines(second).some((x) => isNarration(x, name))) { r = again; got = second; }
+    }
   }
   if (lines(got).some((x) => isNarration(x, name))) { // it wrote the scene instead of the text: the plain model types it
     console.error(`[text] narration instead of a text (${shape}), asking again`);
@@ -405,7 +417,7 @@ export default async (req) => {
     const media = cleanMedia(r.value), typed = cleanTexts(r.value, { name: b.character?.name, you: b.protagonist });
     if (media.voice && !r.voice) { if (!typed.length) typed.push(media.voice); delete media.voice; } // not another one: they type it instead
     if (media.voice) media.voice = spokenNote(media.voice, b.protagonist);
-    const replies = oneTurn(humanize(typed, { style: r.style, you: b.protagonist, max: r.max }), r.budget).filter((x, i) => !media.voice || (i === 0 && x.length <= 40)).map((x) => scrubWords(x, av));
+    const replies = oneTurn(humanize(typed, { style: r.style, you: b.protagonist, max: r.max }), r.budget, { owes: /\?/.test(String(b.message || '')) }).filter((x, i) => !media.voice || (i === 0 && x.length <= 40)).map((x) => scrubWords(x, av));
     if (media.photo && !b.racy && revealing(media.photo)) delete media.photo; // never past what's allowed, whatever the model wrote
     if (media.voice) media.voice = scrubWords(media.voice, av);
     const mem = cleanTextMemory(r.value, { stats: b.character?.stats || {}, traits: (Array.isArray(b.yourTraits) ? b.yourTraits : []).map((t) => t?.name).filter(Boolean) });

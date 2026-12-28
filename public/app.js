@@ -4,6 +4,7 @@ import { normalizeImport, summarize, EXAMPLE, fillNames, lenientParse } from './
 import { mountBubbles } from './bubbles.js';
 import { loadAll, insertOnce } from './saving.js';
 import { storySoFar } from './chronicle.js';
+import { typedInput } from './typed.js';
 import { PACES, PACE_KEYS, STAGES, STAGE_KEYS, ECHOES, naturalPace, paceWith, settle, readyFor, burnBeat, stageOf, stageLabel, openEchoes, dueEcho, applyVerdict } from './romance.js';
 import { rewindPerson, rewindInbox, closeGap } from './rewind.js';
 import { PERSONA_FIELDS, PERSONA_KEYS, hasPersona, personaNote, personaNudge, growPersona, secretOut, shrinkPersona } from './persona.js';
@@ -1878,13 +1879,15 @@ function send() {
   const talkTo = S.inputMode === 'say' ? (val('talkto').trim() || S.talkTo || '') : '';
   S.talkTo = talkTo || S.talkTo;
   S.draft = '';
-  let input = formatInput(S.inputMode, raw, talkTo);
+  // typed on "Do", but it's something you say? Then it's said, word for word, to whoever you named, picked, or are alone with
+  const typed = typedInput(S.inputMode, raw, { talkTo: talkTo || (S.inputMode === 'do' ? S.talkTo : ''), names: npcs().filter((e) => e.present).map((e) => e.name) });
+  let input = typed.input;
   // Do + a chosen character: make sure the action names them, so it counts as an interaction
-  if (S.inputMode === 'do' && S.talkTo) {
+  if (S.inputMode === 'do' && S.talkTo && !typed.said) {
     const first = S.talkTo.split(/\s+/)[0].toLowerCase();
     if (!input.toLowerCase().includes(first)) input = `${input.replace(/[.!?…]$/, '')} (toward ${S.talkTo}).`;
   }
-  runTurn('act', { input, talkTo: talkTo || undefined, rawDraft: raw });
+  runTurn('act', { input, talkTo: talkTo || (typed.said && typed.to) || undefined, rawDraft: raw });
 }
 
 // Player-written story text: saved straight into the story, optionally followed by the narrator.
@@ -1975,7 +1978,8 @@ async function runTurn(mode, opts = {}) {
     playerMsg = { role: 'player', text: playerText, meta: { mode: 'player', kind: mode === 'roll' ? 'approach' : opts.talkTo ? 'talk' : 'act', talkTo: opts.talkTo }, pending: true };
     S.messages.push(playerMsg);
   }
-  const mover = mode !== 'dream' && mode !== 'begin' ? readyToMove() : null;
+  // nobody makes a move over the top of what you're doing with someone else
+  const moving = mode !== 'dream' && mode !== 'begin' ? readyToMove() : null, mover = moving && (mode === 'continue' || (opts.talkTo ? opts.talkTo === moving.name : input.toLowerCase().includes(moving.name.split(/\s+/)[0].toLowerCase()))) ? moving : null;
   if (mover) { S.notice = `🌡️ ${mover.name.split(/\s+/)[0]} can’t hold back any longer…`; const { id, ...rest } = mover; persistLore({ id, ...rest, movedAt: narratorCount() }).catch(() => {}); }
   const romances = spicy() && mode !== 'dream' ? romanceRows([opts.talkTo, mover?.name]) : [];
   S.live = { raw: '', roll: null, event: null };
@@ -5214,8 +5218,9 @@ async function receiveTexts(e, j, n) {
   }
   // you wrote again while they were typing: they stop there and answer that instead
   const cutIn = () => (npcs().find((x) => x.name === e.name)?.texts || []).some((m) => m.from === 'you' && m.seen === false);
+  let cutOff = false;
   for (const [i, r] of j.replies.entries()) {
-    if (i && cutIn()) { j.voice = ''; break; }
+    if (i && cutIn()) { j.voice = ''; cutOff = true; break; }
     setSh({ typing: true, status: null });
     await sleep(Math.max(450, Math.min(5200, 250 + r.length * 60)) * (0.75 + Math.random() * 0.5));
     if (!here()) return;
@@ -5225,7 +5230,7 @@ async function receiveTexts(e, j, n) {
     await sleep(Math.random() < 0.2 ? between([1500, 3200]) : between([200, 900])); // sometimes one more occurs to them
   }
   if (!here()) return;
-  if (j.replies.length && cutIn()) j.voice = '';
+  if (j.voice && j.replies.length && cutIn()) { j.voice = ''; cutOff = true; }
   if (j.voice || j.photo) {
     setSh({ typing: true });
     await sleep(between([1200, 2600]));
@@ -5241,6 +5246,7 @@ async function receiveTexts(e, j, n) {
   if (!j.initiated && j.replies.length + (j.photo || j.voice ? 1 : 0) && !j.shift && !j.moment && !j.plan) noteTexts(e, n, (j.answered || 1) + j.replies.length + (j.photo || j.voice ? 1 : 0)).catch(() => {}); // quietly, while the chat goes on
   else await applyTextNotes(e, j, n, add);
   draw(); scrollThread();
+  return cutOff;
 }
 // what an exchange changed is worked out after it has landed, so the writing never waits for the bookkeeping
 async function noteTexts(e, n, answered) {
@@ -5353,18 +5359,19 @@ async function answerNow(name, key, c) {
   try {
     const theirs = phoneThread(fresh).filter((m) => m.from === 'them' && m.t < mine[0].t).at(-1);
     const plan = replyPlan({ said: words, photo: !!pic, theirs: theirs?.text || '', hostile: (npcStats(fresh)?.hostility ?? 0) >= 6 });
-    if (plan === 'none' || plan === 'react') { // the chat is over for now: read, maybe a tapback, and that's it
-      await seenNow(plan === 'react' ? { react: tapbackFor(fresh, words) } : {});
+    if (plan === 'react') { // the chat is over for now: a tapback, and that's it
+      await seenNow({ react: tapbackFor(fresh, words) });
       if (open()) S.sheet.status = null;
       if (theirs && closing(words) === 'ack') noteTexts(fresh, n, mine.length).catch(() => {}); // your "ok" may have settled something
       return;
     }
-    const res = await aiFetch('/api/chapter', { method: 'POST', headers: authHeaders(), body: JSON.stringify(textBody(fresh, { message: words, ...(plan === 'bye' ? { ending: true } : {}), ...(pic ? { photo: pic.photo } : {}) }, new Set(mine.map((m) => m.t)))) });
+    const res = await aiFetch('/api/chapter', { method: 'POST', headers: authHeaders(), body: JSON.stringify(textBody(fresh, { message: words, ...(c.owed ? { owed: c.owed } : {}), ...(plan === 'bye' ? { ending: true } : {}), ...(pic ? { photo: pic.photo } : {}) }, new Set(mine.map((m) => m.t)))) });
     const j = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(j.error || `Error ${res.status}`);
     if (S.char?.id !== charId || age !== phoneAge) return;
     await seenNow(); // these have been read now, answered or not
-    await receiveTexts(fresh, { ...j, reading: words.length, answered: mine.length }, n);
+    const cut = await receiveTexts(fresh, { ...j, reading: words.length, answered: mine.length }, n);
+    c.owed = cut ? words.slice(-400) : ''; // you cut in before they'd finished: that part is still owed
   } catch (err) { if (S.char?.id === charId && age === phoneAge) textFailed(name, 'answer', err); }
   finally {
     c.busy = false; if (open()) S.sheet.typing = false; draw(); scrollThread();
@@ -6078,6 +6085,41 @@ const paceChoice = () => h('div', { class: 'pacebox' }, h('div', { class: 'muted
 const closePhone = () => { if (S.sheet?.playing) stopReading(); S.sheet = null; S.lightbox = null; draw(); };
 const phoneScreen = (label, ...kids) => h('div', { class: 'overlay phone', onclick: (ev) => { if (ev.target.classList.contains('overlay')) closePhone(); } },
   h('div', { class: 'sheet phoneui', role: 'dialog', 'aria-label': label }, ...kids));
+// Swipe the phone away: down from the top bar, or to the right from anywhere in it. It follows your finger and springs back
+// if you let go early. Sideways rows, the message box and scrolling keep working as they are.
+document.addEventListener('touchstart', (ev) => {
+  const ui = ev.target.closest?.('.phoneui'); if (!ui || ev.touches.length !== 1 || S.lightbox) return;
+  const from = ev.target, bar = !!from.closest('.phonehead'), t0 = ev.touches[0], x0 = t0.clientX, y0 = t0.clientY, at0 = Date.now();
+  if (from.closest('input, textarea, select, audio, video') || String(window.getSelection?.() || '')) return;
+  for (let el = from; el && el !== ui; el = el.parentElement) if (el.scrollWidth > el.clientWidth + 4 && /auto|scroll/.test(getComputedStyle(el).overflowX) && !el.classList.contains('phonethread') && !el.classList.contains('phonelist')) return;
+  let way = '', d = 0; const now = () => document.querySelector('.phoneui'); // a new message redraws it meanwhile
+  const put = (el, v, ease = false) => { if (!el) return; el.style.transition = ease ? 'transform .2s ease-out' : 'none'; el.style.transform = v; };
+  const pos = (v) => (way === 'down' ? `translateY(${v}px)` : `translateX(${v}px)`);
+  const move = (e) => {
+    const t = e.touches[0], dx = t.clientX - x0, dy = t.clientY - y0;
+    if (e.touches.length > 1) return stop();
+    if (!way) {
+      if (Math.hypot(dx, dy) < 12) return;
+      way = bar && dy > Math.abs(dx) * 1.2 ? 'down' : dx > Math.abs(dy) * 1.8 ? 'right' : 'no';
+      if (way === 'no') return stop();
+    }
+    if (e.cancelable) e.preventDefault();
+    d = Math.max(0, way === 'down' ? dy : dx); put(now(), pos(d));
+  };
+  const stop = () => { from.removeEventListener('touchmove', move); from.removeEventListener('touchend', end); from.removeEventListener('touchcancel', cancel); };
+  const back = () => { const el = now(); put(el, pos(0), true); setTimeout(() => { if (el) { el.style.transform = ''; el.style.transition = ''; } }, 220); };
+  const cancel = () => { stop(); if (d) back(); };
+  const end = (e) => {
+    stop(); if (way !== 'down' && way !== 'right') return;
+    if (e.cancelable) e.preventDefault(); // it was a swipe, not a tap on what's underneath
+    const fast = d / Math.max(1, Date.now() - at0) > 0.5 && d > 40;
+    if (d < 110 && !fast) return back();
+    const el = now(), calm = matchMedia('(prefers-reduced-motion: reduce)').matches; document.activeElement?.blur?.();
+    if (calm || !el) return closePhone();
+    put(el, pos(way === 'down' ? innerHeight : innerWidth), true); setTimeout(() => { if (S.sheet?.type === 'phone') closePhone(); }, 190);
+  };
+  from.addEventListener('touchmove', move, { passive: false }); from.addEventListener('touchend', end, { passive: false }); from.addEventListener('touchcancel', cancel);
+}, { passive: true });
 const closeBtn = () => h('button', { class: 'pbtn', 'aria-label': 'Close the phone', onclick: closePhone }, icon('x'));
 function phoneList() {
   const people = npcs().map((x) => { const t = phoneThread(x).filter((m) => m.from !== 'sys'); return { x, last: t.at(-1), unread: phoneUnread(x) }; });
@@ -6104,7 +6146,7 @@ function phoneList() {
       chats.length ? h('div', { class: 'contacts' }, ...chats.map(row)) : null,
       others.length ? [h('div', { class: 'phonelabel' }, chats.length ? 'Start a chat' : 'Who do you want to text?'), h('div', { class: 'contacts' }, ...others.map(row))] : null,
       inbox().some((m) => m.kind === 'rumor' || m.kind === 'arrive') ? h('button', { class: 'ghost full', onclick: () => openInbox() }, '🗣 News & who’s on the way') : null,
-      people.length ? [paceChoice(), h('p', { class: 'muted small' }, 'Not every text gets an answer. You can close the phone and play on: you’ll get a note when someone writes. The narrator knows what you text.')] : null));
+      people.length ? [paceChoice(), h('p', { class: 'muted small' }, 'They answer in their own time. You can close the phone and play on: you’ll get a note when someone writes. The narrator knows what you text.')] : null));
 }
 // what ➤ does right now: with a picture ready, it sends the picture (and your words as its caption)
 const pictureReady = (at) => !!at && (at.mode === 'device' ? !!at.device : at.mode === 'story' ? !!at.pick : !!at.preview);

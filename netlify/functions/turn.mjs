@@ -9,7 +9,7 @@ import { PACES } from '../../public/romance.js';
 import { env, json, verifyUser, rollSecret, naiHeaders, naiChat, replyText, writerModel, trackerModel, writerRefused, restWriter } from '../lib/common.mjs';
 import { readScene, maskQuotes } from '../lib/scene.mjs';
 import { scrubWords, avoidInstruction } from '../../public/wordfilter.js';
-import { resolveRoll, signRoll, verifyRoll, maybeEvent, storyEvent, RANDOM_EVENT_CHANCE, buildSystem, instructionFor, buildMessages, chapterGuide, sceneGuide,
+import { resolveRoll, signRoll, verifyRoll, maybeEvent, storyEvent, RANDOM_EVENT_CHANCE, buildSystem, instructionFor, playersMove, buildMessages, chapterGuide, sceneGuide,
   parseSegment, keywordChanges, pickTrait, talkDifficulty, d, involvedCharacters, sanitizeJudgement, fallbackChanges,
   judgeMessages, ledgerMessages, sanitizeLedger, optionsMessages, findTrait, actingCharacters, sceneCast, castMoves, resolveCast, presenceMessages, presenceNeeded, sanitizePresence, sceneStartCast, HEAT, PACE, momentInstruction, inferAge, momentEvent, intimateDifficulty, isAdult, STYLES, bonusEvent, easterEgg, BONUS_CHANCE, dreamInstruction, initiativeEvent , continuityMessages, applyFixes } from '../lib/game.mjs';
 
@@ -159,7 +159,7 @@ export default async (req) => {
       + (STYLES[b.style] && !(b.style === 'steamy' && !spice) ? `\n\n${STYLES[b.style]}` : '')
       + (b.variety === false ? '' : `\n\n${varietyInstruction(history.filter((h) => h.role === 'assistant').map((h) => String(h.text || '')).slice(-6),
         { names: [b.character?.name, ...lore.map((l) => l.npc).filter(Boolean)].filter(Boolean) })}`)
-      + (resumeOf ? `\n\nThe previous passage ran out of room and stopped here: "…${resumeOf.slice(-300)}". Carry on seamlessly from exactly that point — same scene, same moment, no recap and no repeated lines. Wrap it up in at most 1-2 short paragraphs and stop as soon as it's the protagonist's turn to act. Don't start anything new.` : '');
+      + (resumeOf ? `\n\nThe previous passage ran out of room and stopped here: "…${resumeOf.slice(-300)}". Carry on seamlessly from exactly that point — same scene, same moment, no recap and no repeated lines. Wrap it up in at most 1-2 short paragraphs and stop as soon as it's the protagonist's turn to act. Don't start anything new.` : playersMove({ mode, input, talkTo }));
   const { messages, trimmed } = buildMessages({
     system, history, authorsNote, castNote: typeof b.castNote === 'string' ? b.castNote.slice(0, 7500) : '',
     scene: mode === 'dream' ? '' : sceneGuide(sceneState, { cast, protagonist: character.name, heroOutfit: String(character.outfit || '') }).slice(0, 3000), plan: mode === 'dream' ? '' : chapterGuide(b.chapterPlan), instruction,

@@ -436,6 +436,16 @@ export function instructionFor({ mode, input, roll, event, talkTo, talkAway = fa
   const away = talkTo && talkAway ? `\n\n(${clip(talkTo, 80)} is NOT in the scene right now. Keep that true: if the protagonist calls, texts or goes to find them, show that happening (they answer only through it, or not at all); if they simply speak, nobody by that name is there to hear — show what actually happens. Don't make ${clip(talkTo, 80)} appear unless the action brings them, and if it does, show them arriving and add the CAST line.)` : '';
   return instructionCore({ mode, input, roll, event, talkTo, introduce }) + away + tagNote;
 }
+// The last thing the narrator reads: what you just did or said, and that the passage is about it. Everything before it
+// (plans, moods, surprises, romance) is background, and used to drown it out.
+export function playersMove({ mode, input = '', talkTo = '' } = {}) {
+  const move = clip(String(input).replace(/^>\s*/, ''), 2000); if (mode !== 'act' || !move) return '';
+  const spoken = /^I say\b|["“]/.test(move);
+  return `\n\nWHAT THE PROTAGONIST JUST ${/^I say\b/.test(move) ? 'SAID' : 'DID'} — this passage is about exactly this, before anything else in these notes:\n${move}\n` +
+    `Take it as written: it happens (or is tried) in the first lines of the passage, not something similar, not later, never skipped or replaced. ` +
+    (spoken ? `The words are heard just as they stand. ${talkTo ? clip(talkTo, 80) : 'Whoever they are meant for'} responds to what was actually said: a question gets an answer, or a refusal that shows it was heard; if there are several things in it, none is passed over. ` : 'The people and things it touches respond to it. ') +
+    'Don\'t give the protagonist other words or actions. The chapter plan, a surprise, romance or somebody\'s own mood may only come in after that, as far as it follows naturally from this; whatever doesn\'t fit waits for another passage.';
+}
 // Surprises are random, but they must fit what is going on: who is where, what is happening, the mood, what's established.
 const surpriseNote = (event) => `\n\nA surprise for this passage: ${event}\nFit it to this exact moment before you use it: it must be possible here and now (who is actually in this place, how they could plausibly get here or get in touch, the time, the world's rules, everything already established) and it must suit the mood (no jokes or trinkets in a tense, sad or intimate moment). Reshape it as much as needed — a different person, a different way it happens, a smaller version — so it feels like a natural consequence of what is going on. Make it matter now. If no version of it could fit without breaking the story, bring in the closest thing that does.`;
 

@@ -53,8 +53,9 @@ export function textBudget({ shape = 'two', said = '', initiate = false } = {}) 
 }
 // A turn, not a speech: whole sentences up to the budget, and once they've asked you something they stop and wait.
 const SENTENCE = /(?<=(?:(?<!\.)\.|[!?])["')]?)\s+(?=[\p{L}\p{N}"'(])/u; // an emoji stays with what it's about
-export function oneTurn(bubbles, budget = 130) {
-  const out = []; let used = 0, done = false;
+// owes: you asked them something, so a question back ("what do you think?") isn't the end until they've said something, too.
+export function oneTurn(bubbles, budget = 130, { owes = false } = {}) {
+  const out = []; let used = 0, done = false, told = !owes;
   for (const b of bubbles) {
     const keep = [];
     for (let s of String(b).split(SENTENCE)) {
@@ -64,7 +65,8 @@ export function oneTurn(bubbles, budget = 130) {
         if (at) { s = s.slice(0, at).replace(/(?:[\s,]+(?:and|but|because|so|when|which))+$/i, '').trim(); done = true; }
       }
       keep.push(s); used += s.length;
-      if (/\?["')\s\p{Extended_Pictographic}\uFE0F]*$/u.test(s) && s.split(/\s+/).length > (/\?[?!]/.test(s) ? 5 : 3)) done = true; // "what?? you came??" is only a reaction
+      if (/\?["')\s\p{Extended_Pictographic}\uFE0F]*$/u.test(s) && s.split(/\s+/).length > (/\?[?!]/.test(s) ? 5 : 3)) { if (told) done = true; } // "what?? you came??" is only a reaction
+      else if (!/\?/.test(s)) told = true;
       if (done) break;
     }
     if (keep.length) out.push(keep.join(' '));
@@ -86,7 +88,7 @@ export function pickTextShape({ said = '', photo = false, initiate = false, endi
     : HEAVY.test(said) || words > 28 ? { real: 7, long: 2, burst: 1 }
       : photo ? { two: 5, burst: 2, one: 2 }
         : words <= 3 ? { one: 5, two: 3, side: 1, ...(cold ? { flat: 3 } : {}) }
-          : { two: 5, one: 3, burst: 1, side: 2, long: 1, ...(cold ? { flat: 3 } : {}) }; // half-hearted only from someone who doesn't care for you
+          : { two: 6, one: 3, burst: 1, side: 1, long: 1, ...(cold ? { flat: 3 } : {}) }; // half-hearted only from someone who doesn't care for you
   let r = rand() * Object.values(w).reduce((a, b) => a + b, 0);
   for (const [k, v] of Object.entries(w)) { r -= v; if (r < 0) return k; }
   return 'two';
@@ -124,13 +126,13 @@ export function writerRules({ name, you, style = '', shape = 'two', avoid = [], 
     `This reply: ${SHAPES[shape] || SHAPES.two}. Never more than ${mostBubbles(shape)}, and at most ${Math.round(budget / 5.5)} words IN ALL. This is a hard limit, whatever the messages above look like.${avoid.length ? ` Also: ${avoid.join('; ')}.` : ''}\n\n` +
     `IT IS A CONVERSATION, so ${you} needs room to answer. ${first} says ONE thing and stops. If they ask something, the question is the last thing they send: they never answer it themselves, never stack a second question on it, never say "don't answer that". They don't narrate their own feelings at length, describe what ${you} did back to them, or keep steering to the same subject: if it has been talked about for a while they've had enough of it and something else is on their mind.\n\n` +
     'What makes it a real person and not a chatbot:\n' +
-    `- The feeling is IN the typing: CAPS, a word dragged out (nooo), a thought that breaks off, one cold full stop, a joke that dodges the point, a sudden honest line. They react first and inform second. They never name the feeling or explain it tidily.\n` +
-    `- They answer what ${you} actually said, and some exact detail of it gets to them. They let the rest go by.\n` +
+    `- The feeling is IN the typing: CAPS, a word dragged out (nooo), a thought that breaks off, one cold full stop, a joke, a sudden honest line. They react first and inform second. They never name the feeling or explain it tidily.\n` +
+    `- They answer what ${you} actually said, before anything else, and some exact detail of it gets to them. A question gets an answer, or a no that shows they read it. If ${you} said several things, the ones that matter are all covered. A reply that would fit any other message is wrong.\n` +
     `- They have an angle: an opinion, a grudge, a daft offer, a memory of the two of them, something small and specific from their own day. Nobody but ${first} could have sent it.\n` +
     `- Lean messy and funny over polite, in ${first}'s own kind of humour; someone stern is funny by being stern. When it's serious, the joke drops and it's plain.\n` +
     `- NEVER polite filler: no "i'm glad you're okay", "that's good to hear", "it's good you think so", "thanks for telling me", "i understand", "that sounds hard", "i'm here for you". People who care tease, fuss, get angry on your behalf, offer something, or go quiet.\n` +
     `- When something makes them curious they ask, and it's about the exact thing ${you} said ("wait which boss", "what did she SAY"). One question at most, and none when they aren't curious: no "how are you", no "what about you" to keep it going.\n` +
-    `- They never repeat back what ${you} just said and never sum up. They can be busy, short, in a mood, or wrong.\n` +
+    `- They never repeat back what ${you} just said and never sum up. They can be busy, short or in a mood, but they always reply to THIS.\n` +
     `- No default flirting, no compliment-then-question, no clever closing line. Skip the stock lines ("careful", "is that so", "you wish", "don't get used to it", "trouble", "smooth").\n` +
     `- They don't use ${you}'s name. "ok", "k", "yeah no" and silence are answers too, when that's how they feel.\n` +
     `- Chats end. When this one has run its course they let it: a last short word, or [read].\n` +
@@ -153,6 +155,17 @@ export function robotic(bubbles, said = '') {
   const real = bubbles.filter((t) => String(t).trim()); if (!real.length) return false;
   const alive = real.filter((t) => !FILLER.test(String(t).replace(/’/g, "'")) && !echoes(t, said));
   return alive.length < real.length && alive.reduce((n, t) => n + bare(t).length, 0) < 4;
+}
+
+// ---------- did they answer you? ----------
+// The example chats in the rules are about a driving test and a rewritten text: if that turns up in a real chat, it was copied, not answered.
+const COPIED = /\b(?:driving (?:test|instructor)|parallel park\w*|examiner|nine times)\b/i;
+export const copiedExample = (bubbles, before = '') => COPIED.test(bubbles.join(' ')) && !COPIED.test(before);
+export function answerCheck({ you, name, said, replies, before = '' }) {
+  return { tag: 'text-check', maxTokens: 160, temperature: 0, retryWithin: -1,
+    system: `You check whether a text message was answered. You get the last lines of a chat, what ${you} just wrote, and what ${name} replied. "answers" is true when the reply makes sense as a response to what ${you} just wrote: it can be short, rude, joking, jealous or a refusal, as long as it is clearly about that. It is false when it is about something else, ignores a direct question completely, or could not follow from it. When in doubt, true.\n` +
+      'Reply with JSON only: {"answers": true} or {"answers": false, "missed": "what it should have responded to, under 12 words"}',
+    user: `${before ? `Before:\n${before}\n\n` : ''}${you} just wrote:\n${said}\n\n${name} replied:\n${replies.join('\n')}\n\nJSON: /nothink` };
 }
 
 // ---------- reading what came back ----------

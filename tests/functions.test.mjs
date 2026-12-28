@@ -2071,7 +2071,7 @@ test('two models: Xialong writes the story and texts, GLM keeps the books; refus
   assert.equal(models()[0], 'xialong-v1');
   globalThis.noXialong = true;
   calls = []; const r = await chapter(req('/api/chapter', 'good', { action: 'text', message: 'hi', protagonist: 'Jake', character: { name: 'Mindy Lee', textStyle: 'Loose typist.' } }));
-  assert.deepEqual((await r.json()).replies, ['hey']); assert.deepEqual(models(), ['xialong-v1', 'glm-4-6']);
+  assert.deepEqual((await r.json()).replies, ['hey']); assert.deepEqual(models().slice(0, 2), ['xialong-v1', 'glm-4-6']);
   restWriter(0);
   calls = []; const ev = await readEvents(await turn(req('/api/turn', 'good', { mode: 'continue', traits })));
   assert.match(ev[0].writerNote, /needs an Opus plan/); assert.equal(ev.at(-1).narrative, 'You wait by the gate.');
@@ -2213,10 +2213,10 @@ test('📱 lifelike: a feeling behind every reply, no floods, no polite filler, 
   const { default: chapter } = await import('../netlify/functions/chapter.mjs'), real = globalThis.fetch;
   try {
     let replies = [], asked = [];
-    globalThis.fetch = async (url, opts = {}) => { if (!String(url).includes('chat/completions')) return real(url, opts); asked.push(JSON.parse(opts.body)); return new Response(JSON.stringify({ choices: [{ message: { content: replies.shift() ?? '' } }] }), { headers: { 'content-type': 'application/json' } }); };
+    globalThis.fetch = async (url, opts = {}) => { if (!String(url).includes('chat/completions')) return real(url, opts); if (/You check whether a text message/.test(opts.body)) return new Response(JSON.stringify({ choices: [{ message: { content: '{"answers": true}' } }] }), { headers: { 'content-type': 'application/json' } }); asked.push(JSON.parse(opts.body)); return new Response(JSON.stringify({ choices: [{ message: { content: replies.shift() ?? '' } }] }), { headers: { 'content-type': 'application/json' } }); };
     const go = async (r, o = {}) => { replies = r; asked = []; return (await chapter(req('/api/chapter', 'good', { action: 'text', message: 'you didnt bother me', protagonist: 'Jake', ...o, character: { name: 'Chloe Park', textStyle: 'Loose typist.', mood: 'mortified', ...o.character } }))).json(); };
-    let j = await go(["[mood: relieved]\ni'm glad you're okay", '[mood: relieved, still mortified]\nok good bc i rewrote that text nine times']);
-    assert.deepEqual(j, { replies: ['ok good bc i rewrote that text nine times'], mood: 'relieved, still mortified' }); assert.equal(asked.length, 2); assert.match(asked[0].messages[0].content, /they were: mortified/); assert.match(asked[1].messages[0].content, /polite filler anyone could have sent/);
+    let j = await go(["[mood: relieved]\ni'm glad you're okay", '[mood: relieved, still mortified]\nok good bc i typed that out like a hundred times']);
+    assert.deepEqual(j, { replies: ['ok good bc i typed that out like a hundred times'], mood: 'relieved, still mortified' }); assert.equal(asked.length, 2); assert.match(asked[0].messages[0].content, /they were: mortified/); assert.match(asked[1].messages[0].content, /polite filler anyone could have sent/);
     j = await go(["i'm glad you're okay", 'thats good to hear']); assert.deepEqual(j.replies, ["i'm glad you're okay"]); assert.equal(asked.length, 2, 'only once');
     j = await go(['[mood: smug]\na\nb\nc\nd\ne']); assert.ok(j.replies.length <= 3); assert.equal(asked.length, 1);
     j = await go(['[mood: imagining him naked]\nhey']); assert.equal(j.mood, undefined, 'not without the 18+ checks'); 
@@ -2256,6 +2256,35 @@ test('📱 a conversation, not a speech: replies match yours in length, stop at 
   globalThis.textReply = null;
 });
 
+test('📱 they answer what you wrote: off-topic replies are caught, unfinished answers are finished, a heart is not an answer to a question', async () => {
+  const { copiedExample, oneTurn } = await import('../netlify/lib/texting.mjs');
+  assert.ok(copiedExample(['was it the parallel parking'], 'how was work') && !copiedExample(['was it the parallel parking'], 'failed my driving test') && !copiedExample(['ok cool'], ''));
+  assert.deepEqual(oneTurn(['what do you think lol?', 'yeah ill be there at 8'], 130, { owes: true }), ['what do you think lol?', 'yeah ill be there at 8'], 'the answer to your question is not cut off'); assert.deepEqual(oneTurn(['what do you think lol?', 'yeah ill be there at 8'], 130), ['what do you think lol?']); assert.deepEqual(oneTurn(['yeah ill be there', 'are you bringing the car?', 'or not'], 130, { owes: true }).length, 2);
+  const { default: chapter } = await import('../netlify/functions/chapter.mjs'), real = globalThis.fetch;
+  try {
+    let replies = [], looks = [], asked = [], checks = [];
+    const out = (content) => new Response(JSON.stringify({ choices: [{ message: { content } }] }), { headers: { 'content-type': 'application/json' } });
+    globalThis.fetch = async (url, opts = {}) => { if (!String(url).includes('chat/completions')) return real(url, opts); const b = JSON.parse(opts.body); if (/You check whether a text message/.test(opts.body)) { checks.push(b); return out(looks.shift() ?? '{"answers":true}'); } asked.push(b); return out(replies.shift() ?? ''); };
+    const go = async (r, l = [], o = {}) => { replies = r; looks = l; asked = []; checks = []; return (await chapter(req('/api/chapter', 'good', { action: 'text', message: 'did you talk to rook about the money?', protagonist: 'Jake', character: { name: 'Chloe Park', textStyle: 'Loose typist.' }, ...o }))).json(); };
+    let j = await go(['the moon looks huge tonight', 'yeah he says friday'], ['{"answers":false,"missed":"the money"}']); assert.deepEqual(j.replies, ['yeah he says friday']); assert.equal(asked.length, 2); assert.match(asked[1].messages[0].content, /didn't answer what Jake wrote \(the money\)/); assert.match(asked[1].model, /glm/);
+    const user = asked[0].messages[1].content; assert.match(user, /has just read this from Jake and is answering it, nothing else:\n"did you talk to rook about the money\?"\n\nWhat Chloe Park types/); assert.match(checks[0].messages[1].content, /Chloe Park replied:\nthe moon looks huge/);
+    j = await go(['yeah he says friday']); assert.equal(asked.length, 1); j = await go(['yeah he says friday'], ['hmm']); assert.deepEqual(j.replies, ['yeah he says friday'], 'no verdict: it stands'); assert.equal(checks.length, 1);
+    j = await go(['ok but was it the parallel parking', 'friday, he promised']); assert.deepEqual(j.replies, ['friday, he promised']); assert.equal(checks.length, 0);
+    j = await go(['[read]', 'friday']); assert.deepEqual(j.replies, ['friday'], 'a question is not left on read'); j = await go(['[react ❤️]', 'friday']); assert.deepEqual(j.replies, ['friday']);
+    j = await go(['[read]'], [], { message: 'night', ending: true }); assert.deepEqual(j.replies, []);
+    await go(['ok both then'], [], { owed: 'can you come at 8?' }); assert.match(asked[0].messages[1].content, /hasn't been answered yet: "can you come at 8\?"/); assert.match(checks[0].messages[1].content, /can you come at 8/);
+  } finally { globalThis.fetch = real; }
+});
+
+test('your words reach the narrator last and whole, above plans, moods and surprises', async () => {
+  const { playersMove } = await import('../netlify/lib/game.mjs');
+  assert.match(playersMove({ mode: 'act', input: '> I say to Mindy, "where were you?"', talkTo: 'Mindy' }), /JUST SAID[^\n]*\nI say to Mindy, "where were you\?"\n[\s\S]*Mindy responds to what was actually said/); assert.match(playersMove({ mode: 'act', input: '> I open the door.' }), /JUST DID/); assert.equal(playersMove({ mode: 'continue' }), ''); assert.equal(playersMove({ mode: 'act', input: '> ' }), '');
+  scripted = 'The door opens.'; calls = [];
+  await readEvents(await turn(req('/api/turn', 'good', { mode: 'act', input: '> I open the red door.', character: { name: 'Jake' }, surpriseChance: 0, event: 'A storm breaks.', chapterPlan: { title: 'T', goal: 'G', climax: 'C', beats: [{ text: 'Rook arrives' }] } })));
+  const m = calls.filter((c) => c.url.includes('chat')).map((c) => JSON.parse(c.opts.body)).find((b) => b.stream).messages.at(-1).content;
+  assert.ok(m.lastIndexOf('I open the red door') > m.indexOf('A storm breaks') && m.lastIndexOf('I open the red door') > m.indexOf('Length:'), 'nothing comes after it'); assert.match(m, /waits for another passage\. \/nothink$/);
+});
+
 test('📱 end to end: a texting profile is made once and sent back; Xialong types; revealing photos are dropped when not allowed; notes come after', async () => {
   const { default: chapter } = await import('../netlify/functions/chapter.mjs');
   globalThis.styleReply = { typist: 'loose', caps: 'none', punctuation: 'almost none', emoji: 'only 💀', length: 'tiny, two or three in a row', samples: ['be there in 5', 'who took my charger'] };
@@ -2263,10 +2292,10 @@ test('📱 end to end: a texting profile is made once and sent back; Xialong typ
   calls = [];
   const j = await (await chapter(req('/api/chapter', 'good', { action: 'text', protagonist: 'Jake', message: 'hey\nu there', later: true, thread: [{ from: 'them', text: 'night' }], character: { name: 'Mindy Lee' } }))).json();
   assert.deepEqual(j.replies, ['who even let u in']); assert.equal(j.photo, undefined); assert.match(j.style, /^Loose typist\. caps: none; .*who took my charger/);
-  assert.deepEqual(calls.filter((c) => c.url.includes('chat/completions')).map((c) => JSON.parse(c.opts.body).model), ['glm-4-6', 'xialong-v1']);
+  assert.deepEqual(calls.filter((c) => c.url.includes('chat/completions')).filter((c) => !/You check whether a text message/.test(c.opts.body)).map((c) => JSON.parse(c.opts.body).model), ['glm-4-6', 'xialong-v1']);
   assert.match(globalThis.textAsked[0].content, /only 💀/); assert.match(globalThis.textAsked[1].content, /Mindy Lee: night\n— later —\nJake: hey\nJake: u there\n/);
   calls = []; await chapter(req('/api/chapter', 'good', { action: 'text', protagonist: 'Jake', message: 'hey', character: { name: 'Mindy Lee', textStyle: j.style } }));
-  assert.equal(calls.filter((c) => c.url.includes('chat/completions')).length, 1); // the profile isn't made again
+  assert.equal(calls.filter((c) => c.url.includes('chat/completions') && !/You check whether a text message/.test(c.opts.body)).length, 1); // the profile isn't made again
   globalThis.notesReply = { moment: 'Jake promised Mindy to meet at the pier.', shift: { trust: 2, bogus: 1 }, you: { Charm: 1 }, plan: { what: 'Jake meets Mindy at the pier', when: '9 tonight' } };
   const n = await (await chapter(req('/api/chapter', 'good', { action: 'textnotes', protagonist: 'Jake', fresh: 2, yourTraits: [{ name: 'Charm', value: 9 }], character: { name: 'Mindy Lee', stats: { trust: 5 } },
     thread: [{ from: 'you', text: 'old' }, { from: 'you', text: 'pier at 9? promise' }, { from: 'them', text: 'k' }] }))).json();
@@ -2288,7 +2317,7 @@ test('📱 a text is a text: no story narration, no leftover thinking marks; the
   const thread = cleanThread([{ from: 'you', text: 'hey', n: 1 }, ...scene.map((text) => ({ from: 'them', text, n: 1 })), { from: 'sys', text: 'Maya · trust +1' }, { from: 'them', text: 'See you in court.</think>', n: 2 }], 'Maya Reyes');
   assert.deepEqual(thread.map((m) => m.text), ['hey', "I'm sorry.", 'Maya · trust +1', 'See you in court.']);
   // the server: a scene comes back → asked again with the other model
-  const models = () => calls.filter((c) => c.url.includes('chat/completions')).map((c) => JSON.parse(c.opts.body).model);
+  const models = () => calls.filter((c) => c.url.includes('chat/completions')).filter((c) => !/You check whether a text message/.test(c.opts.body)).map((c) => JSON.parse(c.opts.body).model);
   const go = async () => (await chapter(req('/api/chapter', 'good', { action: 'text', message: 'are you ok', protagonist: 'Jake', character: { name: 'Maya Reyes', textStyle: 'Loose typist.' } }))).json();
   globalThis.textReply = `${scene.slice(0, 3).join('\n')}\n“I can't go home,” she says.`; calls = [];
   assert.deepEqual((await go()).replies, ["I can't go home"]); assert.deepEqual(models(), ['xialong-v1', 'glm-4-6']); // both slipped: only what was said is kept
@@ -2305,10 +2334,11 @@ test('📱 chats end: goodbyes and "ok" are not answered for ever, questions alw
   assert.deepEqual([...all({ said: 'are you there?', theirs: 'bye' })], ['answer']); assert.deepEqual([...all({ said: '', photo: true })], ['answer']);
   assert.deepEqual([...all({ said: 'i lied to you', theirs: 'k' })], ['answer']); assert.deepEqual([...all({ said: 'ok', theirs: 'pier at 9?' })], ['answer']);
   assert.ok(!all({ said: 'night', theirs: 'night' }).has('answer') && !all({ said: 'night', theirs: 'night' }).has('bye')); assert.ok(all({ said: 'goodnight', theirs: 'im so tired' }).has('bye'));
-  assert.deepEqual([...all({ said: 'ok', theirs: 'see you in court', hostile: true })], ['none']);
+  for (const said of ['yes', 'no', 'ok', 'right', 'k', 'lol']) for (const hostile of [false, true]) assert.deepEqual([...all({ said, theirs: 'come over tonight', hostile })], ['answer'], said); // it means something
+  assert.deepEqual([...all({ said: 'ok', theirs: 'ok cool' })], ['react']); for (const said of ['night', 'ok', 'no', 'im here now', 'leave me alone', '👍', 'x']) for (const theirs of ['', 'night', 'so what', 'ok']) for (const hostile of [false, true]) assert.ok(!all({ said, theirs, hostile }).has('none'), 'nothing you send is just ignored');
   assert.deepEqual([...all({ said: 'i got the job today, starting monday\nlol' , theirs: 'hey' })], ['answer']);
   for (const said of ['it was my boss again', 'my mom called', 'work was hell', 'i made pasta']) assert.deepEqual([...all({ said, theirs: 'who do i need to fight' })], ['answer'], said);
-  assert.ok(!all({ said: 'im home', theirs: 'cool' }).has('none')); assert.ok(all({ said: 'im here now', theirs: 'so what', hostile: true }).has('none'));
+  assert.ok(!all({ said: 'im home', theirs: 'cool' }).has('none')); 
   assert.ok(replyDelay({ pace: 'quick', live: true, rand: () => 1 }) <= 4000); assert.ok(replyDelay({ pace: 'natural', live: true, rand: () => 0.5 }) >= 10000); assert.ok(replyDelay({ pace: 'slow', rand: () => 0 }) >= 300000);
 });
 
