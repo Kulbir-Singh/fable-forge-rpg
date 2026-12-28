@@ -500,7 +500,7 @@ export function buildMessages({ system, history = [], authorsNote, castNote = ''
   const messages = [{ role: 'system', content: system }, ...merged];
   if (scene) messages.push({ role: 'system', content: scene });
   if (plan) messages.push({ role: 'system', content: plan });
-  if (authorsNote || castNote) messages.push({ role: 'system', content: `[Author's note — style and direction: ${[authorsNote ? clip(authorsNote, 1500) : '', castNote ? clip(castNote, 2500) : ''].filter(Boolean).join('\n\n')}]` });
+  if (authorsNote || castNote) messages.push({ role: 'system', content: `[Author's note — style and direction: ${[authorsNote ? clip(authorsNote, 1500) : '', castNote ? clip(castNote, 7600) : ''].filter(Boolean).join('\n\n')}]` });
   messages.push({ role: 'user', content: `${instruction} /nothink` });
   return { messages, trimmed: history.length - kept.length };
 }

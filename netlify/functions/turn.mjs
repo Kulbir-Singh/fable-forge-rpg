@@ -154,7 +154,7 @@ export default async (req) => {
         { names: [b.character?.name, ...lore.map((l) => l.npc).filter(Boolean)].filter(Boolean) })}`)
       + (resumeOf ? `\n\nThe previous passage ran out of room and stopped here: "…${resumeOf.slice(-300)}". Carry on seamlessly from exactly that point — same scene, same moment, no recap and no repeated lines. Wrap it up in at most 1-2 short paragraphs and stop as soon as it's the protagonist's turn to act. Don't start anything new.` : '');
   const { messages, trimmed } = buildMessages({
-    system, history, authorsNote, castNote: typeof b.castNote === 'string' ? b.castNote.slice(0, 2400) : '',
+    system, history, authorsNote, castNote: typeof b.castNote === 'string' ? b.castNote.slice(0, 7500) : '',
     scene: mode === 'dream' ? '' : sceneGuide(sceneState, { cast, protagonist: character.name, heroOutfit: String(character.outfit || '') }).slice(0, 3000), plan: mode === 'dream' ? '' : chapterGuide(b.chapterPlan), instruction,
     budget: Number(env('NOVELAI_CONTEXT_TOKENS', '26000')), reserve: maxTokens,
   });

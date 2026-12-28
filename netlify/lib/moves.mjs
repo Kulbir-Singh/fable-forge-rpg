@@ -7,7 +7,7 @@ import { scrubWords, avoidInstruction, revealing } from '../../public/wordfilter
 const clip = (s, n) => cut(String(s ?? '').replace(/\s+/g, ' ').trim(), n);
 const list = (a, n) => (Array.isArray(a) ? a : []).slice(0, n);
 export const MOVE_KINDS = ['goal', 'people', 'risk', 'side'];
-const ROMANCE = /\b(?:kiss\w*|flirt\w*|seduc\w*|make out|making out|cuddl\w*|undress\w*|strip\w*|naked|nude|sex\w*|intima\w*|make love|in(?:to)? bed with|sleep with|lust\w*|arous\w*|erotic|caress\w*|grop\w*|date night|on a date|love you|in love)\b/i;
+export const ROMANCE = /\b(?:kiss\w*|flirt\w*|seduc\w*|make out|making out|cuddl\w*|undress\w*|strip\w*|naked|nude|sex\w*|intima\w*|make love|in(?:to)? bed with|sleep with|lust\w*|arous\w*|erotic|caress\w*|grop\w*|date night|on a date|love you|in love)\b/i;
 const grown = (b, c) => b.spicy === true && Number(b.protagonistAge ?? 18) >= 18 && Number(c?.age) >= 18;
 
 export function movesRequest(b = {}) {

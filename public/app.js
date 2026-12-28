@@ -4,6 +4,7 @@ import { normalizeImport, summarize, EXAMPLE, fillNames, lenientParse } from './
 import { mountBubbles } from './bubbles.js';
 import { loadAll, insertOnce } from './saving.js';
 import { storySoFar } from './chronicle.js';
+import { PERSONA_FIELDS, PERSONA_KEYS, hasPersona, personaNote, personaNudge, growPersona, secretOut, shrinkPersona } from './persona.js';
 import { CHAPTER_KINDS, goalSince, sameGoal, usedSoFar, withoutChapter } from './arcs.js';
 import { scrubWords, revealing } from './wordfilter.js';
 import { icon, iconify, plainLabel } from './icons.js';
@@ -2200,6 +2201,7 @@ async function saveTurn(turn, playerMsg = null) {
     if (mode !== 'dream') await chapterProgress(done.cast, narr?.id).catch(() => {});
     if (mode !== 'dream') setTimeout(() => whileWriting().then(() => runOffscreen({ force: !!done.scene && narratorCount() - (chronicle()?.offAt || 0) >= 2 })).catch(() => {}), 6000); // the others keep living
     if (mode !== 'dream' && npcs().some(unrated)) setTimeout(() => whileWriting().then(() => rateNpcTraits()).catch(() => {}), 4000); // newcomers get your traits
+    if (mode !== 'dream') setTimeout(() => whileWriting().then(() => deepenCast()).catch(() => {}), 9000); // 🧠 and, one at a time, a personality
     if (mode !== 'dream' && !done.cut) setTimeout(() => maybeChapter().catch(() => {}), 2500);
     if (mode !== 'dream' && !cancelled) autoPicture(narr, done);
     if (mode !== 'dream') { applyWearing(done.cast?.wearing || {}); if (!done.cast) trackUndress(done.narrative, { ...(done.outfits || {}) }); }
@@ -2350,6 +2352,7 @@ async function rewindChapter(msgId) {
   if (last && last.upto === msgId) {
     const rest = chapters.slice(0, -1);
     for (const e of npcs()) if ((e.moments || []).some((x) => x.ch === last.n && x.src !== 'text')) { const { id, ...r } = e; await persistLore({ id, ...r, moments: e.moments.filter((x) => x.ch !== last.n || x.src === 'text') }).catch(() => {}); }
+    for (const e of npcs()) { const p = shrinkPersona(e.persona, last.n); if (p !== e.persona) { const { id, ...r } = e; await persistLore({ id, ...r, persona: p }).catch(() => {}); } } // who they were before it
     await persistLore({ ...ch, chapters: rest, text: chronicleText(rest), plan: untick(last.plan) || null, ...(last.settled ? { ...last.settled, arcs: (ch.arcs || []).slice(0, -1) } : {}) }); // the main goal it settled is open again too
     S.notice = `📖 Chapter ${last.n} is open again (it ended on the passage you undid).`;
     return;
@@ -4267,12 +4270,13 @@ async function planNextChapter({ manual = false, wish = null, mid = false } = {}
     const previous = prevPlan ? { mid, shape: prevPlan.shape || '', finale: !!prevPlan.finale, title: prevPlan.title, goal: prevPlan.goal, climax: prevPlan.climax, climaxed: !!prevPlan.climaxed,
       beats: (prevPlan.beats || []).map((x) => ({ text: fillNames(x.text, S.char.name), done: !!x.done })) } : null;
     const number = mid ? cur.n : chapters.length + 1, since = goalSince(ch?.arcSince, number), over = ch?.arcs?.at(-1), settled = over && over.to === number - 1 ? over.goal : '';
+    const deepest = new Set(npcs().slice(0, 20).filter(hasPersona).sort((a, b) => !!b.present - !!a.present || (b.moments?.length || 0) - (a.moments?.length || 0)).slice(0, 8).map((e) => e.name));
     const res = await aiFetch('/api/chapter', { method: 'POST', headers: authHeaders(), body: JSON.stringify({
       action: 'plan', number, goalAge: ch?.arc ? number - since + 1 : 0, settled, used: usedSoFar(chapters), kinds: chapters.slice(-6).map((c) => c.plan?.shape || ''), notKind: mid ? '' : ch?.plan?.shape || '', protagonist: S.char.name, genre: S.char.genre,
       ...(previous ? { previous } : {}), threads: ch?.threads || [],
       premise: fillNames(S.char.backstory, S.char.name), memory: fillNames(S.char.memory, S.char.name), arc: ch?.arc || '',
       chapters: chapters.map((c) => ({ n: c.n, title: c.title, summary: c.summary })), lastOutcome: chapters.at(-1)?.summary || '',
-      cast: npcs().slice(0, 20).map((l) => ({ name: l.name, summary: fillNames(l.text, S.char.name, l.name).slice(0, 200) })), recent,
+      cast: npcs().slice(0, 20).map((l) => ({ name: l.name, summary: fillNames(l.text, S.char.name, l.name).slice(0, 200), ...(deepest.has(l.name) ? { depth: [personaText(l, { brief: true }), l.persona.hides && !l.persona.out ? `Hides: ${fillNames(l.persona.hides, S.char.name, l.name)}` : ''].filter(Boolean).join(' ') } : {}) })), recent,
       ...(wish ? { wish, racy: spicy() } : {}) }) });
     const j = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(j.error || `Error ${res.status}`);
@@ -4324,6 +4328,7 @@ async function writeChapter({ manual = false } = {}) {
     }
     S.notice = settles ? `🏁 Chapter ${next.length}: “${next.at(-1).title}” settled the main goal. A new one grows out of how it ended.` : `📖 Chapter ${next.length}: “${next.at(-1).title}” added to the Chronicle.`;
     achieve('chapter');
+    setTimeout(() => growCast(next.length, next.at(-1), j.moments || []).catch(() => {}), 2500); // 🧠 big moments leave a mark
     autoMemory(); // in the background: Memory catches up with the chapter that just closed
     if (settings.chapters) setTimeout(() => planNextChapter().catch(() => {}), 500); // therefore… the next chapter grows out of this one
     setTimeout(() => companionSpeak('chapter', '', { chapter: next.length }), 1500); // ✦ Judgement Day
@@ -4412,7 +4417,10 @@ function chronicleCard() {
       h('p', { class: 'small' }, c.summary),
       h('button', { class: 'ghost small', onclick: async () => {
         const rest = chapters.filter((x) => x !== c).map((x, i) => ({ ...x, n: i + 1 }));
-        try { await persistLore({ ...ch, chapters: rest, text: chronicleText(rest), ...withoutChapter(ch, c.n) }); draw(); } catch (e) { fail(e); }
+        try { await persistLore({ ...ch, chapters: rest, text: chronicleText(rest), ...withoutChapter(ch, c.n) });
+          const down = (n) => (n > c.n ? n - 1 : n === c.n ? 0 : n);
+          for (const e of npcs()) if (e.persona?.grown?.length || e.persona?.outAt) { const { id, ...r } = e; await persistLore({ id, ...r, persona: { ...e.persona, grown: (e.persona.grown || []).map((g) => ({ ...g, ch: down(g.ch) })), ...(e.persona.outAt ? { outAt: down(e.persona.outAt) } : {}) } }).catch(() => {}); }
+          draw(); } catch (e) { fail(e); }
       } }, '✕ Remove this chapter'))),
     settings.chapters ? null : h('button', { class: 'ghost', disabled: chapterBusy || !left, onclick: () => writeChapter({ manual: true }) }, chapterBusy ? '📖 Writing…' : '✍ Close a chapter now'));
 }
@@ -4783,7 +4791,7 @@ async function runOffscreen({ force = false } = {}) {
       chapterGoal: ch.plan?.goal || '', where: [st.place, st.time].filter(Boolean).join(', '), noContact,
       chapters: (ch.chapters || []).slice(-3).map((c) => `${c.title}: ${c.summary}`).join('\n'),
       recent: S.messages.filter((m) => m.role === 'narrator' && m.text).slice(-2).map((m) => fillNames(m.text, S.char.name)).join('\n\n'),
-      characters: picks.map((e) => ({ name: e.name, about: firstSentences(fillNames(e.text, S.char.name, e.name), 3), agenda: e.agenda || '', textStyle: e.textStyle || '',
+      characters: picks.map((e) => ({ name: e.name, about: firstSentences(fillNames(e.text, S.char.name, e.name), 3), agenda: e.agenda || '', textStyle: e.textStyle || '', ...(hasPersona(e) ? { depth: personaText(e) } : {}),
         feelings: Object.entries(npcStats(e) || {}).filter(([, v]) => v >= 7 || v <= 2).map(([k, v]) => `${v >= 7 ? 'high' : 'little'} ${k.replace(/_/g, ' ')}`).join(', '),
         lately: (e.offlog || []).map((x) => x.did) })) }) });
     const j = await res.json().catch(() => ({}));
@@ -5031,7 +5039,7 @@ function textBody(fresh, extra = {}, skip = null) {
       thread: list.map((m, i) => (m.unsent ? { from: 'them', unsent: m.unsent, ...(gap(m, i) ? { later: true } : {}) }
         : { ...(gap(m, i) ? { later: true } : {}), from: m.from, text: [m.photo ? `[sent a photo: ${m.photo}]` : m.voice ? `[voice message] ${m.voice}` : '', m.text || ''].filter(Boolean).join(' '), ...(m.react ? { react: m.react } : {}) })),
       character: { name: fresh.name, about: firstSentences(fillNames(fresh.text, S.char.name, fresh.name), 4), note: fresh.note ? fillNames(fresh.note, S.char.name, fresh.name) : '',
-        speech: fresh.speech ? fillNames(fresh.speech, S.char.name, fresh.name).slice(0, 600) : '',
+        speech: fresh.speech ? fillNames(fresh.speech, S.char.name, fresh.name).slice(0, 600) : '', ...(hasPersona(fresh) ? { depth: personaText(fresh) } : {}),
         age: fresh.age || '', ...(ownStyle(fresh) ? { textStyle: ownStyle(fresh) } : fresh.textStyle && fresh.textStyleV === 2 ? { textStyleWas: fresh.textStyle } : {}),
         ...(fresh.textMood && narratorCount() - (fresh.textMood.n ?? 0) <= 8 ? { mood: fresh.textMood.t } : {}),
         feelings: Object.entries(npcStats(fresh) || {}).filter(([, v]) => v >= 7 || v <= 2).map(([k, v]) => `${v >= 7 ? 'high' : 'little'} ${k.replace(/_/g, ' ')}`).join(', '),
@@ -6103,19 +6111,109 @@ function forwardness(e) {
 function castNote(extra = []) {
   if (!castNoteOn() || !S.char) return '';
   const names = new Set([...npcs().filter((e) => e.present).map((e) => e.name), ...extra.filter(Boolean)]);
-  const people = npcs().filter((e) => names.has(e.name)).slice(0, 6);
-  const lines = people.map((e) => {
+  const first = new Set(extra.filter(Boolean)), people = npcs().filter((e) => names.has(e.name)).sort((a, b) => first.has(b.name) - first.has(a.name)).slice(0, 6);
+  // everyone's whole personality when it fits; in a crowd, the last ones get the heart of theirs
+  const write = (full) => people.map((e, i) => {
+    const deep = hasPersona(e) ? `\n  ${personaText(e, { brief: i >= full })}` : '';
     const about = firstSentences(fillNames(e.text, S.char.name, e.name));
     const traits = S.traits.length && e.traits ? notableTraits(npcTraits(e)) : '';
     const voice = String(e.speech || '').split(/\n+/).map((x) => x.trim()).filter(Boolean).slice(0, 2).map((x) => fillNames(x, S.char.name, e.name)).join(' / ');
     const fw = forwardness(e);
-    if (e.note) return `- ${e.name}: ${fillNames(e.note, S.char.name, e.name).replace(/\s*\n\s*/g, ' ')}${traits ? `\n  Their traits right now (these change over time): ${traits}.` : ''}${fw ? `\n ${fw}` : ''}`;
-    return `- ${e.name}: ${about}${traits ? ` Traits that should show in what they say and do: ${traits}.` : ''}${voice ? ` How they talk: ${voice}` : ''}${fw}`;
+    if (e.note) return `- ${e.name}: ${fillNames(e.note, S.char.name, e.name).replace(/\s*\n\s*/g, ' ')}${traits ? `\n  Their traits right now (these change over time): ${traits}.` : ''}${deep}${fw ? `\n ${fw}` : ''}`;
+    return `- ${e.name}: ${about}${traits ? ` Traits that should show in what they say and do: ${traits}.` : ''}${voice ? ` How they talk: ${voice}` : ''}${deep}${fw}`;
   });
+  let full = people.length, lines = write(full); while (full > 0 && lines.join('\n').length > 5400) lines = write(--full);
+  const deep = people.some(hasPersona), nudge = deep && !S.moment ? personaNudge(people, narratorCount()) : '';
   const mine = S.traits.length ? notableTraits(Object.fromEntries(S.traits.map((t) => [t.name, t.value]))) : '';
   if (!lines.length && !mine) return '';
-  return [lines.length ? `Play the characters in this scene true to who they are — their dialogue, word choice, rhythm and behaviour come from this:\n${lines.join('\n')}\nEach keeps a distinct voice; high and low traits shape how they act and speak (a cunning one deflects and hints, a shy one hesitates, a bold one interrupts).\nMake them feel like real people: they talk the way people actually talk (contractions, half-finished sentences, interrupting, changing the subject, slang that fits them), say less than they feel and let subtext carry it, react to exactly what was just said or done, have their own wants and moods that don't revolve around the protagonist, and are allowed to be petty, wrong, funny, rude or contradictory. No speeches, no explaining their feelings outright, no everyone-agrees-politely.${flirtyNow() ? ' The mood right now is flirty: let the attraction show in what they say — the adults who are into the protagonist get bolder and more suggestive than they would otherwise.' : ''}` : '',
+  return [lines.length ? `Play the characters in this scene true to who they are — their dialogue, word choice, rhythm and behaviour come from this:\n${lines.join('\n')}\nEach keeps a distinct voice; high and low traits shape how they act and speak (a cunning one deflects and hints, a shy one hesitates, a bold one interrupts).\nMake them feel like real people: they talk the way people actually talk (contractions, half-finished sentences, interrupting, changing the subject, slang that fits them), say less than they feel and let subtext carry it, react to exactly what was just said or done, have their own wants and moods that don't revolve around the protagonist, and are allowed to be petty, wrong, funny, rude or contradictory. No speeches, no explaining their feelings outright, no everyone-agrees-politely.${deep ? `\nNobody is one note. Play the side of them this moment calls for (relaxed, under pressure, hurt, with someone they trust), and when they have been the same way for a few passages, let another side through. What they want, fear and hide steers what they do; it is never stated, listed or explained, and a secret only comes out when the story has earned it.${nudge ? ` ${nudge}` : ''}` : ''}${flirtyNow() ? ' The mood right now is flirty: let the attraction show in what they say — the adults who are into the protagonist get bolder and more suggestive than they would otherwise.' : ''}` : '',
     mine ? `The protagonist (${S.char.name}): ${mine}. Let these colour how their actions come across and how others read them — never decide for them.` : ''].filter(Boolean).join('\n');
+}
+
+// ---------- 🧠 who they are underneath ----------
+// Built from their traits and story: what they want, fear, hide, and how they are when relaxed, cornered, hurt or trusted.
+const personaText = (e, o) => fillNames(personaNote(e.persona, o), S.char.name, e.name);
+const depthBusy = new Set(), depthTried = new Map(); // by story and name
+const depthKey = (e) => `${S.char?.id}|${e.name}`;
+const traitGap = (e) => { const seen = e.persona?.seen || {}; return Object.entries(npcTraits(e)).map(([k, v]) => [k, k in seen ? v - seen[k] : 0]).filter(([, d]) => Math.abs(d) >= 3); };
+async function buildPersona(e, { manual = false } = {}) {
+  const key = depthKey(e), charId = S.char.id, name = e.name; if (depthBusy.has(key)) return false;
+  depthBusy.add(key); if (manual) draw();
+  try {
+    if (S.traits.length && unrated(e)) { while (rating) await sleep(300); await rateNpcTraits([npcs().find((x) => x.name === name) || e]); }
+    if (S.char?.id !== charId) return false;
+    const cur = npcs().find((x) => x.name === name); if (!cur) return false;
+    const mine = cur.persona?.mine || [], firstName = name.split(/\s+/)[0], ch = chronicle(), tr = npcTraits(cur);
+    const res = await aiFetch('/api/profile', { method: 'POST', headers: authHeaders(), body: JSON.stringify({ action: 'depth', genre: S.char.genre, protagonist: S.char.name, adult: isAdult(cur),
+      keep: Object.fromEntries(mine.map((k) => [k, fillNames(cur.persona[k], S.char.name, name)])),
+      character: { name, about: fillNames(cur.text || '', S.char.name, name), age: cur.age || '', note: fillNames(cur.note || '', S.char.name, name), agenda: fillNames(cur.agenda || '', S.char.name, name),
+        speech: String(cur.speech || '').split(/\n+/).filter(Boolean).slice(0, 4).map((x) => fillNames(x, S.char.name, name)).join(' / '),
+        traits: S.traits.map((t) => ({ name: t.name, description: t.description, value: tr[t.name] })),
+        feelings: Object.entries(npcStats(cur) || {}).filter(([, v]) => v >= 7 || v <= 2).map(([k, v]) => `${v >= 7 ? 'high' : 'little'} ${k.replace(/_/g, ' ')}`).join(', '),
+        moments: (cur.moments || []).map((m) => fillNames(m.text, S.char.name, name)), lately: (cur.offlog || []).map((x) => fillNames(x.did, S.char.name, name)) },
+      others: npcs().filter((x) => x.name !== name).sort((a, b) => hasPersona(b) - hasPersona(a) || !!b.present - !!a.present).slice(0, 12)
+        .map((x) => ({ name: x.name, core: x.persona?.core || '', clash: x.persona?.clash || '', about: firstSentences(fillNames(x.text, S.char.name, x.name)) })),
+      chapters: (ch?.chapters || []).slice(-4).map((c) => `${c.title}: ${fillNames(c.summary || '', S.char.name)}`).join(' '),
+      recent: S.messages.filter((m) => m.role === 'narrator' && m.text && fillNames(m.text, S.char.name).includes(firstName)).slice(-3).map((m) => fillNames(m.text, S.char.name)) }) });
+    const j = await res.json().catch(() => ({}));
+    if (!res.ok || !j.persona) throw new Error(j.error || `Error ${res.status}`);
+    if (S.char?.id !== charId) return false;
+    const now = npcs().find((x) => x.name === name); if (!now) return false;
+    const kept = now.persona?.mine || [], { id, ...rest } = now; // what you wrote stays, also if you wrote it meanwhile
+    await persistLore({ id, ...rest, persona: { ...j.persona, ...Object.fromEntries(kept.map((k) => [k, now.persona[k]])), ...(kept.length ? { mine: kept } : {}), ...(kept.includes('hides') && now.persona.out ? { out: true } : {}), grown: [], seen: npcTraits(now) } });
+    depthTried.delete(key);
+    if (manual) S.notice = `🧠 ${firstName} has a personality now. It shows from the next passage on.`;
+    return true;
+  } catch (err) {
+    depthTried.set(key, (depthTried.get(key) || 0) + 1); console.error(err);
+    if (manual) S.error = `Couldn’t work out ${name}: ${err.message}`;
+    return false;
+  } finally { depthBusy.delete(key); if (manual || S.sheet?.type === 'npc') draw(); }
+}
+// by itself, one person per passage: whoever is in the scene first, then the ones who matter most
+async function deepenCast() {
+  if (!S.char || depthBusy.size || !castNoteOn()) return;
+  const weight = (e) => (e.present ? 100 : 0) + (e.moments?.length || 0) * 3 + (e.texts?.length ? 5 : 0) + (e.agenda ? 2 : 0);
+  const e = npcs().filter((x) => !hasPersona(x) && (depthTried.get(depthKey(x)) || 0) < 2).sort((a, b) => weight(b) - weight(a))[0];
+  if (e) await buildPersona(e);
+}
+// A chapter has closed: did it change anyone? Only people something happened to, at most one thing each, usually nothing.
+async function growCast(n, closed, moments = []) {
+  const charId = S.char.id, still = () => S.char?.id === charId && chronicle()?.chapters?.some((c) => c.n === n && c.upto === closed.upto);
+  const named = new Set(moments.map((m) => m.name));
+  const list = npcs().filter((e) => hasPersona(e) && (named.has(e.name) || traitGap(e).length)).sort((a, b) => named.has(b.name) - named.has(a.name)).slice(0, 3);
+  for (const { name } of list) {
+    await whileWriting(); if (!still()) return;
+    const e = npcs().find((x) => x.name === name); if (!hasPersona(e)) continue;
+    try {
+      const persona = Object.fromEntries(PERSONA_KEYS.filter((k) => e.persona[k]).map((k) => [k, fillNames(e.persona[k], S.char.name, name)]));
+      const res = await aiFetch('/api/profile', { method: 'POST', headers: authHeaders(), body: JSON.stringify({ action: 'grow', protagonist: S.char.name, adult: isAdult(e), character: { name }, persona: { ...persona, grown: e.persona.grown || [] },
+        drift: traitGap(e).map(([k, d]) => `${k} ${d > 0 ? '+' : ''}${d}`).join(', '), chapter: `${closed.title}: ${fillNames(closed.summary || '', S.char.name)}`, moments: moments.filter((m) => m.name === name).map((m) => m.text) }) });
+      const j = await res.json().catch(() => ({})); if (!res.ok || !still()) continue;
+      const cur = npcs().find((x) => x.name === name); if (!hasPersona(cur)) continue;
+      let p = j.secretOut ? secretOut(cur.persona, n) : cur.persona; const before = p.grown?.length || 0;
+      p = growPersona(p, j, n); const grew = (p.grown?.length || 0) > before || p.grown?.at(-1)?.ch === n;
+      const { id, ...rest } = cur; await persistLore({ id, ...rest, persona: { ...p, seen: npcTraits(cur) } });
+      if (grew) S.notice = `🧠 ${name.split(/\s+/)[0]} has changed${p.grown.at(-1).why ? `: ${p.grown.at(-1).why}` : ''}.`;
+    } catch (err) { console.error(err); }
+  }
+  if (S.char?.id === charId) draw();
+}
+function personaSection(e) {
+  const p = e.persona, has = hasPersona(e), busy = depthBusy.has(depthKey(e)), editing = S.sheet?.editPersona, first = e.name.split(/\s+/)[0];
+  const save = async (k, v) => {
+    const cur = npcs().find((x) => x.id === e.id); if (!cur) return;
+    const { id, ...rest } = cur, mine = new Set(cur.persona?.mine || []); if (v) mine.add(k); else mine.delete(k); // emptied: left open for the next time it's built
+    try { await persistLore({ id, ...rest, persona: { ...(cur.persona || {}), [k]: v, ...(k === 'hides' ? { out: false } : {}), mine: [...mine] } }); S.notice = 'Saved.'; syncToast(); } catch (err) { fail(err); }
+  };
+  const build = h('button', { class: 'ghost small', disabled: busy, onclick: () => buildPersona(e, { manual: true }) }, busy ? '🧠 Working them out…' : has ? '↻ Start over from their traits' : `✦ Build ${first}’s personality from their traits`);
+  return [h('h3', {}, '🧠 Who they are'),
+    editing ? PERSONA_FIELDS.map(([k, label, what]) => h('label', { class: 'small block persona-edit' }, label, h('textarea', { id: `pers_${k}`, rows: 2, maxlength: 300, value: p?.[k] || '', placeholder: `${what[0].toUpperCase()}${what.slice(1)}`, onchange: (ev) => save(k, ev.target.value.replace(/\s+/g, ' ').trim().slice(0, 300)) })))
+      : has ? h('div', { class: 'persona' }, PERSONA_FIELDS.filter(([k]) => p[k]).map(([k, label]) => h('p', { class: 'small' }, h('strong', {}, `${k === 'hides' && p.out ? 'Used to hide' : label}: `), fillNames(p[k], S.char.name, e.name))))
+        : h('p', { class: 'muted small' }, `What ${first} wants, fears and hides, and how they are when relaxed, cornered or hurt. It’s worked out by itself as you play, or right now:`),
+    !editing && p?.grown?.length ? h('details', { class: 'small' }, h('summary', {}, `How ${first} has changed (${p.grown.length})`), h('ul', { class: 'muted' }, ...[...p.grown].reverse().map((g) => h('li', {}, `Chapter ${g.ch}${g.why ? `: ${g.why}` : ''}.`, g.was ? ` ${PERSONA_FIELDS.find(([k]) => k === g.field)?.[1]} was: ${g.was}` : '')))) : null,
+    h('div', { class: 'row' }, h('button', { class: 'ghost small', onclick: () => { S.sheet.editPersona = !editing; draw(); } }, editing ? '✓ Done' : has ? '✎ Edit' : '✎ Write it myself'), editing ? null : build),
+    has && !editing ? h('p', { class: 'muted small' }, 'Starting over keeps anything you wrote yourself.') : null];
 }
 
 // ✦ One character's own author's note, from their traits, what they're like and how they talk.
@@ -6246,6 +6344,7 @@ function npcCard(name) {
           h('button', { class: 'ghost', disabled: !!S.painting, onclick: () => askSelfie(name) }, S.painting === `selfie:${name}` ? '📸 Taking it…' : '📸 Ask for a selfie'),
           h('button', { class: 'ghost', disabled: !!S.painting, onclick: () => paintNpc(e) }, e.portrait ? '↻ New portrait' : '🎨 Portrait')))),
     figureRow(e.figure, async (v) => { const { id, ...rest } = e; try { await persistLore({ id, ...rest, figure: v || undefined }); S.notice = v ? `👙 ${name.split(/\s+/)[0]}: ${v} in pictures.` : '👙 Follows the description.'; draw(); } catch (err) { fail(err); } }, isAdult(e)),
+    personaSection(e),
     h('h3', {}, 'Traits'),
     S.traits.length ? statBars(npcTraits(e), async (k, d) => { const { id, ...rest } = e; const cur = npcTraits(e);
       try { await persistLore({ id, ...rest, traits: { ...cur, [k]: Math.max(0, Math.min(20, cur[k] + d)) } }); draw(); } catch (err) { fail(err); } }, Object.fromEntries(Object.entries(trend).filter(([k]) => k.startsWith('✦')).map(([k, v]) => [k.slice(2), v])), 20)
@@ -6419,6 +6518,7 @@ function drawWorld() {
       castNoteOn() ? [
         h('p', { class: 'muted small' }, 'Sent only while they’re in the scene. Edit a note and tap outside the box to save it.'),
         npcs().some((e) => !e.note) ? h('button', { class: 'ghost small', disabled: !!S.writingNotes?.size, onclick: async () => { for (const e of npcs().filter((x) => !x.note)) await writeCharacterNote(e); } }, `✦ Write notes for everyone without one (${npcs().filter((e) => !e.note).length})`) : null,
+        npcs().some((e) => !hasPersona(e)) ? h('button', { class: 'ghost small', disabled: !!depthBusy.size, onclick: async () => { const id = S.char.id; for (const { name } of npcs().filter((x) => !hasPersona(x))) { const e = S.char?.id === id && npcs().find((x) => x.name === name); if (!e) return; await buildPersona(e, { manual: true }); } } }, depthBusy.size ? '🧠 Working them out…' : `🧠 Build personalities for everyone without one (${npcs().filter((e) => !hasPersona(e)).length})`) : null,
         ...[...npcs()].sort((a, b) => (b.present ? 1 : 0) - (a.present ? 1 : 0)).map(characterNoteBox),
         castNote() ? h('details', {}, h('summary', { class: 'muted small' }, 'What the narrator gets right now'), h('pre', { class: 'notepre' }, castNote())) : null] : null) : null,
     fold('w_mem', 'card sect', '🧠 Memory', false,

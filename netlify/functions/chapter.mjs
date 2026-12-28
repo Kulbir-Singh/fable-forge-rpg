@@ -51,7 +51,8 @@ export function cleanPlan(j = {}, { number = 1, wish = '', finale = false } = {}
 async function planChapter(b) {
   const you = clip(b.protagonist, 60) || 'the protagonist';
   const number = Number(b.number) || 1;
-  const cast = (Array.isArray(b.cast) ? b.cast : []).slice(0, 20).map((c) => typeof c === 'string' ? clip(c, 60) : `${clip(c?.name, 60)}${c?.summary ? ` — ${clip(c.summary, 160)}` : ''}`).filter(Boolean);
+  const cast = (Array.isArray(b.cast) ? b.cast : []).slice(0, 20).map((c) => typeof c === 'string' ? clip(c, 60) : `${clip(c?.name, 60)}${c?.summary ? ` — ${clip(c.summary, 160)}` : ''}${c?.depth ? ` (${clip(c.depth, 420)})` : ''}`).filter(Boolean);
+  const deep = (Array.isArray(b.cast) ? b.cast : []).some((c) => c?.depth);
   const chapters = (Array.isArray(b.chapters) ? b.chapters : []).slice(-8).map((c, i) => `${c?.n || i + 1}. ${clip(c?.title, 80)} — ${clip(c?.summary, 500)}`);
   const recent = (Array.isArray(b.recent) ? b.recent : []).slice(-6).map((p) => clip(p, 1500)).join('\n\n');
   const wish = clip(String(b.wish || '').trim(), 600);
@@ -86,7 +87,7 @@ async function planChapter(b) {
     system: `You plan the next chapter of a long interactive story, like a novelist plotting their next mini-arc. The protagonist is ${you} (the player controls them; written as "you").\n` +
       'How good pacing works: a story is many small arcs inside one big one. Each chapter is its own mini-arc with a beginning, rising tension and a mini-climax — and every chapter is a step on the road to the story\'s MAIN GOAL: it moves the main goal forward, or makes it harder, costlier or more personal. No filler chapters, no side trips that lead nowhere.\n' +
       'FIRST REFLECT on what actually happened. The story is what happened in play, not what was planned: compare the old plan with the real events. Where the player went somewhere else, that IS the story now — never snap back to the old plan or pretend it happened. Instead, bend the road: find how what really happened connects to the main goal (a new route to it, a new obstacle, a price to pay, an ally or enemy made) and plan from there. If the story has truly changed direction, update the main goal in "arc".\n' +
-      'The events must follow from each other and from how things stand: every event happens BECAUSE OF what came before ("therefore…", "because of this…"), never at random.\n' + kindRule + waveRule + goalRule + freshRule +
+      'The events must follow from each other and from how things stand: every event happens BECAUSE OF what came before ("therefore…", "because of this…"), never at random.\n' + kindRule + waveRule + goalRule + freshRule + (deep ? 'The characters are given with what they want, fear and hide. Let that drive the chapter: conflicts come from two people wanting things that cannot both happen, from a fear being touched or a flaw doing damage, and the twist can be something someone hides starting to show. At most one hidden thing comes out per chapter, and only when it has been earned.\n' : '') +
       'Never dull: every chapter needs (1) a real CONFLICT between people — clashing wants, jealousy, a rival, a secret coming out, a betrayal, a hard choice between two people — and (2) a TWIST the player won\'t see coming: a reveal, a reversal, someone not being who they seemed, a plan going wrong. The twist must be fair — set up by earlier details or an open thread, never random, never a cliché.\n' +
       'Pay off the past: advance or resolve at least one open thread (a promise, secret, mystery, debt, rivalry) and plant at most one new one.\n' +
       'The player decides what the protagonist does, so plan SITUATIONS and PRESSURES (what other characters want and do, what the world throws at them, what is revealed), never the protagonist\'s choices, and leave the outcome of the climax open — it is decided in play.\n' +
@@ -137,7 +138,7 @@ export function cleanOffscreen(j, names = [], { allowContact = true } = {}) {
 async function offscreen(b) {
   const you = clip(b.protagonist, 60) || 'the protagonist';
   const people = (Array.isArray(b.characters) ? b.characters : []).slice(0, 5).map((c) => ({
-    name: clip(c?.name, 60), about: clip(c?.about, 500), goal: clip(c?.agenda, 200), feelings: clip(c?.feelings, 160), types: clip(c?.textStyle, 500),
+    name: clip(c?.name, 60), about: clip(c?.about, 500), goal: clip(c?.agenda, 200), feelings: clip(c?.feelings, 160), types: clip(c?.textStyle, 500), depth: clip(c?.depth, 900),
     lately: (Array.isArray(c?.lately) ? c.lately : []).slice(-3).map((x) => clip(x, 200)) })).filter((c) => c.name);
   if (!people.length) return { value: { characters: [] } };
   return naiJson({ tag: 'offscreen', maxTokens: 1100, temperature: 0.85, parse: looseJson,
@@ -149,7 +150,7 @@ async function offscreen(b) {
     user: `Story: ${clip(b.genre, 100) || 'drama'}\n${b.chapterGoal ? `The protagonist is currently trying to: ${clip(b.chapterGoal, 240)}\n` : ''}` +
       `${b.where ? `Where the protagonist is now: ${clip(b.where, 300)}\n` : ''}${b.recent ? `What just happened: ${clip(b.recent, 1200)}\n` : ''}` +
       `${b.chapters ? `The story so far: ${clip(b.chapters, 1200)}\n` : ''}\nCharacters elsewhere:\n` +
-      people.map((c) => `- ${c.name}: ${c.about || '(little known)'}${c.goal ? ` | wants: ${c.goal}` : ''}${c.feelings ? ` | toward ${you}: ${c.feelings}` : ''}${c.lately.length ? ` | lately: ${c.lately.join('; ')}` : ''}${c.types ? ` | texts like this: ${c.types}` : ''}`).join('\n') +
+      people.map((c) => `- ${c.name}: ${c.about || '(little known)'}${c.goal ? ` | wants: ${c.goal}` : ''}${c.feelings ? ` | toward ${you}: ${c.feelings}` : ''}${c.lately.length ? ` | lately: ${c.lately.join('; ')}` : ''}${c.types ? ` | texts like this: ${c.types}` : ''}${c.depth ? ` | who they are underneath: ${c.depth}` : ''}`).join('\n') +
       `\n\n${b.noContact ? 'Nobody reaches out this time. ' : ''}JSON: /nothink` });
 }
 
@@ -231,7 +232,7 @@ async function texting(b) {
   // how they type is worked out once (from who they are) and kept from then on
   let style = clip(c.textStyle, STYLE_MAX), fresh = '';
   if (!style) {
-    const sp = stylePrompt({ name, about: clip(c.about, 900), speech: clip(c.speech, 500), traits: traits.map(([k, v]) => `${clip(k, 30)} ${v}`).join(', '), age: clip(String(c.age || ''), 4), genre: clip(b.genre, 60),
+    const sp = stylePrompt({ name, about: [clip(c.about, 900), clip(c.depth, 900)].filter(Boolean).join(' '), speech: clip(c.speech, 500), traits: traits.map(([k, v]) => `${clip(k, 30)} ${v}`).join(', '), age: clip(String(c.age || ''), 4), genre: clip(b.genre, 60),
       others: Array.isArray(b.others) ? b.others : [], was: clip(c.textStyleWas, 900) });
     const r = await naiJson({ ...sp, tag: 'text-style', maxTokens: 1100, temperature: 0.9, parse: looseJson });
     style = fresh = cleanStyle(r.value);
@@ -256,7 +257,7 @@ async function texting(b) {
         : `\n\n${name} texts ${you} FIRST, unprompted — it's ${clip(b.when, 40) || 'late at night'} and ${you} is on their mind. A callback to something between them, a "u up?", a tease, a confession, a question, or a photo. ` +
           (b.adult ? `How bold they are follows their desire for ${you} (${Math.max(0, Math.min(100, Math.round(Number(b.desire) || 0)))}/100) and who they are: low = a small check-in, middle = flirting, high = openly wanting ${you}, maybe a revealing photo; never past their limits. ` : 'Keep it friendly and non-romantic. ')) : ''),
     user: `Who ${name} is: ${clip(c.about, 900) || '(little known)'}` +
-      `${c.note ? `\nHow to play them: ${clip(c.note, 700)}` : ''}${c.speech ? `\nHow they talk: ${clip(c.speech, 600)}` : ''}` +
+      `${c.depth ? `\nWho they are underneath (it colours what they pick up on, dodge and joke about; never spelled out in a text): ${clip(c.depth, 1700)}` : ''}${c.note ? `\nHow to play them: ${clip(c.note, 700)}` : ''}${c.speech ? `\nHow they talk: ${clip(c.speech, 600)}` : ''}` +
       `${c.feelings ? `\nToward ${you}: ${clip(c.feelings, 200)}` : ''}` +
       `${stats.length ? `\nHow they feel about ${you} right now (0-10): ${stats.map(([k, v]) => `${clip(k, 30).replace(/_/g, ' ')} ${Math.max(0, Math.min(10, Number(v)))}`).join(', ')}` : ''}` +
       `${traits.length ? `\nTheir traits (0-20, 10 = ordinary — write them true to these): ${traits.map(([k, v]) => `${clip(k, 30)} ${Math.max(0, Math.min(20, Number(v) || 10))}`).join(', ')}` : ''}` +

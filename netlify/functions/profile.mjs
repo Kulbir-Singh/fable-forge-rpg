@@ -2,6 +2,7 @@
 // starting stats, a few sample lines, and an age only if the idea makes it clear.
 import { cut } from '../../public/emoji.js';
 import { json, verifyUser, naiJson, looseJson, env } from '../lib/common.mjs';
+import { depthRequest, cleanPersona, growRequest, cleanGrowth } from '../lib/persona.mjs';
 
 const clip = (s, n) => cut(s, n);
 export function cleanProfile(j = {}) {
@@ -94,6 +95,17 @@ export default async (req) => {
   const b = await req.json().catch(() => ({}));
   if (b.action === 'rate') return rate(b);
   if (b.action === 'note') return note(b);
+  // 🧠 who they are underneath, built from their traits; and whether a chapter changed it
+  if (b.action === 'depth') {
+    if (!clip(b.character?.name, 60).trim()) return json({ error: 'Which character?' }, 400);
+    const r = await naiJson({ tag: 'depth', maxTokens: 1700, temperature: 0.9, parse: (t) => cleanPersona(looseJson(t), { adult: !!b.adult }), ...depthRequest(b) });
+    return r.value ? json({ persona: r.value }) : json({ error: r.error && r.error !== 'garbled' ? r.error : 'Their personality came back garbled. Try again.' }, 502);
+  }
+  if (b.action === 'grow') {
+    if (!clip(b.character?.name, 60).trim() || !b.persona || !String(b.chapter || '').trim()) return json({ error: 'Nothing to go on.' }, 400);
+    const r = await naiJson({ tag: 'grow', maxTokens: 500, temperature: 0.5, parse: (t) => cleanGrowth(looseJson(t), { adult: !!b.adult }), ...growRequest(b) });
+    return r.value ? json(r.value) : json({ error: r.error || 'garbled' }, 502);
+  }
   const name = clip(b.name, 80).trim();
   if (!name) return json({ error: 'Give the character a name first.' }, 400);
   const cast = (Array.isArray(b.cast) ? b.cast : []).slice(0, 12).map((c) => `- ${clip(c.name, 60)}: ${clip(c.summary, 160)}`).join('\n');

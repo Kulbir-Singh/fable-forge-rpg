@@ -2147,6 +2147,29 @@ test('📱 the writer just types: plain lines become bubbles, tags become touche
   assert.equal(cleanStyle({}), '');
 });
 
+test('🧠 personalities: worked out on the server, and used by the narrator, texts, plans and off-screen lives', async () => {
+  const { default: profile } = await import('../netlify/functions/profile.mjs'), { default: chapter } = await import('../netlify/functions/chapter.mjs'), { PERSONA_KEYS } = await import('../public/persona.js'), real = globalThis.fetch;
+  const P = Object.fromEntries(PERSONA_KEYS.map((k) => [k, `The ${k} sentence goes here`]));
+  try {
+    let replies = [], asked = [];
+    globalThis.fetch = async (url, opts = {}) => { if (!String(url).includes('chat/completions')) return real(url, opts); asked.push(JSON.parse(opts.body)); return new Response(JSON.stringify({ choices: [{ message: { content: replies.shift() ?? '' } }] }), { headers: { 'content-type': 'application/json' } }); };
+    const go = async (fn, path, body, ...r) => { replies = r; asked = []; const res = await fn(req(path, 'good', body)); return [res.status, await res.json()]; };
+    let [st, j] = await go(profile, '/api/profile', { action: 'depth', character: { name: 'Mindy Lee' } }, 'hmm', JSON.stringify(P)); assert.equal(st, 200); assert.deepEqual(j.persona, P); assert.equal(asked.length, 2, 'asked again when garbled');
+    [st] = await go(profile, '/api/profile', { action: 'depth', character: {} }); assert.equal(st, 400);
+    [st, j] = await go(profile, '/api/profile', { action: 'depth', character: { name: 'M' } }, 'x', 'x'); assert.equal(st, 502); assert.match(j.error, /garbled/);
+    [st, j] = await go(profile, '/api/profile', { action: 'grow', character: { name: 'M' }, persona: P, chapter: 'He left.' }, '{"changed":true,"field":"fear","now":"Being left behind again","why":"He left"}'); assert.equal(j.field, 'fear');
+    [st] = await go(profile, '/api/profile', { action: 'grow', character: { name: 'M' }, persona: P }); assert.equal(st, 400);
+    await go(chapter, '/api/chapter', { action: 'text', message: 'hey', protagonist: 'Jake', character: { name: 'Mindy', textStyle: 'Loose typist.', depth: 'Afraid of deep water.' } }, 'hey u'); assert.match(asked[0].messages[1].content, /Who they are underneath[^\n]*: Afraid of deep water/);
+    await go(chapter, '/api/chapter', { action: 'offscreen', protagonist: 'Jake', characters: [{ name: 'Mindy', depth: 'Afraid of deep water.' }] }, '{"characters":[]}'); assert.match(asked[0].messages[1].content, /who they are underneath: Afraid of deep water/);
+    await go(chapter, '/api/chapter', { action: 'plan', protagonist: 'Jake', cast: [{ name: 'Mindy', summary: 'a clerk', depth: 'Hides: a debt.' }, 'Rook'] }, '{}', '{}'); assert.match(asked[0].messages[1].content, /Mindy — a clerk \(Hides: a debt\.\)/); assert.match(asked[0].messages[0].content, /conflicts come from two people wanting things/);
+    await go(chapter, '/api/chapter', { action: 'plan', protagonist: 'Jake', cast: ['Rook'] }, '{}', '{}'); assert.doesNotMatch(asked[0].messages[0].content, /want, fear and hide/);
+  } finally { globalThis.fetch = real; }
+  // a full scene's worth of character notes reaches the narrator whole, down to the last line
+  scripted = 'The door opens.'; calls = [];
+  await readEvents(await turn(req('/api/turn', 'good', { mode: 'continue', character: { name: 'Jake' }, surpriseChance: 0, event: null, castNote: `${'x'.repeat(7000)} THE LAST LINE` })));
+  assert.match(calls.filter((c) => c.url.includes('chat')).map((c) => c.opts.body).join(''), /THE LAST LINE/);
+});
+
 test('📱 lifelike: a feeling behind every reply, no floods, no polite filler, and no two people sound the same', async () => {
   const { parseChat, humanize, robotic, pickTextShape, mostBubbles, writerRules, stylePrompt, cleanStyle } = await import('../netlify/lib/texting.mjs');
   // the feeling is read, kept, and never shown
