@@ -4783,7 +4783,7 @@ async function runOffscreen({ force = false } = {}) {
       chapterGoal: ch.plan?.goal || '', where: [st.place, st.time].filter(Boolean).join(', '), noContact,
       chapters: (ch.chapters || []).slice(-3).map((c) => `${c.title}: ${c.summary}`).join('\n'),
       recent: S.messages.filter((m) => m.role === 'narrator' && m.text).slice(-2).map((m) => fillNames(m.text, S.char.name)).join('\n\n'),
-      characters: picks.map((e) => ({ name: e.name, about: firstSentences(fillNames(e.text, S.char.name, e.name), 3), agenda: e.agenda || '',
+      characters: picks.map((e) => ({ name: e.name, about: firstSentences(fillNames(e.text, S.char.name, e.name), 3), agenda: e.agenda || '', textStyle: e.textStyle || '',
         feelings: Object.entries(npcStats(e) || {}).filter(([, v]) => v >= 7 || v <= 2).map(([k, v]) => `${v >= 7 ? 'high' : 'little'} ${k.replace(/_/g, ' ')}`).join(', '),
         lately: (e.offlog || []).map((x) => x.did) })) }) });
     const j = await res.json().catch(() => ({}));
@@ -5013,12 +5013,16 @@ async function markThreadRead(name) {
   } catch {}
 }
 // what a character needs to text in character (shared by your messages and the ones they start)
+// How they type, once it has been worked out (3 = with the rest of the cast in mind) or written by you. An older one the app
+// made is redone the next time they text, starting from what it was.
+const ownStyle = (e) => (e.textStyle && ((e.textStyleV || 0) >= 3 || (e.textStyleV === 2 && !/^(?:Loose|Careful) typist\. /.test(e.textStyle))) ? e.textStyle : '');
 function textBody(fresh, extra = {}, skip = null) {
   const skipped = (m) => (skip instanceof Set ? skip.has(m.t) : m.t === skip);
   const list = phoneThread(fresh).filter((m) => !skipped(m) && m.from !== 'sys').slice(-40);
   const gap = (m, i) => i > 0 && (m.n ?? 0) > (list[i - 1].n ?? m.n ?? 0); // the story moved on between these two
   const st = sceneState() || {};
   return { action: 'text', writer: settings.writer, protagonist: S.char.name, genre: S.char.genre,
+      ...(ownStyle(fresh) ? {} : { others: npcs().filter((x) => x.name !== fresh.name && ownStyle(x)).slice(-6).map((x) => ({ name: x.name, style: x.textStyle.slice(0, 280) })) }),
       ...extra, avoid: avoidOpts(), present: !!fresh.present, adult: spicy() && isAdult(fresh) && youAdult(), racy: explicitPics() && isAdult(fresh) && youAdult(),
       story: [st.place && `at ${st.place}`, st.time, ...S.messages.filter((m) => m.role === 'narrator' && m.text).slice(-1).map((m) => fillNames(m.text, S.char.name).slice(-900))].filter(Boolean).join('. '),
       facts: storyFacts().slice(0, 15), chapters: (chronicle()?.chapters || []).slice(-3).map((c) => `${c.n}. ${c.title} — ${fillNames(c.summary || '', S.char.name)}`),
@@ -5028,7 +5032,8 @@ function textBody(fresh, extra = {}, skip = null) {
         : { ...(gap(m, i) ? { later: true } : {}), from: m.from, text: [m.photo ? `[sent a photo: ${m.photo}]` : m.voice ? `[voice message] ${m.voice}` : '', m.text || ''].filter(Boolean).join(' '), ...(m.react ? { react: m.react } : {}) })),
       character: { name: fresh.name, about: firstSentences(fillNames(fresh.text, S.char.name, fresh.name), 4), note: fresh.note ? fillNames(fresh.note, S.char.name, fresh.name) : '',
         speech: fresh.speech ? fillNames(fresh.speech, S.char.name, fresh.name).slice(0, 600) : '',
-        age: fresh.age || '', ...(fresh.textStyle && fresh.textStyleV >= 2 ? { textStyle: fresh.textStyle } : {}),
+        age: fresh.age || '', ...(ownStyle(fresh) ? { textStyle: ownStyle(fresh) } : fresh.textStyle && fresh.textStyleV === 2 ? { textStyleWas: fresh.textStyle } : {}),
+        ...(fresh.textMood && narratorCount() - (fresh.textMood.n ?? 0) <= 8 ? { mood: fresh.textMood.t } : {}),
         feelings: Object.entries(npcStats(fresh) || {}).filter(([, v]) => v >= 7 || v <= 2).map(([k, v]) => `${v >= 7 ? 'high' : 'little'} ${k.replace(/_/g, ' ')}`).join(', '),
         lately: (fresh.offlog || []).slice(-2).map((x) => fillNames(x.did, S.char.name, fresh.name)).join('; '),
         where: fresh.present ? 'right here with them' : (fresh.agenda || ''),
@@ -5055,7 +5060,8 @@ async function receiveTexts(e, j, n) {
     await persistLore({ id, ...rest, texts: [...(cur.texts || []), item].slice(-80), ...(isOpen() ? { textsRead: item.t + 1 } : {}) });
   };
   // the way they text, decided once and kept
-  if (j.style) { const cur = npcs().find((x) => x.name === e.name); if (cur) { const { id, ...rest } = cur; await persistLore({ id, ...rest, textStyle: j.style, textStyleV: 2 }).catch(() => {}); } }
+  // and the feeling behind this one, which the next one starts from
+  if (j.style || j.mood) { const cur = npcs().find((x) => x.name === e.name); if (cur) { const { id, ...rest } = cur; await persistLore({ id, ...rest, ...(j.style ? { textStyle: j.style, textStyleV: 3 } : {}), ...(j.mood ? { textMood: { t: j.mood, n } } : {}) }).catch(() => {}); } }
   const wait = j.wait || someWait();
   const anything = j.replies.length || j.photo || j.voice;
   if (!j.initiated) {
@@ -6289,7 +6295,7 @@ function npcCard(name) {
         try { await persistLore({ id, ...rest, outfit: v }); if (!v) delete e.outfit; } catch (err) { fail(err); } } }),
     h('h3', {}, 'How they text'),
     h('textarea', { id: 'npctext', rows: e.textStyle && e.textStyleV >= 2 ? 5 : 2, value: e.textStyleV >= 2 ? e.textStyle || '' : '', placeholder: 'Worked out from who they are the first time you text them. Or describe it yourself: “all lowercase, never uses emoji, replies in one word when annoyed”.',
-      onchange: async (ev) => { const v = ev.target.value.trim().slice(0, 1300), cur = npcs().find((x) => x.id === e.id); if (!cur) return; const { id, ...rest } = cur; await persistLore({ id, ...rest, textStyle: v, textStyleV: v ? 2 : 0 }).catch(fail); S.notice = v ? 'Saved. Their next text uses it.' : 'Cleared. They’ll find their own style next time you text.'; syncToast(); } }),
+      onchange: async (ev) => { const v = ev.target.value.trim().slice(0, 1900), cur = npcs().find((x) => x.id === e.id); if (!cur) return; const { id, ...rest } = cur; await persistLore({ id, ...rest, textStyle: v, textStyleV: v ? 3 : 0 }).catch(fail); S.notice = v ? 'Saved. Their next text uses it.' : 'Cleared. They’ll find their own style next time you text.'; syncToast(); } }),
     h('h3', {}, 'How they talk'),
     h('textarea', { id: 'npcspeech', rows: 3, value: e.speech || '',
       placeholder: `A few lines in ${name.split(/\s+/)[0]}’s own words, e.g.\n“Oh my gosh, you came! I saved you a seat. And a cookie. Okay, two cookies.”`,

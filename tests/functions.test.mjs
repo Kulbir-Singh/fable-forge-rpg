@@ -2002,7 +2002,7 @@ test('📱 real texting: quick bubbles in their own style (kept once decided), h
   const r = await chapter(req('/api/chapter', 'good', { action: 'text', message: 'outside ur place', protagonist: 'Jake', adult: true,
     yourTraits: [{ name: 'Charm', value: 11 }, { name: 'Courage', value: 9 }], character: { name: 'Mindy Lee', stats: { affection: 5, trust: 5, tension: 2, attraction: 4 } } }));
   const j = await r.json();
-  assert.deepEqual(j.replies, ['wait', 'WAIT', 'you actually came??', 'ok ok im coming down 🏃‍♀️']); // a block becomes bubbles
+  assert.ok(j.replies.length <= 3, 'never a flood'); assert.match(j.replies.join(' '), /^wait,? WAIT,? you actually came\?\? ok ok im coming down 🏃‍♀️$/); // what's over the limit is joined up
   assert.equal(j.wait, 'instant'); assert.equal(j.style, 'All caps when excited, lots of emoji, double-texts constantly.');
   assert.deepEqual(j.shift, { affection: 2, trust: 1, tension: 1 }); // at most 3, ±2
   assert.deepEqual(j.you, { Charm: 1, Courage: 1 }); // only your real traits, ±1, at most 2
@@ -2147,6 +2147,47 @@ test('📱 the writer just types: plain lines become bubbles, tags become touche
   assert.equal(cleanStyle({}), '');
 });
 
+test('📱 lifelike: a feeling behind every reply, no floods, no polite filler, and no two people sound the same', async () => {
+  const { parseChat, humanize, robotic, pickTextShape, mostBubbles, writerRules, stylePrompt, cleanStyle } = await import('../netlify/lib/texting.mjs');
+  // the feeling is read, kept, and never shown
+  assert.deepEqual(parseChat('[mood: stung he forgot, pretending not to be]\noh cool. cool cool cool', {}), { mood: 'stung he forgot, pretending not to be', replies: ['oh cool. cool cool cool'] });
+  assert.deepEqual(parseChat('Mood: giddy\nno way', {}).replies, ['no way']); assert.deepEqual(parseChat('[mood: fed up] whatever', {}).replies, ['whatever']); assert.deepEqual(parseChat('[mood: fed up', {}), { mood: 'fed up', replies: [] });
+  assert.deepEqual(parseChat('im in such a mood today', {}).replies, ['im in such a mood today']);
+  // floods are joined up, long ones still end
+  assert.deepEqual(humanize(['nooo', 'ok', 'who do i need to fight'], { max: 2 }), ['nooo, ok', 'who do i need to fight']);
+  assert.deepEqual(humanize(['No', 'I am at work'], { style: 'Careful typist.', max: 1 }), ['No. I am at work']);
+  for (let max = 1; max <= 3; max++) for (const len of [3, 60, 140, 400]) { const o = humanize(Array.from({ length: 6 }, (_, i) => `${i} ${'word '.repeat(len / 5)}`), { max }); assert.ok(o.length <= max && o.length, `${max} ${len}`); }
+  assert.equal(humanize(['x'.repeat(40) + '. ' + 'y'.repeat(140) + '.'], { max: 1 }).length, 1);
+  assert.deepEqual(['one', 'two', 'burst', 'side', 'flat', 'long', 'bye', 'real'].map(mostBubbles), [2, 2, 3, 2, 1, 2, 1, 2]);
+  const shapes = (o) => new Set(Array.from({ length: 100 }, (_, i) => pickTextShape({ ...o, rand: () => i / 100 })));
+  assert.ok(!shapes({ said: 'k' }).has('flat') && !shapes({ said: 'what are you up to later' }).has('flat')); assert.ok(shapes({ said: 'k', cold: true }).has('flat')); assert.ok(shapes({ said: 'i had such a bad day' }).has('real'));
+  // polite filler
+  for (const r of [["well i guess it's good you think so", "i'm glad you're okay"], ["That's good to hear."], ['i understand', 'ok'], ['so your boss yelled again today']]) assert.ok(robotic(r, 'my boss yelled again today'), r[0]);
+  for (const r of [['ok good bc i rewrote that text like nine times'], ['nooo', 'who do i need to fight'], ['No.'], ['k'], ["i'm glad you're okay", 'now explain why there is a goat in my kitchen'], ['sounds good'], ['😂']]) assert.ok(!robotic(r, 'you didnt bother me'), r[0]);
+  // everyone different from the rest of the cast, and what the player tuned is kept
+  const sp = stylePrompt({ name: 'Maya', others: [{ name: 'Chloe', style: 'Loose typist. caps: none' }, { name: 'x' }], was: 'never says sorry' });
+  assert.match(sp.system, /NOBODY SOUNDS THE SAME/); assert.match(sp.user, /- Chloe: Loose typist/); assert.match(sp.user, /never says sorry/); assert.doesNotMatch(stylePrompt({ name: 'Maya' }).system, /NOBODY SOUNDS/);
+  assert.match(cleanStyle({ caps: 'none', funny: 'deadpan', 'shows care': 'insults', 'when nervous': 'too many commas' }), /funny: deadpan; shows care: insults; when nervous: too many commas/);
+  const w = writerRules({ name: 'Maya Reyes', you: 'Alex', shape: 'burst', mood: 'jealous' }); assert.match(w, /Never more than 3/); assert.match(w, /Last time they texted they were: jealous/); assert.match(w, /nothing romantic/); assert.match(w, /When something makes them curious they ask/);
+  assert.doesNotMatch(writerRules({ name: 'Maya', you: 'Alex', adult: true }), /nothing romantic/);
+  // the whole way through: filler is asked for once more, with the reason; the feeling comes back with the reply
+  const { default: chapter } = await import('../netlify/functions/chapter.mjs'), real = globalThis.fetch;
+  try {
+    let replies = [], asked = [];
+    globalThis.fetch = async (url, opts = {}) => { if (!String(url).includes('chat/completions')) return real(url, opts); asked.push(JSON.parse(opts.body)); return new Response(JSON.stringify({ choices: [{ message: { content: replies.shift() ?? '' } }] }), { headers: { 'content-type': 'application/json' } }); };
+    const go = async (r, o = {}) => { replies = r; asked = []; return (await chapter(req('/api/chapter', 'good', { action: 'text', message: 'you didnt bother me', protagonist: 'Jake', ...o, character: { name: 'Chloe Park', textStyle: 'Loose typist.', mood: 'mortified', ...o.character } }))).json(); };
+    let j = await go(["[mood: relieved]\ni'm glad you're okay", '[mood: relieved, still mortified]\nok good bc i rewrote that text nine times']);
+    assert.deepEqual(j, { replies: ['ok good bc i rewrote that text nine times'], mood: 'relieved, still mortified' }); assert.equal(asked.length, 2); assert.match(asked[0].messages[0].content, /they were: mortified/); assert.match(asked[1].messages[0].content, /polite filler anyone could have sent/);
+    j = await go(["i'm glad you're okay", 'thats good to hear']); assert.deepEqual(j.replies, ["i'm glad you're okay"]); assert.equal(asked.length, 2, 'only once');
+    j = await go(['[mood: smug]\na\nb\nc\nd\ne']); assert.ok(j.replies.length <= 3); assert.equal(asked.length, 1);
+    j = await go(['[mood: imagining him naked]\nhey']); assert.equal(j.mood, undefined, 'not without the 18+ checks'); 
+    // no style yet: made with the others in mind; if that fails, the old one still works
+    j = await go(['{"typist":"loose","caps":"none","emoji":"none","funny":"deadpan"}', 'what'], { others: [{ name: 'Maya', style: 'Careful typist.' }], character: { textStyle: '', textStyleWas: 'shouts' } });
+    assert.match(asked[0].messages[1].content, /- Maya: Careful typist/); assert.match(j.style, /funny: deadpan/);
+    j = await go(['no', 'no', 'what'], { character: { textStyle: '', textStyleWas: 'shouts a lot' } }); assert.equal(j.style, undefined); assert.match(asked.at(-1).messages[0].content, /keep to it exactly[^\n]*:\nshouts a lot/);
+  } finally { globalThis.fetch = real; }
+});
+
 test('📱 end to end: a texting profile is made once and sent back; Xialong types; revealing photos are dropped when not allowed; notes come after', async () => {
   const { default: chapter } = await import('../netlify/functions/chapter.mjs');
   globalThis.styleReply = { typist: 'loose', caps: 'none', punctuation: 'almost none', emoji: 'only 💀', length: 'tiny, two or three in a row', samples: ['be there in 5', 'who took my charger'] };
@@ -2198,6 +2239,8 @@ test('📱 chats end: goodbyes and "ok" are not answered for ever, questions alw
   assert.ok(!all({ said: 'night', theirs: 'night' }).has('answer') && !all({ said: 'night', theirs: 'night' }).has('bye')); assert.ok(all({ said: 'goodnight', theirs: 'im so tired' }).has('bye'));
   assert.deepEqual([...all({ said: 'ok', theirs: 'see you in court', hostile: true })], ['none']);
   assert.deepEqual([...all({ said: 'i got the job today, starting monday\nlol' , theirs: 'hey' })], ['answer']);
+  for (const said of ['it was my boss again', 'my mom called', 'work was hell', 'i made pasta']) assert.deepEqual([...all({ said, theirs: 'who do i need to fight' })], ['answer'], said);
+  assert.ok(!all({ said: 'im home', theirs: 'cool' }).has('none')); assert.ok(all({ said: 'im here now', theirs: 'so what', hostile: true }).has('none'));
   assert.ok(replyDelay({ pace: 'quick', live: true, rand: () => 1 }) <= 4000); assert.ok(replyDelay({ pace: 'natural', live: true, rand: () => 0.5 }) >= 10000); assert.ok(replyDelay({ pace: 'slow', rand: () => 0 }) >= 300000);
 });
 

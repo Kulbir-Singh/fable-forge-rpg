@@ -95,7 +95,10 @@ export function replyPlan({ said = '', photo = false, theirs = '', hostile = fal
   if (end === 'bye') return closing(theirs) === 'bye' ? (r < 0.85 || hostile ? 'none' : 'react') : hostile && r < 0.6 ? 'none' : r < 0.75 ? 'bye' : 'react';
   if (rest || HEAVY.test(said)) return 'answer';
   if (end === 'ack') return asked ? 'answer' : r < 0.7 || hostile ? 'none' : r < 0.9 ? 'react' : 'answer';
-  if (theirs && !asked && last.split(/\s+/).length <= 5) return r < 0.2 ? 'none' : r < 0.32 && !hostile ? 'react' : 'answer';
+  // you told them something, however short ("it was my boss again"): that gets an answer, unless they can't stand you
+  const words = said.trim().split(/\s+/).length;
+  if (theirs && !asked && hostile && words <= 5) return r < 0.25 ? 'none' : 'answer';
+  if (theirs && !asked && words <= 2) return r < 0.12 ? 'react' : 'answer';
   return 'answer';
 }
 // How long before they pick up the phone, in milliseconds. pace: quick | natural | slow

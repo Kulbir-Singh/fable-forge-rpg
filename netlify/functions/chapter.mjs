@@ -6,7 +6,7 @@ import { scrubWords, avoidInstruction, revealing } from '../../public/wordfilter
 import { dropNarration, isNarration, spokenIn, unlabel } from '../../public/textline.js';
 import { CHAPTER_KINDS, nextKinds, goalStage } from '../../public/arcs.js';
 import { movesRequest, cleanMoves, readMoves } from '../lib/moves.mjs';
-import { TAPBACKS, stylePrompt, cleanStyle, pickTextShape, overused, chatLog, writerRules, parseChat, humanize, notesPrompt } from '../lib/texting.mjs';
+import { TAPBACKS, stylePrompt, cleanStyle, pickTextShape, overused, chatLog, writerRules, parseChat, humanize, notesPrompt, robotic, mostBubbles, STYLE_MAX } from '../lib/texting.mjs';
 
 const clip = (s, n) => cut(String(s ?? '').trim(), n);
 
@@ -137,19 +137,19 @@ export function cleanOffscreen(j, names = [], { allowContact = true } = {}) {
 async function offscreen(b) {
   const you = clip(b.protagonist, 60) || 'the protagonist';
   const people = (Array.isArray(b.characters) ? b.characters : []).slice(0, 5).map((c) => ({
-    name: clip(c?.name, 60), about: clip(c?.about, 500), goal: clip(c?.agenda, 200), feelings: clip(c?.feelings, 160),
+    name: clip(c?.name, 60), about: clip(c?.about, 500), goal: clip(c?.agenda, 200), feelings: clip(c?.feelings, 160), types: clip(c?.textStyle, 500),
     lately: (Array.isArray(c?.lately) ? c.lately : []).slice(-3).map((x) => clip(x, 200)) })).filter((c) => c.name);
   if (!people.length) return { value: { characters: [] } };
   return naiJson({ tag: 'offscreen', maxTokens: 1100, temperature: 0.85, parse: looseJson,
     system: `You run the off-screen lives of characters in an interactive story while the protagonist (${you}, "you") is elsewhere. ` +
       'For each character listed, decide the ONE thing they did since we last saw them, as a step toward what they want — grounded in who they are, how they feel about the protagonist, and what has been happening. Small and concrete beats big and dramatic; it must be plausible for the time that passed and must not contradict the story. ' +
       'They are not waiting around for the protagonist: they have jobs, friends, schemes, worries, crushes, grudges. Some steps should create consequences the protagonist will run into later. ' +
-      'Optionally ONE of them reaches out or affects the protagonist now — only if it truly follows from what they did: "text" (the exact message they send, in their voice), "call" (what they say when you pick up), "rumor" (what you hear from someone else), "arrive" (they are on their way to where the protagonist is, and why). Often nobody reaches out; then leave "contact" out. ' +
+      'Optionally ONE of them reaches out or affects the protagonist now — only if it truly follows from what they did: "text" (the exact message they send: one or two short lines typed the way THAT person types, with a feeling in it and something specific, never polite filler), "call" (what they say when you pick up), "rumor" (what you hear from someone else), "arrive" (they are on their way to where the protagonist is, and why). Often nobody reaches out; then leave "contact" out. ' +
       'Reply with JSON only: {"characters": [{"name": "", "did": "one sentence, past tense", "goal": "what they want now, one short line"}], "contact": {"from": "", "kind": "text|call|rumor|arrive", "message": ""}}',
     user: `Story: ${clip(b.genre, 100) || 'drama'}\n${b.chapterGoal ? `The protagonist is currently trying to: ${clip(b.chapterGoal, 240)}\n` : ''}` +
       `${b.where ? `Where the protagonist is now: ${clip(b.where, 300)}\n` : ''}${b.recent ? `What just happened: ${clip(b.recent, 1200)}\n` : ''}` +
       `${b.chapters ? `The story so far: ${clip(b.chapters, 1200)}\n` : ''}\nCharacters elsewhere:\n` +
-      people.map((c) => `- ${c.name}: ${c.about || '(little known)'}${c.goal ? ` | wants: ${c.goal}` : ''}${c.feelings ? ` | toward ${you}: ${c.feelings}` : ''}${c.lately.length ? ` | lately: ${c.lately.join('; ')}` : ''}`).join('\n') +
+      people.map((c) => `- ${c.name}: ${c.about || '(little known)'}${c.goal ? ` | wants: ${c.goal}` : ''}${c.feelings ? ` | toward ${you}: ${c.feelings}` : ''}${c.lately.length ? ` | lately: ${c.lately.join('; ')}` : ''}${c.types ? ` | texts like this: ${c.types}` : ''}`).join('\n') +
       `\n\n${b.noContact ? 'Nobody reaches out this time. ' : ''}JSON: /nothink` });
 }
 
@@ -165,7 +165,7 @@ export function cleanTextMemory(j, { stats = {}, traits = [] } = {}) {
     if (t && Number.isFinite(n) && n && Object.keys(you).length < 2) you[t] = Math.max(-1, Math.min(1, n));
   }
   const wait = ['instant', 'quick', 'slow', 'busy', 'ignore'].includes(String(v.wait || '').toLowerCase()) ? String(v.wait).toLowerCase() : null;
-  const style = clip(String(v.style || '').replace(/\s+/g, ' ').trim(), 1300);
+  const style = clip(String(v.style || '').replace(/\s+/g, ' ').trim(), STYLE_MAX), mood = clip(String(v.mood || '').replace(/\s+/g, ' ').trim(), 140);
   const moment = String(v.moment || '').replace(/\s+/g, ' ').trim();
   const shift = {};
   if (v.shift && typeof v.shift === 'object') for (const [k, x] of Object.entries(v.shift)) {
@@ -185,7 +185,7 @@ export function cleanTextMemory(j, { stats = {}, traits = [] } = {}) {
   const react = none(v.react) ? '' : tapback(v.react);
   const unsent = none(v.unsent) ? '' : clip(String(v.unsent).replace(/\s+/g, ' ').replace(/^["“]|["”]$/g, '').trim(), 200);
   return { ...(moment && !/^(null|none|nothing)\.?$/i.test(moment) ? { moment: clip(moment, 200) } : {}), ...(Object.keys(shift).length ? { shift } : {}),
-    ...(Object.keys(you).length ? { you } : {}), ...(wait ? { wait } : {}), ...(style ? { style } : {}), ...(plan ? { plan } : {}),
+    ...(Object.keys(you).length ? { you } : {}), ...(wait ? { wait } : {}), ...(style ? { style } : {}), ...(mood.length > 3 ? { mood } : {}), ...(plan ? { plan } : {}),
     ...(react ? { react } : {}), ...(unsent ? { unsent } : {}), ...(v.hesitate === true || v.hesitate === 'true' ? { hesitate: true } : {}) };
 }
 export function cleanTexts(j, { name = '', you = '' } = {}) {
@@ -229,20 +229,23 @@ async function texting(b) {
     `someone shy or reserved gets flustered, goes quiet or deflects; someone confident or flirty is bold and playful; someone guarded or with low trust is cool, suspicious or asks why; someone hostile can be dismissive or mocking; low affection or trust means they may simply not send one, or send something plain. ` +
     `Asked for a photo, they decide in character — they can refuse, bargain, tease, or need coaxing. ${b.adult ? 'Never let them do or react warmly to anything on their turn-offs or limits; their turn-ons colour what they like seeing and what they choose to show. ' : ''}`;
   // how they type is worked out once (from who they are) and kept from then on
-  let style = clip(c.textStyle, 1300), fresh = '';
+  let style = clip(c.textStyle, STYLE_MAX), fresh = '';
   if (!style) {
-    const sp = stylePrompt({ name, about: clip(c.about, 900), speech: clip(c.speech, 500), traits: traits.map(([k, v]) => `${clip(k, 30)} ${v}`).join(', '), age: clip(String(c.age || ''), 4), genre: clip(b.genre, 60) });
-    const r = await naiJson({ ...sp, tag: 'text-style', maxTokens: 700, temperature: 0.9, parse: looseJson });
+    const sp = stylePrompt({ name, about: clip(c.about, 900), speech: clip(c.speech, 500), traits: traits.map(([k, v]) => `${clip(k, 30)} ${v}`).join(', '), age: clip(String(c.age || ''), 4), genre: clip(b.genre, 60),
+      others: Array.isArray(b.others) ? b.others : [], was: clip(c.textStyleWas, 900) });
+    const r = await naiJson({ ...sp, tag: 'text-style', maxTokens: 1100, temperature: 0.9, parse: looseJson });
     style = fresh = cleanStyle(r.value);
+    if (!style) style = clip(c.textStyleWas, STYLE_MAX);
   }
   const theirs = (Array.isArray(b.thread) ? b.thread : []).filter((m) => m.from !== 'you' && !m.unsent).map((m) => String(m.text || ''));
-  const shape = pickTextShape({ said, photo: !!sent, initiate: !!b.initiate, ending: b.ending === true });
-  const ask = { tag: 'text', writer: b.writer || 'xialong', maxTokens: shape === 'bye' || shape === 'one' ? 90 : 220, temperature: 0.9, penalties: { frequency_penalty: 0.3, presence_penalty: 0.3 },
+  const feels = (k, or) => { const v = stats.find(([n]) => n === k); return v ? Number(v[1]) : or; };
+  const shape = pickTextShape({ said, photo: !!sent, initiate: !!b.initiate, ending: b.ending === true, cold: feels('hostility', 0) >= 6 || feels('affection', 5) <= 2 });
+  const ask = { tag: 'text', writer: b.writer || 'xialong', maxTokens: shape === 'bye' || shape === 'one' ? 140 : 260, temperature: 0.9, penalties: { frequency_penalty: 0.3, presence_penalty: 0.3 },
     system: `This is a real text thread on two phones, inside an interactive story (${clip(b.genre, 60) || 'modern'}). You are ${name}, texting ${you}. ` +
-      `${writerRules({ name, you, style, shape, avoid: overused(theirs), adult: !!b.adult })}\n\n` +
+      `${writerRules({ name, you, style, shape, avoid: overused(theirs), adult: !!b.adult, mood: clip(c.mood, 140) })}\n\n` +
       `${b.present ? `${name} is in the same place as ${you} right now, so texting is a little odd — they might text back anyway, or say so.` : `${name} is NOT with ${you}: they answer from where they are, in the middle of whatever they're doing.`} ` +
       (b.adult ? 'Both are adults; if the mood is there they can flirt and be suggestive in their own way — because they want to, not because they were spoken to. ' : '') +
-      `${name} remembers everything in the chat, the key moments between them and what happened in the story, and never contradicts it. ` +
+      `${name} remembers everything in the chat, the key moments between them and what happened in the story, and never contradicts it. The numbers for how they feel about ${you} are real: let them decide how warm, sharp, jealous or guarded this is. ` +
       `${avoidInstruction({ god: b.avoid?.god !== false, words: Array.isArray(b.avoid?.words) ? b.avoid.words : [] })} ` +
       picRule +
       (sent ? `${you} just sent a photo — ${name} can see it (it's described in [brackets]) and reacts to something actually in it${b.adult ? '' : '; keep it friendly and non-romantic'}. ` : '') +
@@ -264,6 +267,7 @@ async function texting(b) {
       `${c.lately ? `\nLately: ${clip(c.lately, 300)}` : ''}${c.where ? `\nRight now they're: ${clip(c.where, 200)}` : ''}` +
       `${b.story ? `\n\nBackground, from ${you}'s side (it already happened — know it, never continue it or write like it): ${clip(b.story, 900)}` : ''}` +
       `${thread ? `\n\nThe chat so far:\n${thread}` : ''}\n${b.later && thread ? '— later —\n' : thread ? '' : '\nThe chat:\n'}${sent ? `${you}: [sends a photo: ${sent}]\n` : ''}${said ? said.split(/\n+/).slice(-8).map((x) => `${you}: ${clip(x, 600)}\n`).join('') : ''}${b.initiate ? `(${name} texts first now.)\n` : ''}\nWhat ${name} types: /nothink` };
+  const t0 = Date.now();
   let r = await naiWrite(ask);
   if (r.error) return r;
   // some models answer in JSON anyway: take that too
@@ -272,6 +276,12 @@ async function texting(b) {
   const lines = (g) => (Array.isArray(g.replies) ? g.replies : []).map(String);
   const empty = (g) => !lines(g).some((x) => x.trim()) && !g.photo && !g.voice && !g.react && !g.wait;
   if (empty(got)) { const again = await naiWrite({ ...ask, writer: 'glm' }); if (!again.error) { r = again; got = read(again.value); } } // nothing usable (a broken emoji, say)
+  // polite filler a chatbot would send: once more, told why. Kept if the second try is no better, or there's no time for one
+  if (shape !== 'bye' && Date.now() - t0 < 12000 && !got.photo && !got.voice && robotic(lines(got), said)) {
+    const again = await naiWrite({ ...ask, system: `${ask.system}\n\nThe last attempt was "${clip(lines(got).join(' / '), 200)}". That is polite filler anyone could have sent. Start from the feeling and from something only ${name} would think of.` });
+    const second = again.error ? null : read(again.value);
+    if (second && !empty(second) && !robotic(lines(second), said) && !lines(second).some((x) => isNarration(x, name))) { r = again; got = second; }
+  }
   if (lines(got).some((x) => isNarration(x, name))) { // it wrote the scene instead of the text: the plain model types it
     console.error(`[text] narration instead of a text (${shape}), asking again`);
     const again = await naiWrite({ ...ask, writer: 'glm', temperature: 0.8, system: `${ask.system}\n\nOnly the words on ${name}'s screen. The last attempt described a scene; that is wrong.` });
@@ -282,7 +292,7 @@ async function texting(b) {
       got = { ...got, replies: kept.length ? kept : spokenIn(r.value) };
     }
   }
-  return { value: { ...got, ...(fresh ? { style: fresh } : {}) }, style };
+  return { value: { ...got, ...(fresh ? { style: fresh } : {}) }, style, max: mostBubbles(shape) };
 }
 // after the bubbles have landed: what this exchange changed
 async function textNotes(b) {
@@ -390,19 +400,20 @@ export default async (req) => {
     const r = await texting(b);
     if (r.error) return json({ error: r.error === 'garbled' ? 'No reply came through — try again.' : r.error }, 502);
     const av = { god: b.avoid?.god !== false, words: Array.isArray(b.avoid?.words) ? b.avoid.words.slice(0, 20) : [] };
-    const replies = humanize(cleanTexts(r.value, { name: b.character?.name, you: b.protagonist }), { style: r.style, you: b.protagonist }).map((x) => scrubWords(x, av));
+    const replies = humanize(cleanTexts(r.value, { name: b.character?.name, you: b.protagonist }), { style: r.style, you: b.protagonist, max: r.max }).map((x) => scrubWords(x, av));
     const media = cleanMedia(r.value);
     if (media.photo && !b.racy && revealing(media.photo)) delete media.photo; // never past what's allowed, whatever the model wrote
     if (media.voice) media.voice = scrubWords(media.voice, av);
     const mem = cleanTextMemory(r.value, { stats: b.character?.stats || {}, traits: (Array.isArray(b.yourTraits) ? b.yourTraits : []).map((t) => t?.name).filter(Boolean) });
     if (mem.moment) mem.moment = scrubWords(mem.moment, av);
+    if (mem.mood && !b.adult && revealing(mem.mood)) delete mem.mood;
     if (!replies.length && !media.photo && !media.voice && (mem.wait === 'ignore' || mem.react) && !b.initiate) return json({ replies: [], ...mem, wait: 'ignore' }); // left on read, maybe with a tapback
     return replies.length || media.photo || media.voice ? json({ replies, ...media, ...mem }) : json({ error: 'No reply came through — try again.' }, 502);
   }
   if (b.action === 'textnotes') {
     const r = await textNotes(b);
     if (r.error) return json({}); // the chat stands on its own
-    const { wait, style, react, unsent, hesitate, ...mem } = cleanTextMemory(r.value, { stats: b.character?.stats || {}, traits: (Array.isArray(b.yourTraits) ? b.yourTraits : []).map((t) => t?.name).filter(Boolean) });
+    const { wait, style, mood, react, unsent, hesitate, ...mem } = cleanTextMemory(r.value, { stats: b.character?.stats || {}, traits: (Array.isArray(b.yourTraits) ? b.yourTraits : []).map((t) => t?.name).filter(Boolean) });
     if (mem.moment) mem.moment = scrubWords(mem.moment, { god: b.avoid?.god !== false, words: Array.isArray(b.avoid?.words) ? b.avoid.words.slice(0, 20) : [] });
     return json(mem);
   }
