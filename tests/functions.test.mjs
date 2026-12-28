@@ -2181,7 +2181,7 @@ test('📱 lifelike: a feeling behind every reply, no floods, no polite filler, 
   assert.deepEqual(humanize(['No', 'I am at work'], { style: 'Careful typist.', max: 1 }), ['No. I am at work']);
   for (let max = 1; max <= 3; max++) for (const len of [3, 60, 140, 400]) { const o = humanize(Array.from({ length: 6 }, (_, i) => `${i} ${'word '.repeat(len / 5)}`), { max }); assert.ok(o.length <= max && o.length, `${max} ${len}`); }
   assert.equal(humanize(['x'.repeat(40) + '. ' + 'y'.repeat(140) + '.'], { max: 1 }).length, 1);
-  assert.deepEqual(['one', 'two', 'burst', 'side', 'flat', 'long', 'bye', 'real'].map(mostBubbles), [2, 2, 3, 2, 1, 2, 1, 2]);
+  assert.deepEqual(['one', 'two', 'burst', 'side', 'flat', 'long', 'bye', 'real'].map(mostBubbles), [2, 2, 3, 2, 1, 1, 1, 2]);
   const shapes = (o) => new Set(Array.from({ length: 100 }, (_, i) => pickTextShape({ ...o, rand: () => i / 100 })));
   assert.ok(!shapes({ said: 'k' }).has('flat') && !shapes({ said: 'what are you up to later' }).has('flat')); assert.ok(shapes({ said: 'k', cold: true }).has('flat')); assert.ok(shapes({ said: 'i had such a bad day' }).has('real'));
   // polite filler
@@ -2209,6 +2209,35 @@ test('📱 lifelike: a feeling behind every reply, no floods, no polite filler, 
     assert.match(asked[0].messages[1].content, /- Maya: Careful typist/); assert.match(j.style, /funny: deadpan/);
     j = await go(['no', 'no', 'what'], { character: { textStyle: '', textStyleWas: 'shouts a lot' } }); assert.equal(j.style, undefined); assert.match(asked.at(-1).messages[0].content, /keep to it exactly[^\n]*:\nshouts a lot/);
   } finally { globalThis.fetch = real; }
+});
+
+test('📱 a conversation, not a speech: replies match yours in length, stop at a question, and voice messages are rare and short', async () => {
+  const { oneTurn, textBudget, humanize, voiceAllowed, wantsVoice, spokenNote, chatLog, writerRules } = await import('../netlify/lib/texting.mjs');
+  // like the real one that prompted this: two paragraphs, a question, and an answer to her own question
+  const wall = ["i have good eyes and even better imagination, and when something that interesting is happening outside my window... let's just say I made sure to pay attention 😏", 'so tell me more about how the match felt. don\'t hold back on my account ;)I love hearing about it'];
+  for (const shape of ['one', 'two', 'burst', 'side', 'long', 'real']) for (const said of ['you saw us?', 'x'.repeat(200)]) {
+    const budget = textBudget({ shape, said }), o = oneTurn(humanize(wall, { max: 3 }), budget); assert.ok(o.length && o.join('').length <= budget * 1.4, `${shape} ${o.join('|')}`); assert.ok(!/\b(?:and|but|when|so),?$/.test(o.at(-1)), o.at(-1)); }
+  assert.ok(textBudget({ said: 'ok cool' }) < 70 + 1 && textBudget({ said: 'tell me what happened' }) >= 210 && textBudget({ shape: 'bye' }) < 50 && textBudget({ shape: 'real', said: 'x'.repeat(300), initiate: true }) <= 120);
+  // once they ask, they wait
+  assert.deepEqual(oneTurn(['wait which boss?', 'the tall one or the loud one']), ['wait which boss?', 'the tall one or the loud one'].slice(0, 2)); assert.deepEqual(oneTurn(['wait what?? who told you that? i swear if it was rook', 'hello']), ['wait what?? who told you that?']);
+  assert.deepEqual(oneTurn(['which part was best? the start or the end? dont answer that']), ['which part was best?']); assert.deepEqual(oneTurn(['no way 😭', 'you actually came??', 'ok im coming down']), ['no way 😭', 'you actually came??', 'ok im coming down']);
+  assert.deepEqual(oneTurn(['was it the red dress we saw? 😳']), ['was it the red dress we saw? 😳']); assert.deepEqual(oneTurn(['hmm... ok. so. no.']), ['hmm... ok. so. no.']); assert.deepEqual(oneTurn([]), []);
+  // smileys survive
+  assert.deepEqual(humanize(['not my problem ;)I warned you', 'ok ;) see u; later'], {}), ['not my problem ;) I warned you', 'ok ;) see u, later']);
+  // voice
+  const v = [{ from: 'them', text: '[voice message] hi' }]; assert.ok(voiceAllowed({ thread: [] }) && !voiceAllowed({ thread: v }) && voiceAllowed({ thread: v, said: 'Send me a voice message?' }) && !voiceAllowed({ thread: [], initiate: true })); assert.ok(!wantsVoice('whats up'));
+  const s = spokenNote("Alex, okay so I was thinking about it all day. Did you mean it, what you said on the roof? You know what, don't answer that 😉 I will figure it out.", 'Alex Stone'); assert.ok(s.length <= 160 && /roof\?$/.test(s) && !/😉/.test(s), s);
+  // how they used to go on isn't taught back; yours is read in full
+  const log = chatLog([{ from: 'them', text: 'a'.repeat(300) }, { from: 'you', text: 'b'.repeat(300) }], { name: 'M', you: 'J', brief: true }); assert.ok(/b{300}/.test(log) && !/a{200}/.test(log)); assert.match(chatLog([{ from: 'them', text: 'a'.repeat(300) }], { name: 'M', you: 'J' }), /a{300}/);
+  assert.match(writerRules({ name: 'M', you: 'J' }), /IT IS A CONVERSATION/); assert.doesNotMatch(writerRules({ name: 'M', you: 'J', voice: false }), /\[voice:/);
+  // through the server
+  const { default: chapter } = await import('../netlify/functions/chapter.mjs');
+  const go = async (textReply, o = {}) => { globalThis.textReply = textReply; return (await chapter(req('/api/chapter', 'good', { action: 'text', message: 'you saw us?', protagonist: 'Alex', character: { name: 'Chloe Park', textStyle: 'Loose typist.' }, ...o }))).json(); };
+  const speech = `${wall.join('\n')}\n[voice: Alex, wow. Listening to this is almost as good as being there. Did you win? Okay one last question, which moment would you pick? Never mind, I will work it out myself later.]`;
+  let j = await go(speech, { thread: v }); assert.equal(j.voice, undefined); assert.ok(j.replies.length <= 3 && j.replies.join(' ').length <= 190);
+  j = await go(speech, { message: 'send me a voice message?', thread: v }); assert.ok(j.voice.length <= 160 && j.replies.length <= 1);
+  j = await go('[voice: only talking here]', { thread: v }); assert.deepEqual(j.replies, ['only talking here']);
+  globalThis.textReply = null;
 });
 
 test('📱 end to end: a texting profile is made once and sent back; Xialong types; revealing photos are dropped when not allowed; notes come after', async () => {

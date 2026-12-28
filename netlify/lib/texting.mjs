@@ -2,7 +2,7 @@
 // Writing and bookkeeping are separate jobs: the writer only sees a chat and types the next bubbles, one per line — no
 // data format to fill in, which is what made texts sound like answers to a form. What the chat changed (feelings, plans,
 // memories) is worked out afterwards by the bookkeeping model.
-import { cut, tidyEmoji, tapback, onlyEmoji } from '../../public/emoji.js';
+import { cut, tidyEmoji, tapback, onlyEmoji, noEmoji } from '../../public/emoji.js';
 import { noThink, unlabel } from '../../public/textline.js';
 const clip = (s, n) => cut(String(s ?? '').trim(), n);
 export const STYLE_MAX = 1900;
@@ -37,11 +37,47 @@ const SHAPES = {
   burst: 'they are worked up: two or three quick bubbles, no more',
   side: 'one bubble reacting to what was said, one with something of their own that it made them think of',
   flat: 'one plain, low-effort bubble — they are half paying attention',
-  long: 'one longer bubble, typed in one go, maybe with a short one after it',
+  long: 'one longer bubble, typed in one go',
   bye: 'one short sign-off, the way they say bye — no question, no new subject, nothing that needs an answer',
   real: 'this one matters: they actually answer it and it gets to them — one or two bubbles, in their own way, no speech',
 };
-export const mostBubbles = (shape) => ({ burst: 3, flat: 1, bye: 1 })[shape] || 2;
+export const mostBubbles = (shape) => ({ burst: 3, flat: 1, bye: 1, long: 1 })[shape] || 2;
+// How much they type in one go, in characters, all bubbles together. It follows you: a line gets a line. Only when you ask
+// for the story, or it matters, do they get to say more.
+export function textBudget({ shape = 'two', said = '', initiate = false } = {}) {
+  if (shape === 'bye' || shape === 'flat') return 45;
+  const most = { one: 80, two: 130, burst: 120, side: 140, long: 210, real: 190 }[shape] || 130;
+  if (initiate) return Math.min(most, 120);
+  if (/\b(?:tell me|what happened|how (?:was|did)|why|explain|describe|what do you (?:think|mean))\b/i.test(said)) return Math.max(most, 210);
+  return Math.min(most, Math.max(70, Math.round(String(said).trim().length * 1.5) + 50));
+}
+// A turn, not a speech: whole sentences up to the budget, and once they've asked you something they stop and wait.
+const SENTENCE = /(?<=(?:(?<!\.)\.|[!?])["')]?)\s+(?=[\p{L}\p{N}"'(])/u; // an emoji stays with what it's about
+export function oneTurn(bubbles, budget = 130) {
+  const out = []; let used = 0, done = false;
+  for (const b of bubbles) {
+    const keep = [];
+    for (let s of String(b).split(SENTENCE)) {
+      if (used && used + s.length > budget) { done = true; break; }
+      if (!used && s.length > budget * 1.4) { // one endless sentence: it ends where they'd have taken a breath
+        const at = [...s.slice(0, Math.round(budget * 1.2)).matchAll(/(?:\.\.\.|…|,)\s|\s(?=(?:and|but|because|so|when|which)\s)/gi)].map((m) => m.index).filter((x) => x >= 25).at(-1);
+        if (at) { s = s.slice(0, at).replace(/(?:[\s,]+(?:and|but|because|so|when|which))+$/i, '').trim(); done = true; }
+      }
+      keep.push(s); used += s.length;
+      if (/\?["')\s\p{Extended_Pictographic}\uFE0F]*$/u.test(s) && s.split(/\s+/).length > (/\?[?!]/.test(s) ? 5 : 3)) done = true; // "what?? you came??" is only a reaction
+      if (done) break;
+    }
+    if (keep.length) out.push(keep.join(' '));
+    if (done) break;
+  }
+  return out;
+}
+// Voice messages are for when you ask, or once in a long while: a few seconds, said out loud, and then they ARE the reply.
+export const wantsVoice = (said) => /\b(?:voice|vm|voicemail|hear (?:you|your)|say it out loud)\b/i.test(String(said || ''));
+export function voiceAllowed({ said = '', thread = [], initiate = false } = {}) {
+  return wantsVoice(said) || (!initiate && !(Array.isArray(thread) ? thread : []).slice(-24).some((m) => m?.from !== 'you' && /^\[voice message\]/.test(String(m?.text || ''))));
+}
+export const spokenNote = (voice, you = '') => oneTurn(humanize([noEmoji(voice)], { style: 'Careful typist.', you, max: 1 }), 150).join(' ');
 const HEAVY = /\b(?:sorry|love|miss(?:ed)? you|hate|hurt|scared|afraid|cry(?:ing)?|died|dead|hospital|break ?up|broke up|why (?:did|didn'?t|are|won'?t) (?:you|u)|talk about|need you|forgive|lied|cheat\w*|truth|serious|i can'?t do this|(?:bad|awful|terrible|worst|rough|shit(?:ty)?|horrible) (?:day|night|week)|stressed|lonely|exhausted|fired|dumped|got the job|passed|failed|proud)\b/i;
 export function pickTextShape({ said = '', photo = false, initiate = false, ending = false, cold = false, rand = Math.random } = {}) {
   if (ending) return 'bye';
@@ -68,23 +104,25 @@ export function overused(theirs = []) {
 }
 
 // ---------- the chat as they see it ----------
-export function chatLog(thread, { name, you }) {
+// brief: their own long messages are cut short, so the way they used to go on isn't copied
+export function chatLog(thread, { name, you, brief = false }) {
   const out = [];
   for (const m of (Array.isArray(thread) ? thread : []).slice(-40)) {
     if (m.later && out.length) out.push('— later —');
     if (m.unsent) out.push(`(${name} typed "${clip(m.unsent, 200)}" and unsent it — ${you} never saw the words, only that a message was unsent)`);
-    else out.push(`${m.from === 'you' ? you : name}: ${clip(m.text, 400)}${m.react ? ` [${m.from === 'you' ? name : you} reacted ${clip(m.react, 16)}]` : ''}`);
+    else out.push(`${m.from === 'you' ? you : name}: ${clip(m.text, brief && m.from !== 'you' ? (/^\[voice message\]/.test(String(m.text)) ? 90 : 150) : 400)}${m.react ? ` [${m.from === 'you' ? name : you} reacted ${clip(m.react, 16)}]` : ''}`);
   }
   return out.join('\n');
 }
 
-export function writerRules({ name, you, style = '', shape = 'two', avoid = [], adult = false, mood = '' }) {
+export function writerRules({ name, you, style = '', shape = 'two', avoid = [], adult = false, mood = '', budget = 130, voice = true }) {
   const first = name.split(/\s+/)[0];
   return `Write only what ${name} types next. One bubble per line. No names, no quotation marks, no narration, no *actions*, nothing typed by ${you}.\n` +
     `Only the words themselves: no labels like "Emotion:" or "Tone:", no scores, no notes about the reply. This is a phone screen, not a scene: never write what ${name} or anyone does, looks like, feels or hears, never "she" or "${first}" for themselves, never "you" the way a story says it. ${first} is "I".\n` +
     `The one exception is the very first line, which nobody ever sees: [mood: what ${first} really feels reading this and why, 4-12 words]. Pick a real, particular feeling (stung, giddy, jealous, relieved, smug, worried sick, fed up, homesick), never "neutral", "fine" or "happy to help"${adult ? '' : ', and nothing romantic'}. Then come the texts, typed by someone who feels exactly that.${mood ? ` Last time they texted they were: ${clip(mood, 140)}. That doesn't vanish; it carries on, or something has changed it.` : ''}\n\n` +
     `How ${name} types — keep to it exactly, the samples show the sound of it, never reuse their words:\n${clip(style, STYLE_MAX) || `Fit it to who ${name} is: caps, punctuation, emoji, spelling and length all say something about them.`}\n\n` +
-    `This reply: ${SHAPES[shape] || SHAPES.two}. Never more than ${mostBubbles(shape)}: a phone buzzing five times for one thought is annoying.${avoid.length ? ` Also: ${avoid.join('; ')}.` : ''}\n\n` +
+    `This reply: ${SHAPES[shape] || SHAPES.two}. Never more than ${mostBubbles(shape)}, and at most ${Math.round(budget / 5.5)} words IN ALL. This is a hard limit, whatever the messages above look like.${avoid.length ? ` Also: ${avoid.join('; ')}.` : ''}\n\n` +
+    `IT IS A CONVERSATION, so ${you} needs room to answer. ${first} says ONE thing and stops. If they ask something, the question is the last thing they send: they never answer it themselves, never stack a second question on it, never say "don't answer that". They don't narrate their own feelings at length, describe what ${you} did back to them, or keep steering to the same subject: if it has been talked about for a while they've had enough of it and something else is on their mind.\n\n` +
     'What makes it a real person and not a chatbot:\n' +
     `- The feeling is IN the typing: CAPS, a word dragged out (nooo), a thought that breaks off, one cold full stop, a joke that dodges the point, a sudden honest line. They react first and inform second. They never name the feeling or explain it tidily.\n` +
     `- They answer what ${you} actually said, and some exact detail of it gets to them. They let the rest go by.\n` +
@@ -103,7 +141,7 @@ export function writerRules({ name, you, style = '', shape = 'two', avoid = [], 
     'A: failed my driving test again\nD: that examiner is a coward and i will be telling him so\n\n' +
     'And dull against alive:\nA: no you weren\'t bothering me\nDULL: ok well im glad\nALIVE: ok good bc i rewrote that text like nine times\n\n' +
     'A: are you mad at me\nB: No.\nB: I\'m at work.\n\n' +
-    `On a line of its own, only when it truly fits (most replies have none, never more than one): [react ❤️] a tapback on ${you}'s last message, any one emoji (usually ${TAPBACKS.join(' ')}) · [typing] ${first} starts, stops and starts again · [unsent: the words] something too honest, taken back · [busy] they answer much later · [read] they leave it on read and type nothing · [photo: what it shows, 8-25 words, who is in it] · [voice: the exact words, 1-3 sentences].`;
+    `On a line of its own, only when it truly fits (most replies have none, never more than one): [react ❤️] a tapback on ${you}'s last message, any one emoji (usually ${TAPBACKS.join(' ')}) · [typing] ${first} starts, stops and starts again · [unsent: the words] something too honest, taken back · [busy] they answer much later · [read] they leave it on read and type nothing · [photo: what it shows, 8-25 words, who is in it]${voice ? ' · [voice: the exact words, at most 20, instead of typing]' : ''}.`;
 }
 
 // ---------- polite filler: what a chatbot says when it has nothing to say ----------
@@ -156,7 +194,7 @@ export function humanize(bubbles, { style = '', you = '', max = 6 } = {}) {
   let named = false;
   for (let t of bubbles) {
     t = tidyEmoji(t).replace(/\*([^*\n]{2,})\*/g, (all, x) => (onlyEmoji(x) ? x : ' ')).replace(/^["“](.*)["”]$/s, '$1').replace(/[‘’]/g, "'").replace(/[“”]/g, '"')
-      .replace(/\s*[—–]\s*/g, careful ? ', ' : ' ').replace(/;\s*/g, ', ').replace(/\s+/g, ' ').replace(/\s+,/g, ',').trim();
+      .replace(/\s*[—–]\s*/g, careful ? ', ' : ' ').replace(/([:;]-?\))(?=\p{L})/gu, '$1 ').replace(/;(?!-?[)\]]|-?[DPp]\b)\s*/g, ', ').replace(/\s+/g, ' ').replace(/\s+,/g, ',').trim();
     if (first) { // saying your name in every text is the surest sign of a machine
       const re = new RegExp(`(?:^${first},?\\s+|,\\s*${first}(?=[.!?]*$))`, 'i');
       t = t.replace(new RegExp(`([.!?])\\s+${first}[.!?]*$`, 'i'), '$1'); // "…is back? Alex?"
@@ -180,7 +218,7 @@ export function humanize(bubbles, { style = '', you = '', max = 6 } = {}) {
     let at = 0; const size = (i) => out[i].length + out[i + 1].length;
     for (let i = 1; i < out.length - 1; i++) if (size(i) < size(at)) at = i;
     if (size(at) > 160) { out.length = max; break; }
-    out.splice(at, 2, `${out[at]}${/[.!?…,\p{Extended_Pictographic}\uFE0F]$/u.test(out[at]) ? '' : careful ? '.' : ','} ${out[at + 1]}`);
+    out.splice(at, 2, `${out[at]}${/[.!?…,\p{Extended_Pictographic}\uFE0F]$|[:;]-?[)DPp]$/u.test(out[at]) ? '' : careful ? '.' : ','} ${out[at + 1]}`);
   }
   return out;
 }

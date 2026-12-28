@@ -6,7 +6,7 @@ import { scrubWords, avoidInstruction, revealing } from '../../public/wordfilter
 import { dropNarration, isNarration, spokenIn, unlabel } from '../../public/textline.js';
 import { CHAPTER_KINDS, nextKinds, goalStage } from '../../public/arcs.js';
 import { movesRequest, cleanMoves, readMoves } from '../lib/moves.mjs';
-import { TAPBACKS, stylePrompt, cleanStyle, pickTextShape, overused, chatLog, writerRules, parseChat, humanize, notesPrompt, robotic, mostBubbles, STYLE_MAX } from '../lib/texting.mjs';
+import { TAPBACKS, stylePrompt, cleanStyle, pickTextShape, overused, chatLog, writerRules, parseChat, humanize, notesPrompt, robotic, mostBubbles, textBudget, oneTurn, voiceAllowed, spokenNote, STYLE_MAX } from '../lib/texting.mjs';
 
 const clip = (s, n) => cut(String(s ?? '').trim(), n);
 
@@ -217,7 +217,7 @@ export function cleanMedia(j) {
 async function texting(b) {
   const you = clip(b.protagonist, 60) || 'the protagonist', c = b.character || {};
   const name = clip(c.name, 60) || 'them';
-  const thread = chatLog(b.thread, { name, you });
+  const thread = chatLog(b.thread, { name, you, brief: true });
   const sent = clip(String(b.photo || '').trim(), 400); // a photo the protagonist just sent
   const said = String(b.message || '').trim();
   const stats = c.stats && typeof c.stats === 'object' ? Object.entries(c.stats).filter(([, v]) => Number.isFinite(Number(v))).slice(0, 10) : [];
@@ -241,16 +241,17 @@ async function texting(b) {
   const theirs = (Array.isArray(b.thread) ? b.thread : []).filter((m) => m.from !== 'you' && !m.unsent).map((m) => String(m.text || ''));
   const feels = (k, or) => { const v = stats.find(([n]) => n === k); return v ? Number(v[1]) : or; };
   const shape = pickTextShape({ said, photo: !!sent, initiate: !!b.initiate, ending: b.ending === true, cold: feels('hostility', 0) >= 6 || feels('affection', 5) <= 2 });
-  const ask = { tag: 'text', writer: b.writer || 'xialong', maxTokens: shape === 'bye' || shape === 'one' ? 140 : 260, temperature: 0.9, penalties: { frequency_penalty: 0.3, presence_penalty: 0.3 },
+  const budget = textBudget({ shape, said, initiate: !!b.initiate }), voice = voiceAllowed({ said, thread: b.thread, initiate: !!b.initiate });
+  const ask = { tag: 'text', writer: b.writer || 'xialong', maxTokens: shape === 'bye' || shape === 'one' ? 110 : 170, temperature: 0.9, penalties: { frequency_penalty: 0.3, presence_penalty: 0.3 },
     system: `This is a real text thread on two phones, inside an interactive story (${clip(b.genre, 60) || 'modern'}). You are ${name}, texting ${you}. ` +
-      `${writerRules({ name, you, style, shape, avoid: overused(theirs), adult: !!b.adult, mood: clip(c.mood, 140) })}\n\n` +
+      `${writerRules({ name, you, style, shape, avoid: overused(theirs), adult: !!b.adult, mood: clip(c.mood, 140), budget, voice })}\n\n` +
       `${b.present ? `${name} is in the same place as ${you} right now, so texting is a little odd — they might text back anyway, or say so.` : `${name} is NOT with ${you}: they answer from where they are, in the middle of whatever they're doing.`} ` +
       (b.adult ? 'Both are adults; if the mood is there they can flirt and be suggestive in their own way — because they want to, not because they were spoken to. ' : '') +
       `${name} remembers everything in the chat, the key moments between them and what happened in the story, and never contradicts it. The numbers for how they feel about ${you} are real: let them decide how warm, sharp, jealous or guarded this is. ` +
       `${avoidInstruction({ god: b.avoid?.god !== false, words: Array.isArray(b.avoid?.words) ? b.avoid.words : [] })} ` +
       picRule +
       (sent ? `${you} just sent a photo — ${name} can see it (it's described in [brackets]) and reacts to something actually in it${b.adult ? '' : '; keep it friendly and non-romantic'}. ` : '') +
-      `${name} sends a photo only when ${you} asks for one or it naturally fits, a voice message only when they'd rather talk. Photos are taken by ${name} themselves${b.racy ? ' and can be as flirty or revealing as the thread has become (both adults)' : ', and stay tasteful — nothing sexual or revealing'}. ` +
+      `${name} sends a photo only when ${you} asks for one or it naturally fits, ${voice ? 'a voice message only when asked for one' : 'and no voice messages now, they just type'}. Photos are taken by ${name} themselves${b.racy ? ' and can be as flirty or revealing as the thread has become (both adults)' : ', and stay tasteful — nothing sexual or revealing'}. ` +
       (b.initiate ? (b.reason
         ? `\n\n${name} texts ${you} FIRST, unprompted${b.when ? ` (${clip(b.when, 40)})` : ''}, because: ${clip(b.reason, 500)}. That's what's on their mind — they open with it the way ${name} would (straight out, sideways, with a jab, or by pretending it's about something else). ` +
           (b.adult ? `If they want ${you}, it can show (their desire: ${Math.max(0, Math.min(100, Math.round(Number(b.desire) || 0)))}/100) — but if they're hurt, jealous or annoyed, that comes first. Never past their limits. ` : '')
@@ -293,7 +294,7 @@ async function texting(b) {
       got = { ...got, replies: kept.length ? kept : spokenIn(r.value) };
     }
   }
-  return { value: { ...got, ...(fresh ? { style: fresh } : {}) }, style, max: mostBubbles(shape) };
+  return { value: { ...got, ...(fresh ? { style: fresh } : {}) }, style, max: mostBubbles(shape), budget, voice };
 }
 // after the bubbles have landed: what this exchange changed
 async function textNotes(b) {
@@ -401,8 +402,10 @@ export default async (req) => {
     const r = await texting(b);
     if (r.error) return json({ error: r.error === 'garbled' ? 'No reply came through — try again.' : r.error }, 502);
     const av = { god: b.avoid?.god !== false, words: Array.isArray(b.avoid?.words) ? b.avoid.words.slice(0, 20) : [] };
-    const replies = humanize(cleanTexts(r.value, { name: b.character?.name, you: b.protagonist }), { style: r.style, you: b.protagonist, max: r.max }).map((x) => scrubWords(x, av));
-    const media = cleanMedia(r.value);
+    const media = cleanMedia(r.value), typed = cleanTexts(r.value, { name: b.character?.name, you: b.protagonist });
+    if (media.voice && !r.voice) { if (!typed.length) typed.push(media.voice); delete media.voice; } // not another one: they type it instead
+    if (media.voice) media.voice = spokenNote(media.voice, b.protagonist);
+    const replies = oneTurn(humanize(typed, { style: r.style, you: b.protagonist, max: r.max }), r.budget).filter((x, i) => !media.voice || (i === 0 && x.length <= 40)).map((x) => scrubWords(x, av));
     if (media.photo && !b.racy && revealing(media.photo)) delete media.photo; // never past what's allowed, whatever the model wrote
     if (media.voice) media.voice = scrubWords(media.voice, av);
     const mem = cleanTextMemory(r.value, { stats: b.character?.stats || {}, traits: (Array.isArray(b.yourTraits) ? b.yourTraits : []).map((t) => t?.name).filter(Boolean) });

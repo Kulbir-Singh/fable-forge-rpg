@@ -4804,7 +4804,7 @@ async function runOffscreen({ force = false } = {}) {
     }
     const base = chronicle() || { name: 'Chronicle', kind: 'other', keys: [], enabled: true, alwaysOn: true, chronicle: true, chapters: [], text: chronicleText([]) };
     const patch = { offAt: n };
-    if (j.contact) {
+    if (j.contact && !(j.contact.kind === 'text' && npcs().some((e) => e.name === j.contact.from && theirTurnTaken(e)))) {
       const msg = { id: `${Date.now()}`, from: j.contact.from, kind: j.contact.kind, text: j.contact.text, at: n, read: false };
       patch.inbox = [...(base.inbox || []), msg].slice(-20); patch.contactAt = n;
       S.notice = `${INBOX_ICON[msg.kind]} ${msg.kind === 'rumor' ? 'You hear something about' : msg.kind === 'arrive' ? 'On the way:' : 'From'} ${msg.from}: “${msg.text.slice(0, 90)}${msg.text.length > 90 ? '…' : ''}”`;
@@ -4887,6 +4887,11 @@ let evtBusy = false;
 const evtKey = () => `ff_evt_${S.char?.id}`;
 const narrPassages = () => S.messages.filter((m) => m.role === 'narrator' && !m.pending);
 function lastTogether(e) { const narr = narrPassages(); for (let k = narr.length - 1; k >= 0; k--) if ((narr[k].meta?.here || []).includes(e.name)) return k + 1; return 0; }
+// They've said their piece and it's your turn, or you two are texting right now: nobody texts first on top of that.
+const theirTurnTaken = (e) => {
+  const last = phoneThread(e).filter((m) => m.from !== 'sys' && !m.unsent).at(-1); if (!last) return false;
+  return Date.now() - (last.t || 0) < 10 * 60e3 || (last.from === 'them' && narratorCount() - (last.n ?? narratorCount()) < 3);
+};
 const lastTextN = (e) => Math.max(-99, ...(e.texts || []).filter((m) => m.from !== 'sys').map((m) => m.n ?? -99));
 function warmTo(e) {
   const st = npcStats(e) || {};
@@ -4912,7 +4917,7 @@ async function maybeEventText({ force = false } = {}) {
   const pool = npcs().filter((e) => !e.present);
   const first = (e) => e.name.split(/\s+/)[0];
   let pick = null, why = '', hungT = null;
-  const due = pool.filter((e) => e.nudge && (e.nudge.due ?? 0) <= n).sort((a, b) => (b.nudge.kind === 'stood') - (a.nudge.kind === 'stood'));
+  const due = pool.filter((e) => e.nudge && (e.nudge.due ?? 0) <= n && !theirTurnTaken(e)).sort((a, b) => (b.nudge.kind === 'stood') - (a.nudge.kind === 'stood'));
   if (due.length && (force || due[0].nudge.kind === 'stood' || n - last >= 3)) { pick = due[0]; why = pick.nudge.why; }
   if (!pick && (force || n - last >= 4)) {
     const narr = narrPassages().slice(-3);
@@ -5097,7 +5102,10 @@ async function receiveTexts(e, j, n) {
     if (!isOpen()) S.notice = `📱 ${e.name.split(/\s+/)[0]} unsent a message`;
     await sleep(between([900, 1800]));
   }
-  for (const r of j.replies) {
+  // you wrote again while they were typing: they stop there and answer that instead
+  const cutIn = () => (npcs().find((x) => x.name === e.name)?.texts || []).some((m) => m.from === 'you' && m.seen === false);
+  for (const [i, r] of j.replies.entries()) {
+    if (i && cutIn()) { j.voice = ''; break; }
     setSh({ typing: true, status: null });
     await sleep(Math.max(450, Math.min(5200, 250 + r.length * 60)) * (0.75 + Math.random() * 0.5));
     if (!here()) return;
@@ -5107,6 +5115,7 @@ async function receiveTexts(e, j, n) {
     await sleep(Math.random() < 0.2 ? between([1500, 3200]) : between([200, 900])); // sometimes one more occurs to them
   }
   if (!here()) return;
+  if (j.replies.length && cutIn()) j.voice = '';
   if (j.voice || j.photo) {
     setSh({ typing: true });
     await sleep(between([1200, 2600]));
@@ -5263,7 +5272,7 @@ async function maybeLateText({ force = false } = {}) {
   if (!force && (!isLate() || document.visibilityState !== 'visible' || S.busy || S.live)) return;
   const last = Number(localStorage.getItem(lateKey()) || 0);
   if (!force && Date.now() - last < 2 * 3600e3) return;
-  const pool = npcs().filter((e) => isAdult(e) && !e.present && desireOf(e) >= 45 && !phoneThread(e).some((m) => Date.now() - (m.t || 0) < 3 * 3600e3));
+  const pool = npcs().filter((e) => isAdult(e) && !e.present && desireOf(e) >= 45 && !theirTurnTaken(e) && !phoneThread(e).some((m) => Date.now() - (m.t || 0) < 3 * 3600e3));
   if (!pool.length) return;
   let r = Math.random() * pool.reduce((a, e) => a + desireOf(e), 0), e = pool[0];
   for (const x of pool) { r -= desireOf(x); if (r <= 0) { e = x; break; } }
@@ -5991,7 +6000,9 @@ const sendNow = () => (pictureReady(S.sheet?.attach) ? (S.sheet.attach.busy ? nu
 function phoneSheet() {
   const sh = S.sheet, e = sh.with ? npcs().find((x) => x.name === sh.with) : null;
   if (!e) return phoneList();
-  const thread = phoneThread(e), first = e.name.split(/\s+/)[0], lastSaid = thread.filter((m) => m.from !== 'sys').at(-1), chat = Chats.get(draftKey(e.name));
+  // what a text changed ("trust +1") is shown for the newest exchange only; plans and promises stay
+  const all = phoneThread(e), lastNote = all.findLast?.((m) => m.from === 'sys')?.t, thread = all.filter((m) => m.from !== 'sys' || /^(?:📌|✓|✗)/u.test(m.text) || m.t === lastNote);
+  const first = e.name.split(/\s+/)[0], lastSaid = thread.filter((m) => m.from !== 'sys').at(-1), chat = Chats.get(draftKey(e.name));
   const elsewhere = npcs().reduce((n, x) => n + (x === e ? 0 : phoneUnread(x)), 0), waiting = lastSaid?.from === 'you' && lastSaid.seen === false;
   const seen = sh.shown, fresh = (m) => seen && !seen.has(m.t); sh.shown = new Set(thread.map((m) => m.t));
   const plans = (e.plans || []).filter((p) => p.status === 'open');
