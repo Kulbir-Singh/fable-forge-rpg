@@ -324,6 +324,7 @@ export function momentEvent({ partners = [], cast = [], stage = 'heated', used =
 export const VOICES = `CHARACTERS ARE PEOPLE, NOT POLITE NPCs:
 - Every named character has their own voice — word choice, rhythm, slang, humour, pet phrases — that fits their age, background and personality, and stays consistent. You could tell who's talking with the names covered.
 - Dialogue is natural and alive: contractions, fragments, interruptions, people talking over each other, teasing, sarcasm, inside jokes, half-finished thoughts, a swear word when it fits the person. Not stiff, formal, hedging or over-explaining — unless that IS who they are.
+- The reader always knows who is talking. A speech tag names its speaker: “Where were you?” Chloe demanded, or she demanded when only one person fits. Never a bare “demanded” or “said” with nobody in front of it. Repeating a name is fine.
 - They have opinions, moods and agendas: they want things, push back, joke, sulk, flirt, get defensive, change the subject, lie, refuse. They don't just agree with the protagonist or wait politely for their turn.
 - Show feelings through what they say and do (subtext, a look, a deflecting joke), never by announcing them ("I feel nervous"). Cut awkward filler like "Um, well, I mean…" unless it's a deliberate tic.
 - Let characters react to each other, not only to the protagonist — banter, rivalries, old history.`;

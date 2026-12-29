@@ -1992,7 +1992,7 @@ test('the narrator gets the variety notes and repetition penalties (and still wo
   const body = JSON.parse(calls.find((c) => c.url.includes('chat')).opts.body);
   const sent = body.messages.map((m) => m.content).join('\n');
   assert.match(sent, /FRESH WRITING/); assert.match(sent, /mindy leans against the doorframe/i); assert.match(sent, /You've slipped into/);
-  assert.equal(body.frequency_penalty, 0.3); assert.equal(body.presence_penalty, 0.25); assert.equal(body.temperature, 0.8);
+  assert.equal(body.frequency_penalty, 0.12); assert.equal(body.presence_penalty, 0.15); assert.equal(body.temperature, 0.8);
 });
 
 test('📱 real texting: quick bubbles in their own style (kept once decided), how soon they answer, left on read, and effects on both of you', async () => {
@@ -2276,6 +2276,14 @@ test('📱 how they feel stays behind the scenes: a note about the character is 
     j = await go('{"replies":["friends dont lie","Chloe Vance is shutting down, pulling away emotionally"]}'); assert.deepEqual(j.replies, ['friends dont lie']);
     j = await go('Chloe Vance is shutting down, pulling away emotionally', 'whatever jake'); assert.deepEqual(j.replies, ['whatever jake']); assert.equal(asked, 2);
   } finally { globalThis.fetch = real; }
+});
+
+test('a passage with a nameless “demanded” is saved with the name in; when it is unclear, the bookkeeping model is asked', async () => {
+  const lore = [{ name: 'Chloe Vance', npc: 'Chloe Vance', kind: 'character', text: 'A friend.', present: true, stats: { trust: 5 } }, { name: 'Rook Hale', npc: 'Rook Hale', kind: 'character', text: 'A rival.', present: true, stats: { trust: 5 } }];
+  const go = async (text) => { scripted = text; calls = []; const ev = await readEvents(await turn(req('/api/turn', 'good', { mode: 'act', input: '> I walk in.', character: { name: 'Jake' }, surpriseChance: 0, lore, cast: lore.map((l) => ({ name: l.name, present: true })) }))); return ev.find((e) => e.type === 'done').narrative; };
+  assert.match(await go('Chloe folds her arms. “Where were you?” demanded.'), /“Where were you\?” Chloe demanded\./); assert.ok(!calls.some((c) => /say who speaks certain lines/.test(c.opts?.body || '')));
+  assert.match(await go('Rook and Chloe turn. “Where were you?” demanded.'), /“Where were you\?” (?:\p{Lu}\p{L}+ )?demanded\./u); assert.ok(calls.some((c) => /say who speaks certain lines/.test(c.opts?.body || '')));
+  const told = calls.filter((c) => c.url.includes('chat')).map((c) => JSON.parse(c.opts.body)).find((b) => b.stream); assert.ok(told.frequency_penalty <= 0.15, 'names are repeated words too'); assert.match(told.messages[0].content, /The reader always knows who is talking/);
 });
 
 test('📱 they answer what you wrote: off-topic replies are caught, unfinished answers are finished, a heart is not an answer to a question', async () => {

@@ -8,6 +8,7 @@ import { romanceNote } from '../lib/romance.mjs';
 import { PACES } from '../../public/romance.js';
 import { env, json, verifyUser, rollSecret, naiHeaders, naiChat, replyText, writerModel, trackerModel, writerRefused, restWriter } from '../lib/common.mjs';
 import { readScene, maskQuotes } from '../lib/scene.mjs';
+import { namelessTags, speakerOf, putNames, whoSaid, readWho } from '../../public/speakers.js';
 import { scrubWords, avoidInstruction } from '../../public/wordfilter.js';
 import { resolveRoll, signRoll, verifyRoll, maybeEvent, storyEvent, RANDOM_EVENT_CHANCE, buildSystem, instructionFor, playersMove, buildMessages, chapterGuide, sceneGuide,
   parseSegment, keywordChanges, pickTrait, talkDifficulty, d, involvedCharacters, sanitizeJudgement, fallbackChanges,
@@ -175,7 +176,8 @@ export default async (req) => {
     const left = Math.max(400, Math.min(ms, T0 + Number(env('TURN_BUDGET_MS', '25000')) - Date.now()));
     return typeof AbortSignal.any === 'function' ? AbortSignal.any([upstream.signal, AbortSignal.timeout(left)]) : upstream.signal;
   };
-  // light penalties on repeated words keep the prose from looping; if NovelAI ever refuses them, ask again without
+  // light penalties on repeated words keep the prose from looping (only light: a name is a repeated word too, and at 0.3 it
+  // started leaving them out: “Where were you?” demanded.); if NovelAI ever refuses them, ask again without
   let writer = writerModel(b.writer), writerNote = null;
   const narrate = (penalties) => naiChat({
     method: 'POST', signal: upstream.signal,
@@ -184,7 +186,7 @@ export default async (req) => {
       model: writer,
       messages, stream: true, max_tokens: maxTokens,
       temperature: Number(env('NOVELAI_TEMPERATURE', '0.8')), top_p: 0.95,
-      ...(penalties ? { frequency_penalty: Number(env('NOVELAI_FREQ_PENALTY', '0.3')), presence_penalty: Number(env('NOVELAI_PRESENCE_PENALTY', '0.25')) } : {}),
+      ...(penalties ? { frequency_penalty: Number(env('NOVELAI_FREQ_PENALTY', '0.12')), presence_penalty: Number(env('NOVELAI_PRESENCE_PENALTY', '0.15')) } : {}),
     }),
   }, { priority: 3, tag: 'narrate' });
   let ai = await narrate(true);
@@ -427,6 +429,20 @@ export default async (req) => {
         seg.narrative = scrubWords(seg.narrative, avoid); // 🚫 words you don't want, rewritten before it's saved
         let continuityFixed = [];
         if (continuityP) { const cj = await continuityP; if (cj) { const fx = applyFixes(seg.narrative, cj); if (fx.fixed.length) { seg.narrative = fx.text; continuityFixed = fx.fixed; } } }
+        // “Where were you?” demanded. → the name goes back in, from the passage itself or, when that's not clear, by asking
+        const nameless = namelessTags(seg.narrative);
+        if (nameless.length) {
+          const names = [...new Set([...inScene, ...cast.map((c) => c.name).filter((n) => seg.narrative.includes(n.split(/\s+/)[0]))])], ctx = { people: names, present: [...inScene], said: actionText || '' };
+          const got = nameless.map((t) => speakerOf(t, ctx)), open = got.map((x, i) => (x ? -1 : i)).filter((i) => i >= 0);
+          if (open.length) try {
+            const q = whoSaid(seg.narrative, open.map((i) => nameless[i]), names, character.name);
+            const r = await naiChat({ method: 'POST', headers: naiHeaders(), signal: deadline(6000), body: JSON.stringify({ model: trackerModel(), max_tokens: 200, temperature: 0,
+              messages: [{ role: 'system', content: q.system }, { role: 'user', content: q.user }] }) }, { priority: 3, tag: 'speakers' });
+            const m = r.ok ? replyText(await r.json()).replace(/<think>[\s\S]*?<\/think>/gi, '').match(/\{[\s\S]*\}/) : null;
+            if (m) readWho(JSON.parse(m[0]), names).forEach((x, k) => { if (x && open[k] != null) got[open[k]] = x; });
+          } catch { if (upstream.signal.aborted) return; }
+          seg.narrative = putNames(seg.narrative, (t, i) => got[i]);
+        }
         send({ type: 'done', narrative: seg.narrative, ...(continuityFixed.length ? { continuity: continuityFixed } : {}), ...(cut ? { cut: true } : {}), ...(reward ? { reward } : {}), ...(roll?.luck ? { usedLuck: true } : {}), rollRequest: seg.rollRequest, traitChanges, npcChanges, ...(Object.keys(npcTraitChanges).length ? { npcTraitChanges } : {}), involved: affected, source,
           cast: castUpdate, scene, outfits: seg.outfits, ...(spice && spice.heat !== 'fade' && seg.moment ? { moment: seg.moment } : {}), ...(spice && spice.heat !== 'fade' && seg.actions?.length ? { actions: seg.actions } : {}) });
       } catch (e) {

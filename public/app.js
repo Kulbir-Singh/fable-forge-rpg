@@ -13,6 +13,7 @@ import { scrubWords, revealing } from './wordfilter.js';
 import { icon, iconify, plainLabel } from './icons.js';
 import { cut, mend } from './emoji.js';
 import { dropTags, cleanPassage, tidyProse } from './tags.js';
+import { namelessTags, nameSpeakers } from './speakers.js';
 import { noThink, isNarration, cleanThread, closing, replyPlan, replyDelay } from './textline.js';
 import { segmentSpeech, speechPlan, pickSeed, guessSex, SEED_POOLS, KOKORO, KOKORO_NARRATOR, kokoroLabel, pickKokoro, wav16 } from './voices.js';
 
@@ -1374,7 +1375,7 @@ function drawStory() {
       m.meta?.roll ? h('div', { class: `roll ${outcomeClass(m.meta.roll.outcome)}` }, rollLine(m.meta.roll),
         m.meta.roll.reason ? h('div', { class: 'muted small' }, m.meta.roll.reason) : null) : null,
       m.meta?.event ? h('div', { class: `event${/^\p{Extended_Pictographic}/u.test(m.meta.event) ? ' bonus' : ''}` }, evLabel(m.meta.event)) : null,
-      editing ? editorFor(m) : h('div', { class: 'prose' }, displayText(m.text)),
+      editing ? editorFor(m) : h('div', { class: 'prose' }, displayText(named(m))),
       newFacesRow(m),
       // pictures go under the passage they show
       S.paintingFor === m.id ? h('div', { class: 'artph painting', role: 'status' }, h('span', { class: 'muted small' }, h('span', { class: 'spin' }, '🎨'), ' Painting this scene…')) : null,
@@ -1421,7 +1422,7 @@ function drawStory() {
       m === lastTold && !S.live && !editing ? recapCard() : null,
       dec ? changeChips(dec.trait_changes) : null,
       !editing ? passageTools(m, isLast, [
-        h('button', { class: 'tool', onclick: () => readAloud(m.text) }, '🔊 Read'),
+        h('button', { class: 'tool', onclick: () => readAloud(named(m)) }, '🔊 Read'),
         h('button', { class: 'tool', disabled: !!S.painting, onclick: () => pictureScene(m) }, S.painting === 'scene' ? '📸 Picturing…' : '📸 Picture it'),
         h('button', { class: 'tool', disabled: !!S.painting, onclick: () => illustrate(m) }, '🎨 Plan a shot')]) : null)));
   }
@@ -1858,6 +1859,7 @@ function composerBox() {
   const draft = S.draft || '', to = S.talkTo ? S.talkTo.split(/\s+/)[0] : '';
   const placeholder = S.inputMode === 'say' ? (to ? `Say something to ${to}…` : 'Say something…')
     : S.inputMode === 'story' ? 'Write the next lines yourself…' : (to ? `What do you do with ${to}?` : 'What do you do?');
+  const waiting = phoneUnreadAll() + unread();
   return h('div', { class: `composer${draft.trim() ? ' hastext' : ''}` },
     irisPopup(),
     momentPanel(),
@@ -1870,6 +1872,8 @@ function composerBox() {
       h('textarea', { id: 'action', rows: 1, value: draft, placeholder, enterkeyhint: S.inputMode === 'story' ? 'enter' : 'send',
         oninput: (e) => { S.draft = e.target.value; autosize(e.target); syncSendBtn(); },
         onkeydown: (e) => { if (e.key === 'Enter' && !e.shiftKey && S.inputMode !== 'story') { e.preventDefault(); sendOrContinue(); } } }),
+      npcs().length ? h('button', { class: `barbtn phonebtn${waiting ? ' hasbadge' : ''}`, 'aria-label': waiting ? `Phone, ${waiting} unread` : 'Phone', title: 'Phone & messages',
+        onclick: () => { S.draft = val('action'); openPhone(); } }, icon('phone'), waiting ? h('i', { class: 'dotn' }, String(waiting)) : null) : null,
       h('button', { class: `barbtn subtle${S.tray ? ' on' : ''}`, 'aria-label': S.tray ? 'Close turn options' : 'Turn options (target, picture, ideas)', onpointerdown: keepFocus,
         onclick: () => { S.draft = val('action'); S.tray = !S.tray; draw(); } }, S.tray ? '×' : '＋'),
       S.messages.length ? h('button', { class: 'barbtn undo', 'aria-label': 'Undo', title: 'Undo the last step', onpointerdown: keepFocus, onclick: undoLast }, '↶') : null,
@@ -1935,7 +1939,7 @@ function historyFrom(msgs) {
     else if (m.role === 'player') out.push({ role: 'assistant', text: m.text }); // the player's own prose is part of the story
     else {
       if (m.meta?.roll) out.push({ role: 'user', text: `[Dice: ${m.meta.roll.trait || 'unskilled'} check — ${m.meta.roll.outcome.toUpperCase()}] ${m.meta.roll.reason || ''}` });
-      if (m.text) out.push({ role: 'assistant', text: m.meta?.dream ? `(The protagonist's dream — none of this really happened.)\n${m.text}` : m.text });
+      if (m.text) out.push({ role: 'assistant', text: m.meta?.dream ? `(The protagonist's dream — none of this really happened.)\n${named(m)}` : named(m) }); // with names back in, so the writer doesn't pick up the habit
     }
   }
   return out;
@@ -3169,6 +3173,13 @@ function splitSentences(p) {
   if (buf.trim()) out.push(buf);
   return out;
 }
+// a passage saved before names were put back: “Where were you?” demanded → Chloe demanded, when it's clear who it was
+function named(m) {
+  if (!m?.text || m.role === 'player' || !namelessTags(m.text).length) return m?.text;
+  const has = (n) => new RegExp(`(?<![\\p{L}])${n.split(/\s+/)[0].replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}])`, 'u').test(m.text);
+  const people = npcs().map((l) => l.name).filter(has), before = S.messages[S.messages.indexOf(m) - 1];
+  return nameSpeakers(m.text, { people, present: people, said: before?.role === 'player' ? before.text : '' });
+}
 function displayText(text, own = false) {
   text = own ? scrub(text) : tidyProse(scrub(text));
   if (own || settings.paragraphs !== 'short') return text;
@@ -3396,7 +3407,7 @@ function bubblesFor(m, p) {
   // 1) the planner's lines (exact speakers)
   if (Array.isArray(rec.lines)) return out(rec.lines.map((l) => ({ who: l.who, text: l.text, kind: l.how || lineKind(l.text, m.text) })));
   // 2) older pictures: guess from the passage, matching names loosely (first names, "you")
-  const segs = segmentSpeech(m.text, npcs().map((l) => ({ name: l.name, keys: l.keys })), S.char?.name).filter((g) => g.who && g.text.trim().length > 1);
+  const segs = segmentSpeech(named(m), npcs().map((l) => ({ name: l.name, keys: l.keys })), S.char?.name).filter((g) => g.who && g.text.trim().length > 1);
   if (!segs.length) return [];
   const inPic = (w) => {
     const name = w === '__you__' ? S.char?.name : w;
@@ -7449,6 +7460,7 @@ function showDice(roll) {
 }
 
 // ---------- slim story bar & unified story hub ----------
+const allStories = () => { S.sheet = null; stopReading(); S.moment = null; ambience(); document.body.classList.remove('inmoment'); S.char = null; S.selected = null; loadCharacters(); };
 function openHub(tab = 'scene') {
   S.toolsOpen = false; S.barOpen = false;
   S.sheet = { type: 'hub', tab };
@@ -7503,7 +7515,7 @@ function hubSheet() {
       h('div', { class: 'hublist' },
         rowBtn('book', 'Full journal & gallery', `${S.decisions.length} decisions · ${S.images.length} pictures · charts`, () => goTab('journal')),
         rowBtn('phone', 'Phone & updates', 'All conversations, calls & news', () => openPhone(), { badge: phoneUnreadAll() + unread() }),
-        rowBtn('home', 'All stories', 'Switch story or start a new one', () => { S.sheet = null; stopReading(); S.moment = null; ambience(); document.body.classList.remove('inmoment'); S.char = null; S.selected = null; loadCharacters(); })),
+        rowBtn('home', 'All stories', 'Switch story or start a new one', allStories)),
       chaps.length ? h('div', { class: 'hubsection' },
         h('div', { class: 'hublabel' }, `Chapters (${chaps.length})`),
         ...chaps.slice(-4).reverse().map((c) => h('div', { class: 'hubchap' }, h('strong', {}, `${c.n}. ${c.title}`), h('p', { class: 'muted small' }, cut(c.summary || '', 150))))) : null,
@@ -7542,6 +7554,7 @@ function storyBar() {
   const unreadTotal = phoneUnreadAll() + unread();
   return h('div', { class: 'sbar-wrap' },
     h('div', { class: 'sbar' },
+      h('button', { class: 'sbicon sbhome', 'aria-label': 'All stories', title: 'All stories', onclick: allStories }, icon('home')),
       p ? h('img', { class: 'sbav', src: p.url, alt: S.char.name, title: S.char.name, onclick: () => openHub('codex') })
         : h('button', { class: 'sbav empty', 'aria-label': 'Your character', onclick: () => openHub('codex') }, S.painting === 'portrait' ? '🎨' : S.char.name[0]),
       h('button', { class: 'sbtitle', onclick: () => openHub('scene') },

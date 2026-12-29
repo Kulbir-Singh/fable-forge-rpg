@@ -1230,6 +1230,10 @@ body.storymode .dock {
 .barbtn.modepill.on { background: color-mix(in srgb, var(--gold) 22%, transparent); color: var(--gold); }
 .barbtn.primary { background: var(--gold); color: #12151e; }
 .barbtn.undo { width: 34px; }
+.barbtn.phonebtn { position: relative; width: 34px; color: var(--ink); }
+.composer .bar textarea::placeholder { white-space: nowrap; }
+.barbtn.phonebtn .dotn { top: 1px; right: -2px; min-width: 17px; height: 17px; font-size: 10px; line-height: 17px; background: var(--gold); color: #12151e; }
+.sbicon.sbhome { width: 34px; color: var(--muted); }
 
 /* Unified Story Hub bottom sheet (and swipe grab handles on all sheets) */
 .sheet {
