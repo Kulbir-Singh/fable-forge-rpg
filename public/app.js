@@ -14,6 +14,7 @@ import { icon, iconify, plainLabel } from './icons.js';
 import { cut, mend } from './emoji.js';
 import { dropTags, cleanPassage, tidyProse } from './tags.js';
 import { namelessTags, nameSpeakers } from './speakers.js';
+import { withoutFill } from './look.js';
 import { noThink, isNarration, cleanThread, closing, replyPlan, replyDelay } from './textline.js';
 import { segmentSpeech, speechPlan, pickSeed, guessSex, SEED_POOLS, KOKORO, KOKORO_NARRATOR, kokoroLabel, pickKokoro, wav16 } from './voices.js';
 
@@ -2560,7 +2561,8 @@ async function saveEdit(m) {
 // ---------- pictures: your saved look, image API, the shot planner ----------
 const lookKey = () => `ff_ptags_${S.char?.id}`;
 const savedLook = () => { try { return localStorage.getItem(lookKey()) || ''; } catch { return ''; } };
-const setLook = (v) => { try { v ? localStorage.setItem(lookKey(), v) : localStorage.removeItem(lookKey()); } catch {} };
+const setLook = (v, fill = '') => { try { v ? localStorage.setItem(lookKey(), v) : localStorage.removeItem(lookKey()); fill ? localStorage.setItem(`${lookKey()}_fill`, fill) : localStorage.removeItem(`${lookKey()}_fill`); } catch {} };
+const lookFill = () => { try { return localStorage.getItem(`${lookKey()}_fill`) || ''; } catch { return ''; } }; // the part of it that wasn't in your words
 // ---------- 👗 Wardrobe: what everyone has on right now (pictures draw exactly this) ----------
 const CLOTH_RE = /\b(shirt|t-shirt|blouse|top|crop top|tank top|camisole|sweater|hoodie|cardigan|jacket|coat|blazer|vest|uniform|serafuku|tie|necktie|dress|gown|sundress|skirt|miniskirt|pants|trousers|jeans|shorts|leggings|tights|pantyhose|stockings|thighhighs|socks|shoes|boots|sneakers|heels|sandals|robe|kimono|apron|armor|armour|cloak|cape|scarf|gloves|hat|cap|bra|panties|underwear|lingerie|bikini|swimsuit|pajamas|nightgown|towel)s?\b/i;
 const usualClothes = (e) => String(e?.imagePrompt || '').split(',').map((x) => x.trim()).filter((x) => CLOTH_RE.test(x)).join(', ');
@@ -2744,6 +2746,13 @@ async function ensureLook() {
   let look = savedLook();
   if (!look) { look = (await imageApi({ action: 'tags', character: heroInfo() })).tags || ''; if (look) setLook(look); }
   return look;
+}
+// Before a main picture is painted: settle what the look leaves open (hair length, eye colour, freckles…). The picture is drawn
+// from it and it's kept with the look, so story pictures from then on show the person in the main picture.
+async function settleFor(name, look, fill, about) {
+  const base = withoutFill(look, fill);
+  try { const j = await imageApi({ action: 'look', kind: 'portrait', look: base, before: fill || '', character: { name, genre: S.char.genre, appearance: String(about || '').slice(0, 1200) } }); if (j.look) return { look: j.look, fill: j.fill || '' }; } catch {}
+  return { look, fill: fill || '' }; // couldn't ask: as it was
 }
 // Pictures load on demand: a story opens with just the list of its pictures, and each one is fetched and decrypted
 // when it scrolls near the screen (or something needs it). Opening a long, picture-heavy story stays quick and cheap.
@@ -3071,10 +3080,12 @@ function sceneCast(text) {
     .slice(0, 6).map((n) => ({ name: n.name, imagePrompt: n.imagePrompt || '', text: n.imagePrompt ? '' : fillNames(n.text, S.char.name, n.name).slice(0, 400) }));
 }
 async function generateImage(kind, message, { replaceId, only, description } = {}) {
+  const was = kind === 'portrait' ? await ensureLook() : '', settled = was ? await settleFor(S.char.name, was, lookFill(), S.char.appearance) : null;
   const res = await fetch('/api/image', {
     method: 'POST', headers: authHeaders(),
     body: JSON.stringify({ kind, text: message?.text || '', model: imageModelNow(), artStyle: settings.artStyle,
-      looks: kind === 'portrait' ? { [S.char.name]: await ensureLook() } : undefined,
+      looks: settled ? { [S.char.name]: settled.look } : undefined,
+      ...(kind === 'portrait' ? { protagonist: S.char.name, ...(youAge() ? { protagonistAge: youAge() } : {}), ...(youAdult() && youFigure() ? { figure: youFigure() } : {}) } : {}), // the same as story pictures send
       cast: only ? npcs().filter((n) => only.includes(n.name)).map((n) => ({ name: n.name, imagePrompt: n.imagePrompt || '', text: n.imagePrompt ? '' : fillNames(n.text, S.char.name, n.name).slice(0, 400) }))
         : sceneCast(message?.text),
       only, description,
@@ -3089,6 +3100,7 @@ async function generateImage(kind, message, { replaceId, only, description } = {
   }).select().single();
   if (error) throw error;
   S.images.push({ id: data.id, kind, message_id: data.message_id, url });
+  if (settled && savedLook() === was) setLook(settled.look, settled.fill); // story pictures follow the new portrait
   // A regenerated portrait replaces the old one; a regenerated scene replaces that scene.
   const stale = kind === 'portrait' ? S.images.filter((i) => i.kind === 'portrait' && i.id !== data.id).map((i) => i.id)
     : replaceId ? [replaceId] : [];
@@ -4834,9 +4846,9 @@ async function suggestLines(e, btn) {
 
 async function paintNpc(e, { quiet = false } = {}) {
   if (S.painting) return;
-  const prompt = e.imagePrompt || '';
   S.painting = `npc:${e.id}`; if (!quiet) { S.notice = `🎨 Painting ${e.name}… (about 15–30 seconds)`; draw(); }
   try {
+    const was = await ensureNpcLook(e).catch(() => ''), settled = was ? await settleFor(e.name, was, e.lookFill, fillNames([e.appearance, e.text].filter(Boolean).join('\n'), S.char.name, e.name)) : null, prompt = settled?.look || '';
     const res = await fetch('/api/image', { method: 'POST', headers: authHeaders(), body: JSON.stringify({
       kind: 'portrait', prompt: prompt || undefined, text: e.text, model: imageModelNow(), artStyle: settings.artStyle,
       ...(isAdult(e) ? { figure: e.figure || undefined, ages: { [e.name]: Number(e.age) } } : {}),
@@ -4844,7 +4856,7 @@ async function paintNpc(e, { quiet = false } = {}) {
     const j = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error((j.error || `Error ${res.status}`) + (j.detail ? ` — ${j.detail}` : ''));
     const { id, ...rest } = S.lore.find((l) => l.id === e.id);
-    await persistLore({ id, ...rest, portrait: await toJpegDataUrl(j.image, 640) });
+    await persistLore({ id, ...rest, portrait: await toJpegDataUrl(j.image, 640), ...(settled && rest.imagePrompt === was ? { imagePrompt: settled.look, lookFill: settled.fill || undefined } : {}) }); // story pictures follow the new portrait
     if (!quiet) S.notice = '';
   } catch (err) { if (!quiet) { S.notice = ''; S.error = err.message; } }
   S.painting = null; draw();

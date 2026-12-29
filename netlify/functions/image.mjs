@@ -7,6 +7,7 @@
 // on, and source#/target#/mutual# action tags so people actually interact.
 // References (people's portraits) keep a face and outfit the same: for one person, or — V5, opt-in — two. Never in a
 // picture where anyone is undressed or anything sexual happens.
+import { lookRequest, settleLook } from '../../public/look.js';
 import { cut } from '../../public/emoji.js';
 import { env, json, verifyUser, naiHeaders, firstFileFromZip, naiChat, replyText, trackerModel } from '../lib/common.mjs';
 import { stripThink, sceneLine } from '../lib/game.mjs';
@@ -263,6 +264,10 @@ export default async (req) => {
 
   try {
     if (action === 'tags') return json({ tags: await appearanceTags(character) });
+    if (action === 'look') { // before a main picture: settle whatever the look leaves open, so story pictures show the same person
+      const base = clip(b.look, 1200), ask = lookRequest({ look: base, about: character.appearance, genre: character.genre, before: clip(b.before, 200) });
+      return json(ask.need.length ? settleLook(base, parseJson(await glm(ask.system, ask.user, 220, 0.9))) : { look: base, fill: '' });
+    }
     // who counts as an adult (the player's own character always does); explicit content only ever involves them
     const ages = { ...(b.ages || {}) };
     if (b.protagonist && String(b.protagonist) === character.name) ages[character.name] = Number(b.protagonistAge) || ages[character.name] || 18;

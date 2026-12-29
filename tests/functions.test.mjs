@@ -258,6 +258,24 @@ test('portrait from a cast member\'s own prompt; protagonist portrait from saved
   assert.match(p.input, /^1boy, solo, portrait, upper body, looking at viewer, silver hair, eyepatch/);
 });
 
+test('a new main picture settles what the look leaves open, and nothing else', async () => {
+  const { missingParts, settleLook, withoutFill, lookRequest } = await import('../public/look.js');
+  assert.deepEqual(missingParts('girl, brown hair, tall'), ['hair length', 'hair style', 'fringe', 'eye colour', 'skin', 'mark']); assert.deepEqual(missingParts('boy, bald, blue eyes, dark skin, beard'), []);
+  assert.deepEqual(missingParts('girl, long wavy auburn hair, blunt bangs, green eyes, tan, freckles'), ['hair style']); assert.deepEqual(missingParts(''), ['hair colour', 'hair length', 'hair style', 'fringe', 'eye colour', 'skin', 'mark']);
+  const r = settleLook('girl, brown hair, tall', { 'hair colour': 'pink hair', 'hair length': 'Long hair.', 'eye colour': 'green eyes, nude', skin: 'young skin', mark: 'large breasts', fringe: 'red dress', 'hair style': '' });
+  assert.deepEqual(r, { look: 'girl, brown hair, tall, long hair, green eyes', fill: 'long hair, green eyes' }); assert.ok(!/pink|nude|young|breasts|dress/.test(r.look), 'your words stay, and only face and hair are added');
+  assert.equal(withoutFill(r.look, r.fill), 'girl, brown hair, tall', 'the next one can come out different'); assert.equal(withoutFill('girl, green eyes', ''), 'girl, green eyes'); assert.deepEqual(settleLook('girl', null), { look: 'girl', fill: '' });
+  assert.match(lookRequest({ look: 'girl, brown hair', before: 'long hair' }).user, /Details needed: hair length, .*\n/); assert.match(lookRequest({ before: 'long hair' }).user, /last picture had: long hair/);
+  // the endpoint; a look that says everything costs no call
+  const real = globalThis.fetch; let asked = 0;
+  try {
+    globalThis.fetch = async (u, o = {}) => { if (!String(u).includes('chat/completions')) return real(u, o); asked++; return new Response(JSON.stringify({ choices: [{ message: { content: '{"hair length":"short hair","eye colour":"grey eyes","skin":"pale skin","mark":"freckles","fringe":"blunt bangs","hair style":"messy hair"}' } }] }), { headers: { 'content-type': 'application/json' } }); };
+    const go = async (look) => (await image(req('/api/image', 'good', { action: 'look', look, character: { name: 'Mindy', genre: 'Modern', appearance: 'Brown hair.' } }))).json();
+    const j = await go('girl, brown hair'); assert.equal(j.look, 'girl, brown hair, short hair, messy hair, blunt bangs, grey eyes, pale skin, freckles'); assert.equal(j.look, `girl, brown hair, ${j.fill}`); assert.equal(asked, 1);
+    assert.deepEqual(await go(j.look), { look: j.look, fill: '' }); assert.equal(asked, 1);
+  } finally { globalThis.fetch = real; }
+});
+
 test('appearance → tags endpoint', async () => {
   const j = await (await image(req('/api/image', 'good', { action: 'tags', character: { name: 'Ash', appearance: 'Silver hair, scar' } }))).json();
   assert.equal(j.tags, 'girl, silver hair, scar over left eye, grey cloak');
