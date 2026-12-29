@@ -2256,6 +2256,28 @@ test('📱 a conversation, not a speech: replies match yours in length, stop at 
   globalThis.textReply = null;
 });
 
+test('📱 how they feel stays behind the scenes: a note about the character is never one of their texts', async () => {
+  const { innerNote, dropNotes, cleanThread } = await import('../public/textline.js'), { parseChat } = await import('../netlify/lib/texting.mjs'), N = 'Chloe Vance';
+  for (const x of ['Chloe Vance is shutting down, pulling away emotionally', 'Chloe Vance is shutting down, pulling away emotionally.', 'Chloe is hurt and getting defensive', 'Chloe feels betrayed', 'Chloe seems guarded now.', 'She is hurt and pulling away.', 'Shutting down, pulling away emotionally', 'hurt, guarded, closing off', '(Chloe Vance is putting up walls)', 'Chloe Vance is trying to stay calm', "Chloe's pulling away"]) { assert.ok(innerNote(x, N), x); assert.equal(dropNotes(x, N), '', x); }
+  for (const x of ['but friends dont lie to each other first', 'chloe needs coffee', 'Chloe Vance has entered the chat', 'Chloe Vance is officially a senior!!', 'Chloe is not amused lol', 'im shutting down', 'I am hurt and honestly pulling away', "she's pissed at me", 'my mom is upset', 'he hurt me', 'the bar is shutting down', "Rook's angry again", 'Dana is upset, call her', 'hurt?', 'pulling away from the station now', 'you hurt my feelings', 'cold', 'shes being so cold to everyone', 'youre so cold and distant lately', 'stay distant then', 'hurt people hurt people', 'Fine.', 'ok']) { assert.ok(!innerNote(x, N), x); assert.equal(dropNotes(x, N), x); }
+  assert.equal(dropNotes('friends dont lie first. Chloe Vance is shutting down, pulling away emotionally', N), 'friends dont lie first.');
+  const say = (t) => parseChat(t, { name: N, you: 'Jake' });
+  assert.deepEqual(say('but friends dont lie to each other first\nChloe Vance is shutting down, pulling away emotionally'), { replies: ['but friends dont lie to each other first'], mood: 'Chloe Vance is shutting down, pulling away emotionally' });
+  assert.deepEqual(say('[mood: stung]\nok\nChloe Vance is shutting down').mood, 'stung');
+  assert.deepEqual(say('[mood: stung that he lied,\nChloe Vance is shutting down, pulling away emotionally]\nok').replies, ['ok']); assert.deepEqual(say('[mood: hurt (he lied). Chloe is pulling away]\nok').replies, ['ok']); assert.deepEqual(say('[mood: smug] told you').replies, ['told you']); assert.deepEqual(say('ok\n[react 😂]'), { replies: ['ok'], react: '😂' });
+  assert.deepEqual(cleanThread([{ from: 'them', text: 'but friends dont lie to each other first', n: 1 }, { from: 'them', text: 'Chloe Vance is shutting down, pulling away emotionally', n: 1 }, { from: 'you', text: 'Chloe Vance is shutting down', n: 1 }], N).map((m) => m.text), ['but friends dont lie to each other first', 'Chloe Vance is shutting down'], 'gone from saved chats too; yours are never touched');
+  // the whole way through, in both shapes a reply can come in; only a note → asked again
+  const { default: chapter } = await import('../netlify/functions/chapter.mjs'), real = globalThis.fetch;
+  try {
+    let replies = [], asked = 0; const out = (content) => new Response(JSON.stringify({ choices: [{ message: { content } }] }), { headers: { 'content-type': 'application/json' } });
+    globalThis.fetch = async (url, opts = {}) => { if (!String(url).includes('chat/completions')) return real(url, opts); if (/You check whether a text message/.test(opts.body)) return out('{"answers":true}'); asked++; return out(replies.shift() ?? ''); };
+    const go = async (...r) => { replies = r; asked = 0; return (await chapter(req('/api/chapter', 'good', { action: 'text', message: 'i thought we were friends', protagonist: 'Jake', character: { name: N, textStyle: 'Loose typist.' } }))).json(); };
+    let j = await go('but friends dont lie to each other first\nChloe Vance is shutting down, pulling away emotionally'); assert.deepEqual(j.replies, ['but friends dont lie to each other first']); assert.equal(asked, 1);
+    j = await go('{"replies":["friends dont lie","Chloe Vance is shutting down, pulling away emotionally"]}'); assert.deepEqual(j.replies, ['friends dont lie']);
+    j = await go('Chloe Vance is shutting down, pulling away emotionally', 'whatever jake'); assert.deepEqual(j.replies, ['whatever jake']); assert.equal(asked, 2);
+  } finally { globalThis.fetch = real; }
+});
+
 test('📱 they answer what you wrote: off-topic replies are caught, unfinished answers are finished, a heart is not an answer to a question', async () => {
   const { copiedExample, oneTurn } = await import('../netlify/lib/texting.mjs');
   assert.ok(copiedExample(['was it the parallel parking'], 'how was work') && !copiedExample(['was it the parallel parking'], 'failed my driving test') && !copiedExample(['ok cool'], ''));

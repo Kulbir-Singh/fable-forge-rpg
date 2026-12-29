@@ -3,7 +3,7 @@
 // data format to fill in, which is what made texts sound like answers to a form. What the chat changed (feelings, plans,
 // memories) is worked out afterwards by the bookkeeping model.
 import { cut, tidyEmoji, tapback, onlyEmoji, noEmoji } from '../../public/emoji.js';
-import { noThink, unlabel } from '../../public/textline.js';
+import { noThink, unlabel, dropNotes } from '../../public/textline.js';
 const clip = (s, n) => cut(String(s ?? '').trim(), n);
 export const STYLE_MAX = 1900;
 
@@ -162,7 +162,9 @@ export function answerCheck({ you, name, said, replies, before = '' }) {
 // Plain lines → { mood, replies, react, unsent, hesitate, wait, photo, voice }
 export function parseChat(text, { name = '', you = '' } = {}) {
   const out = { replies: [] }, low = (x) => String(x || '').toLowerCase().split(/\s+/)[0];
-  const lines = tidyEmoji(noThink(text)).replace(/```\w*/g, '').split(/\n+/).map((l) => l.trim()).filter(Boolean);
+  // the hidden first line sometimes runs over several lines, or has brackets of its own: all of it stays hidden
+  const seen = tidyEmoji(noThink(text)).replace(/```\w*/g, '').replace(/^([ \t]*)\[\s*mood\s*:((?:[^\[\]]|\[[^\[\]]*\]){1,600})\]/im, (all, lead, v) => `${lead}[mood: ${v.replace(/[()*[\]]/g, ' ').replace(/\s+/g, ' ').trim()}]\n`);
+  const lines = seen.split(/\n+/).map((l) => l.trim()).filter(Boolean);
   for (let l of lines) {
     const mood = l.match(/^[\s[(*]*mood\s*:\s*([^\])*]+)[\])*]*\s*(.*)$/i); // the feeling behind it: kept for next time, never shown
     if (mood) { out.mood ??= clip(mood[1], 140); l = mood[2].trim(); if (!l) continue; }
@@ -178,13 +180,14 @@ export function parseChat(text, { name = '', you = '' } = {}) {
       const k = kind.toLowerCase(), v = val.trim().replace(/^["“]|["”]$/g, '');
       if (k.startsWith('react')) { const e = tapback(v); if (e) out.react ??= e; }
       else if (k === 'typing' || k === 'busy' || k === 'read' || k === 'left on read') { if (v && all !== l) return all; if (k === 'typing') out.hesitate = true; else out.wait = k === 'busy' ? 'busy' : 'ignore'; }
-      else if (v) out[k] ??= v;
+      else if (v && (k !== 'voice' || dropNotes(v, name))) out[k] ??= k === 'voice' ? dropNotes(v, name) : v;
       return ' ';
     }).trim();
     const boxed = l.match(/^([[(*])\s*(.+?)\s*[\])*]$/);
     if (boxed && onlyEmoji(boxed[2])) { if (boxed[1] === '[') { out.react ??= tapback(boxed[2]); continue; } l = boxed[2]; } // "(😭)" is a 😭
     if (/^[—–-]{1,3}[^—–]*[—–-]{1,3}$/.test(l) || /^\(.*\)$/.test(l) || /^\[.*\]$/.test(l)) continue; // "— later —", (narration)
     l = l.replace(/^[-•]\s+/, '').trim();
+    const told = dropNotes(l, name); if (told !== l) { if (!told) out.mood ??= clip(l, 140); l = told; } // "Chloe Vance is shutting down": how they feel is kept for next time, and never sent
     if (l) out.replies.push(l);
   }
   if (out.replies.length || out.photo || out.voice) { if (out.wait === 'ignore') delete out.wait; }

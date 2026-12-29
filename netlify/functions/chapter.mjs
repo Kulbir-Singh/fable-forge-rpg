@@ -3,7 +3,7 @@
 import { cut, tapback } from '../../public/emoji.js';
 import { json, verifyUser, naiJson, looseJson, env, naiWrite } from '../lib/common.mjs';
 import { scrubWords, avoidInstruction, revealing } from '../../public/wordfilter.js';
-import { dropNarration, isNarration, spokenIn, unlabel } from '../../public/textline.js';
+import { dropNarration, dropNotes, isNarration, spokenIn, unlabel } from '../../public/textline.js';
 import { CHAPTER_KINDS, nextKinds, goalStage } from '../../public/arcs.js';
 import { closing } from '../../public/textline.js';
 import { movesRequest, cleanMoves, readMoves } from '../lib/moves.mjs';
@@ -274,7 +274,10 @@ async function texting(b) {
   let r = await naiWrite(ask);
   if (r.error) return r;
   // some models answer in JSON anyway: take that too
-  const read = (v) => (/^\s*(?:```(?:json)?\s*)?\{/.test(v) ? looseJson(v) : null) || parseChat(v, { name, you });
+  const read = (v) => {
+    const j = /^\s*(?:```(?:json)?\s*)?\{/.test(v) ? looseJson(v) : null; if (!j) return parseChat(v, { name, you });
+    return Array.isArray(j.replies) ? { ...j, replies: j.replies.map((x) => dropNotes(typeof x === 'string' ? x : x?.text ?? '', name)).filter((x) => x.trim()) } : j;
+  };
   let got = read(r.value);
   const lines = (g) => (Array.isArray(g.replies) ? g.replies : []).map(String);
   const over = !!b.initiate || b.ending === true || (!!said && !!closing(said.split(/\n+/).at(-1)) && !/\?/.test(said));

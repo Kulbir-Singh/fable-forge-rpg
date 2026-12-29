@@ -52,7 +52,27 @@ export function narrationScore(text, name = '') {
   if (/\b(?:i|i'm|i’m|im|i'll|i’ll|i've|i’ve|i'd|me|my|mine|we|we're|us|our)\b/i.test(t)) s -= 2; // a person texting is "I"
   return s;
 }
-export const isNarration = (text, name) => narrationScore(text, name) >= 4;
+// ---------- a note about how they feel, which is for behind the scenes ----------
+// "Chloe Vance is shutting down, pulling away emotionally": the model's own stage direction. Nobody texts that about themselves.
+const INNER = /\b(?:emotionally|emotional(?: distance| walls?)?|shut(?:s|ting)? down|clos(?:es|ing) (?:off|up)|pull(?:s|ing) (?:away|back)|withdraw(?:s|ing|n)|retreat(?:s|ing)|guarded|defensive(?:ly|ness)?|vulnerab(?:le|ility)|conflicted|(?:putting|puts) up walls?|walls? (?:up|going up)|deflect(?:s|ing)|mask(?:s|ing) (?:her|his|their|the)|hid(?:es|ing) (?:her|his|their|the|behind)|dismissive(?:ly)?|passive[- ]aggressive(?:ly)?|softening|soften(?:s)?|warming up|testing (?:him|her|them)|lash(?:es|ing) out|bristl(?:es|ing)|distant|detached|cold(?:er|ly)?|aloof|wary|insecure|resentful|betray(?:ed|al)|hurt|wounded|stung|bitter|angry|furious|upset|flustered|embarrassed|mortified|ashamed|guilty|jealous|anxious|nervous|relieved|hopeful|heartbroken|devastated|overwhelmed|frustrated|disappointed|suspicious|flirt(?:y|atious|ing)|playful(?:ly)?|teasing(?:ly)?|affectionate|feeling|feelings|tone|mood)\b/gi;
+const LIGHT = /[!?\p{Extended_Pictographic}]|\b(?:i|i'?m|im|i'?ll|i'?ve|i'?d|me|my|mine|myself|we|us|our|idk|lol|lmao|haha\w*|omg|btw|tbh|rn|ur|u)\b/iu; // somebody is really typing, or joking about themselves
+const STATE = "(?:(?:is|was|feels?|felt|seems?|seemed|looks?|looked|sounds?|sounded|remains?|stays?|stayed|becomes?|became|grows?|grew|gets?|got|goes|went|starts?|started|begins?|began|tries|tried|appears?)\\b|(?:'s|’s)\\s)";
+export function innerNote(text, name = '') {
+  const t = String(text || '').trim().replace(/^[\s"“(*_[]+|[\s"”)*_\]]+$/g, ''), full = String(name).trim(), first = full.split(/\s+/)[0];
+  if (t.length < 8 || LIGHT.test(t)) return false;
+  const inner = new Set((t.match(INNER) || []).map((x) => x.toLowerCase())).size;
+  if (full.includes(' ') && new RegExp(`^${esc(full)}\\s*${STATE}`, 'u').test(t)) return inner > 0 || /^\S+(?:\s+\S+)*?\s+(?:is|was)\s+(?:\p{L}+ly\s+)?\p{L}+ing\b/u.test(t); // their own full name, and what they're doing
+  if (first.length > 1 && new RegExp(`^${esc(first)}\\s*${STATE}`, 'u').test(t)) return inner > 0;
+  if (/^(?:She|He|They)(?:['’](?:s|re)| is| are| feels?| seems?)\b/.test(t)) return inner > 1;
+  return inner > 1 && /^(?:\p{L}+ly,? )?(?:shutting|pulling|closing|withdrawing|retreating|hiding|masking|deflecting|putting|feeling|softening|bristling|lashing|guarded|defensive|withdrawn|hurt|wounded|stung|conflicted|distant|detached|wary)\b/iu.test(t) && !/\b(?:you|your)\b/i.test(t); // the same with nobody named
+}
+// a message without such notes: a whole line of it goes, or just the sentence tacked onto real words
+export function dropNotes(text, name = '') {
+  const s = String(text ?? ''); if (innerNote(s, name)) return '';
+  const parts = s.match(/[^.!?…\n]+(?:[.!?…]+["”)\]*]*|\n|$)\s*/g) || [];
+  return parts.length > 1 && parts.some((x) => innerNote(x, name)) ? parts.filter((x) => !innerNote(x, name)).join('').trim() : s;
+}
+export const isNarration = (text, name) => innerNote(text, name) || narrationScore(text, name) >= 4;
 // one reply's bubbles: if any of it is plainly narration, the rest of the telling goes with it; real lines stay
 export function dropNarration(bubbles, name = '') {
   if (!bubbles.some((b) => isNarration(b, name))) return bubbles;
@@ -69,7 +89,7 @@ export function cleanThread(list, name = '') {
     const m = list[i], plain = (x) => x && x.from === 'them' && x.text && !x.photo && !x.voice && !x.unsent;
     if (!plain(m)) { out.push(m); i++; continue; }
     const run = []; while (plain(list[i]) && (list[i].n ?? 0) === (m.n ?? 0)) run.push(list[i++]);
-    const said = run.map((x) => { const text = unlabel(/think|<\||[\uFFFD\uD800-\uDFFF\u2600-\u27BF]|:\w+:/i.test(x.text) ? tidyEmoji(noThink(x.text)).trim() : x.text); return text === x.text ? x : { ...x, text }; }).filter((x) => x.text);
+    const said = run.map((x) => { const text = unlabel(/think|<\||[\uFFFD\uD800-\uDFFF\u2600-\u27BF]|:\w+:/i.test(x.text) ? tidyEmoji(noThink(x.text)).trim() : x.text), told = dropNotes(text, name); return told === x.text ? x : { ...x, text: told }; }).filter((x) => x.text);
     const keep = new Set(dropNarration(said.map((x) => x.text), name));
     out.push(...said.filter((x) => keep.has(x.text)));
   }
