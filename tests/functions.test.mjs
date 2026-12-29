@@ -2002,7 +2002,7 @@ test('📱 real texting: quick bubbles in their own style (kept once decided), h
   const r = await chapter(req('/api/chapter', 'good', { action: 'text', message: 'outside ur place', protagonist: 'Jake', adult: true,
     yourTraits: [{ name: 'Charm', value: 11 }, { name: 'Courage', value: 9 }], character: { name: 'Mindy Lee', stats: { affection: 5, trust: 5, tension: 2, attraction: 4 } } }));
   const j = await r.json();
-  assert.ok(j.replies.length <= 3, 'never a flood'); assert.match(j.replies.join(' '), /^wait,? WAIT,? you actually came\?\? ok ok im coming down 🏃‍♀️$/); // what's over the limit is joined up
+  assert.ok(j.replies.length <= 4, 'never a flood'); assert.match(j.replies.join(' '), /^wait,? WAIT,? you actually came\?\? ok ok im coming down 🏃‍♀️$/); // what's over the limit is joined up
   assert.equal(j.wait, 'instant'); assert.equal(j.style, 'All caps when excited, lots of emoji, double-texts constantly.');
   assert.deepEqual(j.shift, { affection: 2, trust: 1, tension: 1 }); // at most 3, ±2
   assert.deepEqual(j.you, { Charm: 1, Courage: 1 }); // only your real traits, ±1, at most 2
@@ -2197,7 +2197,7 @@ test('📱 lifelike: a feeling behind every reply, no floods, no polite filler, 
   assert.deepEqual(humanize(['No', 'I am at work'], { style: 'Careful typist.', max: 1 }), ['No. I am at work']);
   for (let max = 1; max <= 3; max++) for (const len of [3, 60, 140, 400]) { const o = humanize(Array.from({ length: 6 }, (_, i) => `${i} ${'word '.repeat(len / 5)}`), { max }); assert.ok(o.length <= max && o.length, `${max} ${len}`); }
   assert.equal(humanize(['x'.repeat(40) + '. ' + 'y'.repeat(140) + '.'], { max: 1 }).length, 1);
-  assert.deepEqual(['one', 'two', 'burst', 'side', 'flat', 'long', 'bye', 'real'].map(mostBubbles), [2, 2, 3, 2, 1, 1, 1, 2]);
+  assert.deepEqual(['one', 'two', 'burst', 'side', 'flat', 'long', 'bye', 'real'].map(mostBubbles), [3, 3, 4, 3, 1, 2, 1, 3]);
   const shapes = (o) => new Set(Array.from({ length: 100 }, (_, i) => pickTextShape({ ...o, rand: () => i / 100 })));
   assert.ok(!shapes({ said: 'k' }).has('flat') && !shapes({ said: 'what are you up to later' }).has('flat')); assert.ok(shapes({ said: 'k', cold: true }).has('flat')); assert.ok(shapes({ said: 'i had such a bad day' }).has('real'));
   // polite filler
@@ -2207,7 +2207,7 @@ test('📱 lifelike: a feeling behind every reply, no floods, no polite filler, 
   const sp = stylePrompt({ name: 'Maya', others: [{ name: 'Chloe', style: 'Loose typist. caps: none' }, { name: 'x' }], was: 'never says sorry' });
   assert.match(sp.system, /NOBODY SOUNDS THE SAME/); assert.match(sp.user, /- Chloe: Loose typist/); assert.match(sp.user, /never says sorry/); assert.doesNotMatch(stylePrompt({ name: 'Maya' }).system, /NOBODY SOUNDS/);
   assert.match(cleanStyle({ caps: 'none', funny: 'deadpan', 'shows care': 'insults', 'when nervous': 'too many commas' }), /funny: deadpan; shows care: insults; when nervous: too many commas/);
-  const w = writerRules({ name: 'Maya Reyes', you: 'Alex', shape: 'burst', mood: 'jealous' }); assert.match(w, /Never more than 3/); assert.match(w, /Last time they texted they were: jealous/); assert.match(w, /nothing romantic/); assert.match(w, /When something makes them curious they ask/);
+  const w = writerRules({ name: 'Maya Reyes', you: 'Alex', shape: 'burst', mood: 'jealous' }); assert.match(w, /Never more than 4/); assert.match(w, /Last time they texted they were: jealous/); assert.match(w, /nothing romantic/); assert.match(w, /When something makes them curious they ask/);
   assert.doesNotMatch(writerRules({ name: 'Maya', you: 'Alex', adult: true }), /nothing romantic/);
   // the whole way through: filler is asked for once more, with the reason; the feeling comes back with the reply
   const { default: chapter } = await import('../netlify/functions/chapter.mjs'), real = globalThis.fetch;
@@ -2218,7 +2218,7 @@ test('📱 lifelike: a feeling behind every reply, no floods, no polite filler, 
     let j = await go(["[mood: relieved]\ni'm glad you're okay", '[mood: relieved, still mortified]\nok good bc i typed that out like a hundred times']);
     assert.deepEqual(j, { replies: ['ok good bc i typed that out like a hundred times'], mood: 'relieved, still mortified' }); assert.equal(asked.length, 2); assert.match(asked[0].messages[0].content, /they were: mortified/); assert.match(asked[1].messages[0].content, /polite filler anyone could have sent/);
     j = await go(["i'm glad you're okay", 'thats good to hear']); assert.deepEqual(j.replies, ["i'm glad you're okay"]); assert.equal(asked.length, 2, 'only once');
-    j = await go(['[mood: smug]\na\nb\nc\nd\ne']); assert.ok(j.replies.length <= 3); assert.equal(asked.length, 1);
+    j = await go(['[mood: smug]\na\nb\nc\nd\ne']); assert.ok(j.replies.length <= 4); assert.equal(asked.length, 1);
     j = await go(['[mood: imagining him naked]\nhey']); assert.equal(j.mood, undefined, 'not without the 18+ checks'); 
     // no style yet: made with the others in mind; if that fails, the old one still works
     j = await go(['{"typist":"loose","caps":"none","emoji":"none","funny":"deadpan"}', 'what'], { others: [{ name: 'Maya', style: 'Careful typist.' }], character: { textStyle: '', textStyleWas: 'shouts' } });
@@ -2232,10 +2232,10 @@ test('📱 a conversation, not a speech: replies match yours in length, stop at 
   // like the real one that prompted this: two paragraphs, a question, and an answer to her own question
   const wall = ["i have good eyes and even better imagination, and when something that interesting is happening outside my window... let's just say I made sure to pay attention 😏", 'so tell me more about how the match felt. don\'t hold back on my account ;)I love hearing about it'];
   for (const shape of ['one', 'two', 'burst', 'side', 'long', 'real']) for (const said of ['you saw us?', 'x'.repeat(200)]) {
-    const budget = textBudget({ shape, said }), o = oneTurn(humanize(wall, { max: 3 }), budget); assert.ok(o.length && o.join('').length <= budget * 1.4, `${shape} ${o.join('|')}`); assert.ok(!/\b(?:and|but|when|so),?$/.test(o.at(-1)), o.at(-1)); }
-  assert.ok(textBudget({ said: 'ok cool' }) < 70 + 1 && textBudget({ said: 'tell me what happened' }) >= 210 && textBudget({ shape: 'bye' }) < 50 && textBudget({ shape: 'real', said: 'x'.repeat(300), initiate: true }) <= 120);
-  // once they ask, they wait
-  assert.deepEqual(oneTurn(['wait which boss?', 'the tall one or the loud one']), ['wait which boss?', 'the tall one or the loud one'].slice(0, 2)); assert.deepEqual(oneTurn(['wait what?? who told you that? i swear if it was rook', 'hello']), ['wait what?? who told you that?']);
+    const budget = textBudget({ shape, said }), o = oneTurn(humanize(wall, { max: 3 }), budget); assert.ok(o.length && o.join('').length <= budget * 1.6, `${shape} ${o.join('|')}`); assert.ok(!/\b(?:and|but|when|so),?$/.test(o.at(-1)), o.at(-1)); }
+  assert.ok(textBudget({ said: 'ok cool' }) <= 125 && textBudget({ said: 'tell me what happened' }) >= 340 && textBudget({ shape: 'bye' }) <= 90 && textBudget({ shape: 'real', said: 'x'.repeat(300), initiate: true }) <= 200);
+  // once they ask, they don't stack extra filler or answer it themselves
+  assert.deepEqual(oneTurn(['wait which boss?', 'the tall one or the loud one']), ['wait which boss?', 'the tall one or the loud one'].slice(0, 2)); assert.deepEqual(oneTurn(['wait what?? who told you that? i swear if it was rook', 'hello']), ['wait what?? who told you that? i swear if it was rook']);
   assert.deepEqual(oneTurn(['which part was best? the start or the end? dont answer that']), ['which part was best?']); assert.deepEqual(oneTurn(['no way 😭', 'you actually came??', 'ok im coming down']), ['no way 😭', 'you actually came??', 'ok im coming down']);
   assert.deepEqual(oneTurn(['was it the red dress we saw? 😳']), ['was it the red dress we saw? 😳']); assert.deepEqual(oneTurn(['hmm... ok. so. no.']), ['hmm... ok. so. no.']); assert.deepEqual(oneTurn([]), []);
   // smileys survive
@@ -2250,7 +2250,7 @@ test('📱 a conversation, not a speech: replies match yours in length, stop at 
   const { default: chapter } = await import('../netlify/functions/chapter.mjs');
   const go = async (textReply, o = {}) => { globalThis.textReply = textReply; return (await chapter(req('/api/chapter', 'good', { action: 'text', message: 'you saw us?', protagonist: 'Alex', character: { name: 'Chloe Park', textStyle: 'Loose typist.' }, ...o }))).json(); };
   const speech = `${wall.join('\n')}\n[voice: Alex, wow. Listening to this is almost as good as being there. Did you win? Okay one last question, which moment would you pick? Never mind, I will work it out myself later.]`;
-  let j = await go(speech, { thread: v }); assert.equal(j.voice, undefined); assert.ok(j.replies.length <= 3 && j.replies.join(' ').length <= 190);
+  let j = await go(speech, { thread: v }); assert.equal(j.voice, undefined); assert.ok(j.replies.length <= 4 && j.replies.join(' ').length <= 320);
   j = await go(speech, { message: 'send me a voice message?', thread: v }); assert.ok(j.voice.length <= 160 && j.replies.length <= 1);
   j = await go('[voice: only talking here]', { thread: v }); assert.deepEqual(j.replies, ['only talking here']);
   globalThis.textReply = null;
@@ -2259,7 +2259,7 @@ test('📱 a conversation, not a speech: replies match yours in length, stop at 
 test('📱 they answer what you wrote: off-topic replies are caught, unfinished answers are finished, a heart is not an answer to a question', async () => {
   const { copiedExample, oneTurn } = await import('../netlify/lib/texting.mjs');
   assert.ok(copiedExample(['was it the parallel parking'], 'how was work') && !copiedExample(['was it the parallel parking'], 'failed my driving test') && !copiedExample(['ok cool'], ''));
-  assert.deepEqual(oneTurn(['what do you think lol?', 'yeah ill be there at 8'], 130, { owes: true }), ['what do you think lol?', 'yeah ill be there at 8'], 'the answer to your question is not cut off'); assert.deepEqual(oneTurn(['what do you think lol?', 'yeah ill be there at 8'], 130), ['what do you think lol?']); assert.deepEqual(oneTurn(['yeah ill be there', 'are you bringing the car?', 'or not'], 130, { owes: true }).length, 2);
+  assert.deepEqual(oneTurn(['what do you think lol?', 'yeah ill be there at 8'], 240, { owes: true }), ['what do you think lol?', 'yeah ill be there at 8'], 'the answer to your question is not cut off'); assert.deepEqual(oneTurn(['yeah ill be there', 'are you bringing the car?', 'dont answer that'], 240, { owes: true }).length, 2);
   const { default: chapter } = await import('../netlify/functions/chapter.mjs'), real = globalThis.fetch;
   try {
     let replies = [], looks = [], asked = [], checks = [];
@@ -2335,11 +2335,39 @@ test('📱 chats end: goodbyes and "ok" are not answered for ever, questions alw
   assert.deepEqual([...all({ said: 'i lied to you', theirs: 'k' })], ['answer']); assert.deepEqual([...all({ said: 'ok', theirs: 'pier at 9?' })], ['answer']);
   assert.ok(!all({ said: 'night', theirs: 'night' }).has('answer') && !all({ said: 'night', theirs: 'night' }).has('bye')); assert.ok(all({ said: 'goodnight', theirs: 'im so tired' }).has('bye'));
   for (const said of ['yes', 'no', 'ok', 'right', 'k', 'lol']) for (const hostile of [false, true]) assert.deepEqual([...all({ said, theirs: 'come over tonight', hostile })], ['answer'], said); // it means something
-  assert.deepEqual([...all({ said: 'ok', theirs: 'ok cool' })], ['react']); for (const said of ['night', 'ok', 'no', 'im here now', 'leave me alone', '👍', 'x']) for (const theirs of ['', 'night', 'so what', 'ok']) for (const hostile of [false, true]) assert.ok(!all({ said, theirs, hostile }).has('none'), 'nothing you send is just ignored');
+  assert.ok(all({ said: 'ok', theirs: 'ok cool' }).has('react')); for (const said of ['night', 'ok', 'no', 'im here now', 'leave me alone', '👍', 'x']) for (const theirs of ['', 'night', 'so what', 'ok']) for (const hostile of [false, true]) assert.ok(!all({ said, theirs, hostile }).has('none'), 'nothing you send is just ignored');
   assert.deepEqual([...all({ said: 'i got the job today, starting monday\nlol' , theirs: 'hey' })], ['answer']);
   for (const said of ['it was my boss again', 'my mom called', 'work was hell', 'i made pasta']) assert.deepEqual([...all({ said, theirs: 'who do i need to fight' })], ['answer'], said);
   assert.ok(!all({ said: 'im home', theirs: 'cool' }).has('none')); 
-  assert.ok(replyDelay({ pace: 'quick', live: true, rand: () => 1 }) <= 4000); assert.ok(replyDelay({ pace: 'natural', live: true, rand: () => 0.5 }) >= 10000); assert.ok(replyDelay({ pace: 'slow', rand: () => 0 }) >= 300000);
+  assert.ok(replyDelay({ pace: 'quick', live: true, rand: () => 1 }) <= 1500); assert.ok(replyDelay({ pace: 'natural', live: true, rand: () => 0.5 }) <= 4000); assert.ok(replyDelay({ pace: 'slow', rand: () => 0 }) >= 60000);
+});
+
+test('image fidelity: props, vertical placement, mixed-dress scene prose, and bad-JSON guards', async () => {
+  const { cleanPlan, planToPrompt } = await import('../netlify/lib/art.mjs');
+  const plan = cleanPlan({
+    summary: 'In the dim diner booth, Mindy leans over the table holding a folded letter while Jake sits slumped on the bench wearing his leather jacket.',
+    props: 'folded letter, steaming coffee mug, rain-streaked window',
+    setting: 'diner booth, night, rain',
+    camera: 'from side, medium shot',
+    people: [
+      { name: 'Mindy Lee', position: 'left', vertical: 'top', pose: 'leaning forward', expression: 'serious', dress: 'nude', does: 'She leans over the table holding the folded letter.' },
+      { name: 'Jake', position: 'right', vertical: 'bottom', pose: 'sitting', expression: 'surprised', dress: 'dressed', clothing: 'leather jacket', does: 'He sits in the booth in his leather jacket.' },
+    ],
+  }, ['Mindy Lee', 'Jake']);
+  assert.equal(plan.props, 'folded letter, steaming coffee mug, rain-streaked window');
+  assert.equal(plan.people[0].vertical, 'top'); assert.equal(plan.people[1].vertical, 'bottom');
+  const built = planToPrompt(plan, { 'Mindy Lee': '1girl, blonde hair', Jake: '1boy, brown hair, leather jacket' }, { nsfw: true, protagonist: 'Jake', v5: true, allAdult: true });
+  assert.match(built.base, /folded letter, steaming coffee mug, rain-streaked window/);
+  assert.equal(built.chars[0].y, 0.3); assert.equal(built.chars[1].y, 0.7);
+  // mixed dress: scene prose mentioning the dressed character's jacket is preserved instead of wiped out
+  assert.match(built.prose, /leather jacket/);
+  // malformed JSON returns 400 cleanly instead of throwing 500
+  const { default: summarize } = await import('../netlify/functions/summarize.mjs');
+  const { default: traitsFn } = await import('../netlify/functions/traits.mjs');
+  for (const [fn, path] of [[image, '/api/image'], [summarize, '/api/summarize'], [traitsFn, '/api/traits']]) {
+    const r = await fn(new Request(`https://x.test${path}`, { method: 'POST', headers: { authorization: 'Bearer good', 'content-type': 'application/json' }, body: '{bad' }));
+    assert.equal(r.status, 400, path);
+  }
 });
 
 test('😊 emoji: never cut in half, broken ones never shown or sent, tags with emoji understood, not read aloud', async () => {

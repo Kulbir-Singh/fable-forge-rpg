@@ -243,7 +243,7 @@ async function texting(b) {
   const feels = (k, or) => { const v = stats.find(([n]) => n === k); return v ? Number(v[1]) : or; };
   const shape = pickTextShape({ said, photo: !!sent, initiate: !!b.initiate, ending: b.ending === true, cold: feels('hostility', 0) >= 6 || feels('affection', 5) <= 2 });
   const budget = textBudget({ shape, said, initiate: !!b.initiate }), voice = voiceAllowed({ said, thread: b.thread, initiate: !!b.initiate });
-  const ask = { tag: 'text', writer: b.writer || 'xialong', maxTokens: shape === 'bye' || shape === 'one' ? 110 : 170, temperature: 0.9, penalties: { frequency_penalty: 0.3, presence_penalty: 0.3 },
+  const ask = { tag: 'text', writer: b.writer || 'xialong', maxTokens: shape === 'bye' || shape === 'one' ? 180 : 320, temperature: 0.88, penalties: { frequency_penalty: 0.25, presence_penalty: 0.25 },
     system: `This is a real text thread on two phones, inside an interactive story (${clip(b.genre, 60) || 'modern'}). You are ${name}, texting ${you}. ` +
       `${writerRules({ name, you, style, shape, avoid: overused(theirs), adult: !!b.adult, mood: clip(c.mood, 140), budget, voice })}\n\n` +
       `${b.present ? `${name} is in the same place as ${you} right now, so texting is a little odd — they might text back anyway, or say so.` : `${name} is NOT with ${you}: they answer from where they are, in the middle of whatever they're doing.`} ` +
@@ -268,7 +268,7 @@ async function texting(b) {
       `${Array.isArray(b.yourTraits) && b.yourTraits.length ? `\n${you}'s traits (0-20): ${b.yourTraits.slice(0, 16).map((t) => `${clip(t?.name, 30)} ${Math.max(0, Math.min(20, Number(t?.value) || 10))}`).join(', ')}` : ''}` +
       `${chapters.length ? `\n\nThe story so far: ${chapters.join(' ')}` : ''}${facts.length ? `\nEstablished facts: ${facts.join('; ')}` : ''}` +
       `${c.lately ? `\nLately: ${clip(c.lately, 300)}` : ''}${c.where ? `\nRight now they're: ${clip(c.where, 200)}` : ''}` +
-      `${b.story ? `\n\nBackground, from ${you}'s side (it already happened — know it, never continue it or write like it): ${clip(b.story, 900)}` : ''}` +
+      `${b.story ? `\n\nRecent story context, from ${you}'s side (it already happened — know it and stay consistent with it, never narrate it): ${clip(b.story, 2400)}` : ''}` +
       `${thread ? `\n\nThe chat so far:\n${thread}` : ''}\n${b.later && thread ? '— later —\n' : thread ? '' : '\nThe chat:\n'}${sent ? `${you}: [sends a photo: ${sent}]\n` : ''}${said ? said.split(/\n+/).slice(-8).map((x) => `${you}: ${clip(x, 600)}\n`).join('') : ''}${b.initiate ? `(${name} texts first now.)\n` : ''}${said && !b.initiate ? `\nEverything above the chat is background. ${name} has just read this from ${you} and is answering it, nothing else:\n${said.split(/\n+/).slice(-8).map((x) => `"${clip(x, 600)}"`).join('\n')}\n${owed ? `(They were still answering this from before, and it hasn't been answered yet: "${owed}". Cover it too if it still matters.)\n` : ''}` : ''}\nWhat ${name} types: /nothink` };
   const t0 = Date.now();
   let r = await naiWrite(ask);
