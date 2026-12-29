@@ -86,19 +86,18 @@ export function closing(text) {
   return onlyEmoji(t.replace(/[.!]+/g, ' ')) || (ACK.test(t) && t.split(/\s+/).length <= 5) ? 'ack' : '';
 }
 const HEAVY = /\b(?:sorry|love|miss(?:ed)?|hate|hurt|scared|afraid|died|dead|hospital|help|need you|forgive|lied|cheat\w*|truth|serious)\b/i;
-// What they do with what you just sent: 'answer' it, 'bye' (one short sign-off), or 'react' (a tapback and nothing more).
+// What they do with what you just sent: 'answer' it, 'bye' (one short sign-off), or 'react' (a tapback only when both sides already closed).
 export function replyPlan({ said = '', photo = false, theirs = '', hostile = false, rand = Math.random } = {}) {
   const lines = String(said).split(/\n+/).map((x) => x.trim()).filter(Boolean), last = lines.at(-1) || '';
   if (photo || !last || /\?/.test(said)) return 'answer';
-  const end = closing(last), rest = lines.slice(0, -1).some((x) => !closing(x)), asked = /\?\s*[\p{P}\p{S}\s]*$/u.test(String(theirs)), r = rand();
-  // nothing you send just disappears: at the very least you see a reaction
-  if (end === 'bye') return closing(theirs) === 'bye' ? 'react' : hostile || r < 0.8 ? 'bye' : 'react';
+  const end = closing(last), rest = lines.slice(0, -1).some((x) => !closing(x)), asked = /\?\s*[\p{P}\p{S}\s]*$/u.test(String(theirs));
+  if (end === 'bye') return closing(theirs) === 'bye' ? 'react' : 'bye';
   if (rest || HEAVY.test(said)) return 'answer';
-  if (end === 'ack') return !asked && closing(theirs) ? 'react' : 'answer'; // "yes" and "no" mean something; only an "ok" to an "ok" is the end
+  if (end === 'ack') return !asked && closing(theirs) === 'ack' && !hostile && rand() < 0.5 ? 'react' : 'answer';
   return 'answer';
 }
 // How long before they pick up the phone, in milliseconds. pace: quick | natural | slow
-const PACE = { quick: { live: [1.5, 4], cold: [2, 6], busy: 0, away: [0, 0] }, natural: { live: [6, 25], cold: [20, 80], busy: 0.12, away: [90, 240] }, slow: { live: [25, 100], cold: [90, 300], busy: 0.25, away: [300, 900] } };
+const PACE = { quick: { live: [0.4, 1.2], cold: [0.8, 2.0], busy: 0, away: [0, 0] }, natural: { live: [1.2, 3.6], cold: [2.2, 6.5], busy: 0.05, away: [9, 20] }, slow: { live: [6, 18], cold: [15, 45], busy: 0.15, away: [60, 150] } };
 export function replyDelay({ pace = 'natural', live = false, urgent = false, keen = false, cool = false, here = false, rand = Math.random } = {}) {
   const p = PACE[pace] || PACE.natural, away = !urgent && !here && rand() < p.busy, [a, b] = away ? p.away : live || here ? p.live : p.cold;
   return Math.round((a + rand() * (b - a)) * (keen ? 0.6 : cool ? 1.5 : 1) * (urgent ? 0.6 : 1) * 1000);

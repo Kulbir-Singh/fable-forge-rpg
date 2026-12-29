@@ -317,7 +317,7 @@ export default async (req) => {
               body: JSON.stringify({ model: trackerModel(), max_tokens: 1200, temperature: 0.1,
                 messages: presenceMessages({ protagonist: character.name, cast: baseCast, passage: seg.narrative, action: actionText,
                   recent: history.slice(-3).map((h) => String(h.text || '')).filter(Boolean) }) }),
-            });
+            }, { priority: 2, tag: 'presence' });
             if (!r.ok) return null;
             const raw = replyText(await r.json());
             const m = raw.replace(/<think>[\s\S]*?<\/think>/gi, '').match(/\{[\s\S]*\}/);
@@ -400,7 +400,7 @@ export default async (req) => {
               method: 'POST', headers: naiHeaders(), signal: deadline(12000),
               body: JSON.stringify({ model: trackerModel(), max_tokens: 300, temperature: 0.7,
                 messages: optionsMessages({ passage: seg.narrative, request: seg.rollRequest, traits }) }),
-            });
+            }, { priority: 2, tag: 'options' });
             if (r.ok) {
               const raw = replyText(await r.json());
               const m = raw.replace(/<think>[\s\S]*?<\/think>/gi, '').match(/\{[\s\S]*\}/);

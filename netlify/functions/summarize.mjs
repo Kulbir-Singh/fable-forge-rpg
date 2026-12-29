@@ -7,7 +7,8 @@ export default async (req) => {
   if (!env('NOVELAI_API_KEY')) return json({ error: 'NOVELAI_API_KEY is not set on the server.' }, 500);
   const user = await verifyUser(req);
   if (!user?.id) return json({ error: user?.blocked ? 'This account isn’t allowed to use this storyteller.' : 'Not signed in' }, user?.blocked ? 403 : 401);
-  const b = await req.json();
+  let b;
+  try { b = await req.json(); } catch { return json({ error: 'Bad JSON' }, 400); }
   const { memory = '', story = [], protagonist = 'the protagonist', cast = [] } = b;
 
   // newest passages first until ~20k tokens, then back into reading order

@@ -41,32 +41,37 @@ const SHAPES = {
   bye: 'one short sign-off, the way they say bye — no question, no new subject, nothing that needs an answer',
   real: 'this one matters: they actually answer it and it gets to them — one or two bubbles, in their own way, no speech',
 };
-export const mostBubbles = (shape) => ({ burst: 3, flat: 1, bye: 1, long: 1 })[shape] || 2;
-// How much they type in one go, in characters, all bubbles together. It follows you: a line gets a line. Only when you ask
-// for the story, or it matters, do they get to say more.
+export const mostBubbles = (shape) => ({ burst: 4, flat: 1, bye: 1, long: 2 })[shape] || 3;
+// How much they type in one go, in characters, all bubbles together. Gives natural replies room to breathe
+// without turning a text thread into a wall of prose.
 export function textBudget({ shape = 'two', said = '', initiate = false } = {}) {
-  if (shape === 'bye' || shape === 'flat') return 45;
-  const most = { one: 80, two: 130, burst: 120, side: 140, long: 210, real: 190 }[shape] || 130;
-  if (initiate) return Math.min(most, 120);
-  if (/\b(?:tell me|what happened|how (?:was|did)|why|explain|describe|what do you (?:think|mean))\b/i.test(said)) return Math.max(most, 210);
-  return Math.min(most, Math.max(70, Math.round(String(said).trim().length * 1.5) + 50));
+  if (shape === 'bye') return 85;
+  if (shape === 'flat') return 90;
+  const most = { one: 150, two: 240, burst: 280, side: 260, long: 380, real: 360 }[shape] || 240;
+  if (initiate) return Math.min(most, 200);
+  if (/\b(?:tell me|what happened|how (?:was|did)|why|explain|describe|what do you (?:think|mean))\b/i.test(said)) return Math.max(most, 340);
+  return Math.min(most, Math.max(120, Math.round(String(said).trim().length * 1.8) + 95));
 }
-// A turn, not a speech: whole sentences up to the budget, and once they've asked you something they stop and wait.
+// Keep replies conversational without chopping natural thoughts mid-stride: only trim true run-on speeches
+// past the budget, and stop stacking extra filler after a real question.
 const SENTENCE = /(?<=(?:(?<!\.)\.|[!?])["')]?)\s+(?=[\p{L}\p{N}"'(])/u; // an emoji stays with what it's about
 // owes: you asked them something, so a question back ("what do you think?") isn't the end until they've said something, too.
-export function oneTurn(bubbles, budget = 130, { owes = false } = {}) {
-  const out = []; let used = 0, done = false, told = !owes;
+export function oneTurn(bubbles, budget = 240, { owes = false } = {}) {
+  const out = []; let used = 0, done = false, told = !owes, asked = false;
   for (const b of bubbles) {
     const keep = [];
     for (let s of String(b).split(SENTENCE)) {
       if (used && used + s.length > budget) { done = true; break; }
-      if (!used && s.length > budget * 1.4) { // one endless sentence: it ends where they'd have taken a breath
-        const at = [...s.slice(0, Math.round(budget * 1.2)).matchAll(/(?:\.\.\.|…|,)\s|\s(?=(?:and|but|because|so|when|which)\s)/gi)].map((m) => m.index).filter((x) => x >= 25).at(-1);
+      if (!used && s.length > budget * 1.55) { // one endless run-on: end cleanly at a natural pause
+        const at = [...s.slice(0, Math.round(budget * 1.35)).matchAll(/(?:\.\.\.|…|,)\s|\s(?=(?:and|but|because|so|when|which)\s)/gi)].map((m) => m.index).filter((x) => x >= 35).at(-1);
         if (at) { s = s.slice(0, at).replace(/(?:[\s,]+(?:and|but|because|so|when|which))+$/i, '').trim(); done = true; }
       }
+      // Once they've already asked a real question AND answered/reacted, don't let them pile on another unrelated sentence or answer it themselves
+      if (asked && told && (/\bdon'?t answer that\b/i.test(s) || /\?/.test(s) || out.length >= 1)) { done = true; break; }
       keep.push(s); used += s.length;
-      if (/\?["')\s\p{Extended_Pictographic}\uFE0F]*$/u.test(s) && s.split(/\s+/).length > (/\?[?!]/.test(s) ? 5 : 3)) { if (told) done = true; } // "what?? you came??" is only a reaction
-      else if (!/\?/.test(s)) told = true;
+      if (/\?["')\s\p{Extended_Pictographic}\uFE0F]*$/u.test(s) && s.split(/\s+/).length > (/\?[?!]/.test(s) ? 5 : 3)) {
+        if (told) asked = true;
+      } else if (!/\?/.test(s)) told = true;
       if (done) break;
     }
     if (keep.length) out.push(keep.join(' '));
@@ -84,11 +89,11 @@ const HEAVY = /\b(?:sorry|love|miss(?:ed)? you|hate|hurt|scared|afraid|cry(?:ing
 export function pickTextShape({ said = '', photo = false, initiate = false, ending = false, cold = false, rand = Math.random } = {}) {
   if (ending) return 'bye';
   const words = String(said).trim().split(/\s+/).filter(Boolean).length;
-  const w = initiate ? { one: 4, two: 5, burst: 1 }
-    : HEAVY.test(said) || words > 28 ? { real: 7, long: 2, burst: 1 }
-      : photo ? { two: 5, burst: 2, one: 2 }
-        : words <= 3 ? { one: 5, two: 3, side: 1, ...(cold ? { flat: 3 } : {}) }
-          : { two: 6, one: 3, burst: 1, side: 1, long: 1, ...(cold ? { flat: 3 } : {}) }; // half-hearted only from someone who doesn't care for you
+  const w = initiate ? { one: 3, two: 5, burst: 2 }
+    : HEAVY.test(said) || words > 24 ? { real: 7, long: 2, burst: 1 }
+      : photo ? { two: 5, burst: 3, one: 2 }
+        : words <= 3 ? { one: 4, two: 4, side: 2, ...(cold ? { flat: 2 } : {}) }
+          : { two: 5, one: 2, burst: 2, side: 2, long: 1, ...(cold ? { flat: 1 } : {}) };
   let r = rand() * Object.values(w).reduce((a, b) => a + b, 0);
   for (const [k, v] of Object.entries(w)) { r -= v; if (r < 0) return k; }
   return 'two';
@@ -117,33 +122,18 @@ export function chatLog(thread, { name, you, brief = false }) {
   return out.join('\n');
 }
 
-export function writerRules({ name, you, style = '', shape = 'two', avoid = [], adult = false, mood = '', budget = 130, voice = true }) {
+export function writerRules({ name, you, style = '', shape = 'two', avoid = [], adult = false, mood = '', budget = 240, voice = true }) {
   const first = name.split(/\s+/)[0];
-  return `Write only what ${name} types next. One bubble per line. No names, no quotation marks, no narration, no *actions*, nothing typed by ${you}.\n` +
-    `Only the words themselves: no labels like "Emotion:" or "Tone:", no scores, no notes about the reply. This is a phone screen, not a scene: never write what ${name} or anyone does, looks like, feels or hears, never "she" or "${first}" for themselves, never "you" the way a story says it. ${first} is "I".\n` +
-    `The one exception is the very first line, which nobody ever sees: [mood: what ${first} really feels reading this and why, 4-12 words]. Pick a real, particular feeling (stung, giddy, jealous, relieved, smug, worried sick, fed up, homesick), never "neutral", "fine" or "happy to help"${adult ? '' : ', and nothing romantic'}. Then come the texts, typed by someone who feels exactly that.${mood ? ` Last time they texted they were: ${clip(mood, 140)}. That doesn't vanish; it carries on, or something has changed it.` : ''}\n\n` +
-    `How ${name} types — keep to it exactly, the samples show the sound of it, never reuse their words:\n${clip(style, STYLE_MAX) || `Fit it to who ${name} is: caps, punctuation, emoji, spelling and length all say something about them.`}\n\n` +
-    `This reply: ${SHAPES[shape] || SHAPES.two}. Never more than ${mostBubbles(shape)}, and at most ${Math.round(budget / 5.5)} words IN ALL. This is a hard limit, whatever the messages above look like.${avoid.length ? ` Also: ${avoid.join('; ')}.` : ''}\n\n` +
-    `IT IS A CONVERSATION, so ${you} needs room to answer. ${first} says ONE thing and stops. If they ask something, the question is the last thing they send: they never answer it themselves, never stack a second question on it, never say "don't answer that". They don't narrate their own feelings at length, describe what ${you} did back to them, or keep steering to the same subject: if it has been talked about for a while they've had enough of it and something else is on their mind.\n\n` +
-    'What makes it a real person and not a chatbot:\n' +
-    `- The feeling is IN the typing: CAPS, a word dragged out (nooo), a thought that breaks off, one cold full stop, a joke, a sudden honest line. They react first and inform second. They never name the feeling or explain it tidily.\n` +
-    `- They answer what ${you} actually said, before anything else, and some exact detail of it gets to them. A question gets an answer, or a no that shows they read it. If ${you} said several things, the ones that matter are all covered. A reply that would fit any other message is wrong.\n` +
-    `- They have an angle: an opinion, a grudge, a daft offer, a memory of the two of them, something small and specific from their own day. Nobody but ${first} could have sent it.\n` +
-    `- Lean messy and funny over polite, in ${first}'s own kind of humour; someone stern is funny by being stern. When it's serious, the joke drops and it's plain.\n` +
-    `- NEVER polite filler: no "i'm glad you're okay", "that's good to hear", "it's good you think so", "thanks for telling me", "i understand", "that sounds hard", "i'm here for you". People who care tease, fuss, get angry on your behalf, offer something, or go quiet.\n` +
-    `- When something makes them curious they ask, and it's about the exact thing ${you} said ("wait which boss", "what did she SAY"). One question at most, and none when they aren't curious: no "how are you", no "what about you" to keep it going.\n` +
-    `- They never repeat back what ${you} just said and never sum up. They can be busy, short or in a mood, but they always reply to THIS.\n` +
-    `- No default flirting, no compliment-then-question, no clever closing line. Skip the stock lines ("careful", "is that so", "you wish", "don't get used to it", "trouble", "smooth").\n` +
-    `- They don't use ${you}'s name. "ok", "k", "yeah no" and silence are answers too, when that's how they feel.\n` +
-    `- Chats end. When this one has run its course they let it: a last short word, or [read].\n` +
-    `- The mood carries over from earlier in the chat and from the last time they saw each other; nobody resets to cheerful. But if ${first}'s earlier texts here were flat or polite, that was an off day: don't copy how they sounded.${adult ? '' : ' Keep it non-romantic and non-sexual.'}\n\n` +
-    'Other people\'s chats, only to show how real ones move. The same text, sent to three different people:\n' +
-    'A: failed my driving test again\nB: NOOO\nB: was it the parallel parking. it was wasnt it\n\n' +
-    'A: failed my driving test again\nC: That\'s three. I\'m almost impressed.\nC: Thursday, my car, bring snacks.\n\n' +
-    'A: failed my driving test again\nD: that examiner is a coward and i will be telling him so\n\n' +
-    'And dull against alive:\nA: no you weren\'t bothering me\nDULL: ok well im glad\nALIVE: ok good bc i rewrote that text like nine times\n\n' +
-    'A: are you mad at me\nB: No.\nB: I\'m at work.\n\n' +
-    `On a line of its own, only when it truly fits (most replies have none, never more than one): [react ❤️] a tapback on ${you}'s last message, any one emoji (usually ${TAPBACKS.join(' ')}) · [typing] ${first} starts, stops and starts again · [unsent: the words] something too honest, taken back · [busy] they answer much later · [read] they leave it on read and type nothing · [photo: what it shows, 8-25 words, who is in it]${voice ? ' · [voice: the exact words, at most 20, instead of typing]' : ''}.`;
+  return `Write ONLY what ${name} texts next to ${you}. One bubble per line. No names, no quotes, no narration, no *actions*, no labels, nothing typed by ${you}. This is a phone screen, not a scene — ${first} is "I".\n` +
+    `Start with one hidden line nobody sees: [mood: what ${first} genuinely feels reading this and why, 4-12 words]${adult ? '' : ' (nothing romantic)'}.${mood ? ` Last time they texted they were: ${clip(mood, 140)} — let that carry over or shift naturally.` : ''}\n\n` +
+    `How ${name} types — keep to it exactly (use the voice and rhythm, never copy sample lines):\n${clip(style, STYLE_MAX) || `Match who ${name} is in caps, punctuation, slang, and rhythm.`}\n\n` +
+    `Pacing: ${SHAPES[shape] || SHAPES.two}. Never more than ${mostBubbles(shape)} bubbles, roughly ${Math.round(budget / 5)} words max.${avoid.length ? ` Also: ${avoid.join('; ')}.` : ''}\n` +
+    `IT IS A CONVERSATION — sound like a real person, not a chatbot:\n` +
+    `- React directly to what ${you} actually said (specific details, questions, subtext) before bringing up anything else. Answer questions cleanly — never dodge with a generic line.\n` +
+    `- Show feeling through phrasing, rhythm, teasing, bluntness, or warmth rather than polite filler ("glad to hear", "i understand", "here for you"). Give ${first} a real point of view, a callback to the story, or a specific detail from their own day.\n` +
+    `- Leave room for ${you} to reply: if ${first} asks a question, let it land without answering it themselves. When something makes them curious they ask about that exact detail — not "how are you?".\n` +
+    `- Keep continuity with the story and their feelings right now.${adult ? '' : ' Keep it non-romantic and non-sexual.'}\n\n` +
+    `Optional tag on its own line (use sparingly, at most one): [react ❤️] tapback on ${you}'s last message (${TAPBACKS.join(' ')}) · [typing] starts/stops typing · [unsent: the words] typed then deleted · [busy] replies later · [read] left on read (only when the chat is genuinely over or they're stonewalling) · [photo: 8-25 word description of what it shows]${voice ? ' · [voice: exact spoken words, ≤20 words, instead of typing]' : ''}.`;
 }
 
 // ---------- polite filler: what a chatbot says when it has nothing to say ----------

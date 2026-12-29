@@ -35,7 +35,8 @@ export default async (req) => {
   if (!env('NOVELAI_API_KEY')) return json({ error: 'NOVELAI_API_KEY is not set on the server.' }, 500);
   const user = await verifyUser(req);
   if (!user?.id) return json({ error: user?.blocked ? 'This account isn’t allowed to use this storyteller.' : 'Not signed in' }, user?.blocked ? 403 : 401);
-  const b = await req.json();
+  let b;
+  try { b = await req.json(); } catch { return json({ error: 'Bad JSON' }, 400); }
   const current = (Array.isArray(b.current) ? b.current : []).slice(0, 20).map((t) => ({ name: clip(t.name, 40), value: Number(t.value) || 10, description: clip(t.description, 160) }));
   const cast = (Array.isArray(b.cast) ? b.cast : []).slice(0, 12).map((c) => `- ${clip(c.name, 60)}: ${clip(c.summary, 220)}`).join('\n');
   const recent = (Array.isArray(b.recent) ? b.recent : []).map((t) => clip(t, 1200)).join('\n\n').slice(-5000);

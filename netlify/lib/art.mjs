@@ -36,7 +36,12 @@ const VERB = { smiling: 'smile', 'smiling softly': 'gentle smile', 'soft smile':
   'arms folded': 'crossed arms', 'arms crossed': 'crossed arms', 'legs crossed': 'crossed legs', 'raising eyebrow': 'raised eyebrow', 'raising an eyebrow': 'raised eyebrow',
   'tilting head': 'head tilt', 'tilted head': 'head tilt', 'leaning in': 'leaning forward', 'leaning toward': 'leaning forward', 'leaning towards': 'leaning forward',
   'looking down': 'looking down', 'looking away': 'looking away', staring: 'staring', 'teary-eyed': 'teary eyes', 'tearing up': 'teary eyes', yawning: 'yawning', nodding: 'nodding',
-  'sitting down': 'sitting', 'standing up': 'standing', 'lying down': 'lying', 'walking away': 'walking', 'running away': 'running', 'eating food': 'eating', 'drinking coffee': 'holding cup, drinking' };
+  'sitting down': 'sitting', 'standing up': 'standing', 'lying down': 'lying', 'walking away': 'walking', 'running away': 'running', 'eating food': 'eating', 'drinking coffee': 'holding cup, drinking',
+  'holding a cup': 'holding cup', 'holding a mug': 'holding cup', 'holding coffee': 'holding cup', 'holding phone': 'holding phone', 'looking at phone': 'looking at phone',
+  'holding umbrella': 'holding umbrella', 'leaning against wall': 'against wall', 'leaning against the wall': 'against wall',
+  'kneeling down': 'kneeling', 'crouching down': 'squatting',
+  'reaching out': 'reaching towards viewer', 'grabbing wrist': "grabbing another's wrist", 'holding hand': 'holding hands', 'whispering': 'whispering', 'crying': 'crying, tears',
+  'sobbing': 'crying, tears', 'laughing out loud': 'laughing', 'glaring': 'glare', 'looking back': 'looking back', 'turning around': 'looking back' };
 const BODY = 'hand|hands|arm|arms|shoulder|shoulders|chest|breast|breasts|cheek|cheeks|face|chin|lips|mouth|neck|hair|head|hip|hips|waist|back|thigh|thighs|leg|legs|lap|knee|knees|wrist|wrists|ear|ears|forehead|stomach|belly|collar|collarbone|shirt|sleeve|tie|jacket|skirt|dress|ass|butt';
 export function normTag(raw, { names = [], sex = null } = {}) {
   if (/::|#/.test(String(raw || ''))) return String(raw).trim(); // weighted groups and interactions are already in NovelAI's own syntax
@@ -99,6 +104,7 @@ export function applyFigure(look, { figure = '', text = '', adult = false } = {}
 
 // NovelAI's position grid is 5×5: x/y ∈ {0.1, 0.3, 0.5, 0.7, 0.9}
 export const POSITIONS = { 'far left': 0.1, left: 0.3, center: 0.5, middle: 0.5, right: 0.7, 'far right': 0.9 };
+export const VERTICALS = { top: 0.3, high: 0.3, upper: 0.3, middle: 0.5, center: 0.5, mid: 0.5, bottom: 0.7, low: 0.7, lower: 0.7 };
 const ROLES = ['source', 'target', 'mutual'];
 
 // Spread people who share a spot so nobody is stacked on top of each other.
@@ -109,7 +115,8 @@ export function placePeople(people) {
     let x = POSITIONS[String(p.position || '').toLowerCase()] ?? xs[Math.round(((i + 1) / (people.length + 1)) * 4)];
     if (used.has(x)) x = xs.filter((v) => !used.has(v)).sort((a, b) => Math.abs(a - x) - Math.abs(b - x))[0] ?? x;
     used.add(x);
-    return { ...p, x };
+    const y = VERTICALS[String(p.vertical || '').toLowerCase()] ?? 0.5;
+    return { ...p, x, y };
   });
 }
 
@@ -331,29 +338,32 @@ export function planToPrompt(plan, looks = {}, { nsfw = false, protagonist = '',
     // dressed people in an explicit picture keep their clothes on (each character has its own negative prompt)
     const uc = nsfw && (!p.dress || p.dress === 'dressed') ? 'nude, naked, topless, bottomless, nipples, exposed breasts, pussy, penis, undressing' : clothesUc(p.dress);
     // V5: tags for how they look, then a plain sentence for what they're doing
-    const doing = v5 ? safeProse(p.does, { tender: sexual, explicit: nsfw, bare: !!p.dress && p.dress !== 'dressed' && p.dress !== 'partly', allAdult, max: 260 }) : '';
-    return { name: p.name, sex: look.sex, does: doing, caption: dedupeTags(caption).slice(0, 1000), uc, x: p.x, y: 0.5, look: rawLook };
+    const doing = v5 ? safeProse(p.does, { tender: sexual, explicit: nsfw, bare: !!p.dress && p.dress !== 'dressed' && p.dress !== 'partly', allAdult, max: 300 }) : '';
+    return { name: p.name, sex: look.sex, does: doing, caption: dedupeTags(caption).slice(0, 1000), uc, x: p.x, y: p.y ?? 0.5, look: rawLook };
   });
   const actionTags = [...new Set(people.map((p) => p.action?.tag && clip(p.action.tag, 40).trim()).filter(Boolean))];
   const penetrative = nsfw && plan.sex && /\b(sex|vaginal|anal|penetration|penis in vagina|cowgirl sex|missionary sex|doggystyle sex|pronebone sex)\b/.test(String(plan.sex.act));
   const sexTags = nsfw && plan.sex ? [...new Set([pairingTag(chars.map((c) => c.sex)), ...tags(plan.sex.act), ...tags(plan.sex.position), ...tags(plan.sex.details), ...tags(plan.sex.camera),
     'uncensored', ...(penetrative ? ['penis', 'pussy', 'motion lines'] : [])].filter(Boolean))] : [];
   const extraTags = tags(plan.extra); // tags the player added themselves
+  const propTags = tags(plan.props); // concrete objects from the passage
   const base = [
     chars.length ? countTags(chars.map((c) => c.sex)) : 'no humans',
     ...sexTags, ...extraTags,
-    // what they're doing together is what the picture is about: weighted so it isn't lost among the scenery
-    ...actionTags.map((t) => weigh(t, 1.15)), ...tags(plan.setting), ...tags(plan.camera), ...tags(plan.lighting), ...tags(plan.mood), ...tags(plan.motion),
+    // what they're doing together and the concrete props in the passage come right up front so they aren't lost
+    ...actionTags.map((t) => weigh(t, 1.15)), ...propTags, ...tags(plan.setting), ...tags(plan.camera), ...tags(plan.lighting), ...tags(plan.mood), ...tags(plan.motion),
   ].filter(Boolean).join(', ');
-  const bare = people.some((p) => ['underwear', 'topless', 'bottomless', 'towel', 'nude', 'covered'].includes(p.dress));
+  const isBareDress = (d) => ['underwear', 'topless', 'bottomless', 'towel', 'nude', 'covered'].includes(d);
+  const bare = people.some((p) => isBareDress(p.dress));
+  const allBare = people.length > 0 && people.every((p) => isBareDress(p.dress));
   if (v5) {
     const who = chars.map((c) => ({ name: c.name, sex: c.sex, look: c.look, x: c.x }));
     for (const c of chars) { if (c.does) c.caption = `${c.caption}. ${naturalMoment(c.does, who, protagonist)}`.slice(0, 1300); }
-    const prose = naturalMoment(safeProse(plan.summary || [plan.natural, plan.moment].filter(Boolean).join(' '), { explicit: nsfw, bare, allAdult, tender: sexual }), who, protagonist);
+    const prose = naturalMoment(safeProse(plan.summary || [plan.natural, plan.moment].filter(Boolean).join(' '), { explicit: nsfw, bare: allBare, allAdult, tender: sexual, max: 800 }), who, protagonist);
     for (const c of chars) { delete c.look; delete c.does; }
     return { base: dedupeTags(base), prose, chars };
   }
-  const natural = bare && WORN.test(plan.natural || plan.moment || '') ? '' : naturalMoment(clip(plan.natural || plan.moment || '', 300).replace(/\s+/g, ' ').trim(), chars.map((c) => ({ name: c.name, sex: c.sex, look: c.look, x: c.x })), protagonist);
+  const natural = allBare && WORN.test(plan.natural || plan.moment || '') ? '' : naturalMoment(clip(plan.natural || plan.moment || '', 320).replace(/\s+/g, ' ').trim(), chars.map((c) => ({ name: c.name, sex: c.sex, look: c.look, x: c.x })), protagonist);
   for (const c of chars) { delete c.look; delete c.does; }
   const clean = dedupeTags(base);
   return { base: natural ? `${clean}. ${natural}` : clean, chars };
@@ -383,21 +393,26 @@ export function cleanPlan(raw, allowed = []) {
     const name = names.get(key) || firstNames.get(key.split(/\s+/)[0]);
     if (!name || people.some((q) => q.name === name)) continue;
     const a = x.action && typeof x.action === 'object' ? x.action : null;
+    const vPos = Object.keys(VERTICALS).includes(String(x.vertical || '').toLowerCase()) ? String(x.vertical).toLowerCase() : null;
     people.push({
       name, position: Object.keys(POSITIONS).includes(String(x.position).toLowerCase()) ? String(x.position).toLowerCase() : 'center',
-      pose: cleanTags(normTags(x.pose, { names: allowed }, 6), 220), expression: cleanTags(normTags(x.expression, { names: allowed }, 6), 160),
+      ...(vPos && vPos !== 'middle' && vPos !== 'center' && vPos !== 'mid' ? { vertical: vPos } : {}),
+      pose: cleanTags(normTags(x.pose, { names: allowed }, 7), 260), expression: cleanTags(normTags(x.expression, { names: allowed }, 6), 160),
       clothing: cleanTags(normTags(x.clothing, { names: allowed }, 10), 160), gaze: cleanTags(normTags(x.gaze, { names: allowed }, 2), 80),
       dress: normDress(x.dress),
-      ...(x.does && !BANNED.test(x.does) ? { does: clip(String(x.does).replace(/\s+/g, ' ').trim(), 260) } : {}),
+      ...(x.does && !BANNED.test(x.does) ? { does: clip(String(x.does).replace(/\s+/g, ' ').trim(), 280) } : {}),
       action: a?.tag && !BANNED.test(a.tag) ? { tag: clip(normTag(a.tag, { names: allowed }), 40), role: ROLES.includes(a.role) ? a.role : 'mutual', with: clip(a.with, 60) } : null,
     });
     if (people.length >= 4) break;
   }
   const sexual = !!sex || people.some((q) => ['partly', 'underwear', 'topless', 'nude'].includes(q.dress) || NSFW_WORDS.test(`${q.clothing}, ${q.pose}, ${q.expression}, ${q.action?.tag || ''}`) || /\b(kiss\w*|embrac\w*|caress\w*|groping|on bed|lying on|pinned)\b/i.test(`${q.pose}, ${q.action?.tag || ''}`));
   if (sexual) for (const q of people) { q.expression = noDistress(q.expression); q.pose = noDistress(q.pose); }
+  const props = cleanTags(normTags(p.props, { names: allowed }, 10), 220);
   return {
-    ...(p.summary && !BANNED.test(p.summary) ? { summary: clip(p.summary, 900) } : {}),
-    moment: clip(p.moment, 300), moved: p.moved === true || p.moved === 'true', setting: cleanTags(normTags(p.setting, { names: allowed }, 10), 300), camera: cleanTags(normTags(p.camera, {}, 3), 120),
+    ...(p.summary && !BANNED.test(p.summary) ? { summary: clip(p.summary, 950) } : {}),
+    moment: clip(p.moment, 300), moved: p.moved === true || p.moved === 'true',
+    ...(props ? { props } : {}),
+    setting: cleanTags(normTags(p.setting, { names: allowed }, 12), 340), camera: cleanTags(normTags(p.camera, {}, 3), 120),
     lighting: cleanTags(normTags(p.lighting, {}, 4), 120), mood: cleanTags(normTags(p.mood, {}, 3), 120), motion: cleanTags(normTags(p.motion, {}, 4), 120), natural: BANNED.test(p.natural || '') ? '' : clip(p.natural, 300), people,
     lines: (Array.isArray(p.lines) ? p.lines : []).map((l) => {
       const key = String(l?.who || '').toLowerCase().trim();
