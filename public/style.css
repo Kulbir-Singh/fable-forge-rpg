@@ -558,6 +558,7 @@ textarea.mono { font-family: ui-monospace, Menlo, monospace; font-size: 12px; }
 .beats { padding-left: 1.2em; }
 .beats li { display: flex; gap: .4em; align-items: flex-start; margin: .35em 0; }
 .beats li textarea { flex: 1; font-size: .9em; }
+.points { list-style: none; margin: .4em 0; padding: 0; } .points li { display: flex; gap: .4em; align-items: flex-start; margin: .4em 0; } .points li > :first-child { flex: 1; min-width: 0; font-size: .9em; } .pointadd { display: flex; gap: .5em; align-items: center; margin-top: .5em; } .pointadd input { flex: 1; min-width: 0; }
 .beats li.done textarea { opacity: .55; text-decoration: line-through; }
 
 .notepre { white-space: pre-wrap; font-size: .82em; line-height: 1.4; opacity: .85; background: rgba(255,255,255,.03); padding: .6em; border-radius: 8px; }

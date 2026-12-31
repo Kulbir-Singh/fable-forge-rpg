@@ -1,6 +1,8 @@
 // Keeping a long story from going stale: what kind of chapter comes next, what has already been used, and where the
 // main goal stands. Tension moves in waves — big chapters, then a quieter one — and a main goal is meant to be settled.
 
+import { renumberPoints } from './points.js';
+
 // calm: a breather; everything else is a big chapter
 export const CHAPTER_KINDS = {
   mystery: { label: '🕵 A mystery', what: 'a question that has to be answered: clues, false trails, someone hiding something, and an answer that changes things' },
@@ -48,4 +50,5 @@ export const usedSoFar = (chapters = []) => chapters.filter((c) => c?.plan).slic
 
 // Main goals keep their chapter numbers when a chapter is taken out of the list.
 export const withoutChapter = (ch, n) => ({ ...(ch.arcSince ? { arcSince: ch.arcSince > n ? ch.arcSince - 1 : ch.arcSince } : {}),
+  ...(ch.points?.length ? { points: renumberPoints(ch.points, n) } : {}),
   ...(ch.arcs?.length ? { arcs: ch.arcs.map((a) => ({ ...a, from: a.from > n ? a.from - 1 : a.from, to: a.to >= n ? a.to - 1 : a.to })) } : {}) });

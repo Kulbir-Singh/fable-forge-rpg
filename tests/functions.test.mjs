@@ -2304,6 +2304,21 @@ test('a passage with a nameless “demanded” is saved with the name in; when i
   const told = calls.filter((c) => c.url.includes('chat')).map((c) => JSON.parse(c.opts.body)).find((b) => b.stream); assert.ok(told.frequency_penalty <= 0.15, 'names are repeated words too'); assert.match(told.messages[0].content, /The reader always knows who is talking/);
 });
 
+test('🧭 turning points on the server: suggested, planned toward, and noticed when they happen', async () => {
+  const { default: chapter } = await import('../netlify/functions/chapter.mjs'), real = globalThis.fetch; let reply = '', asked = [];
+  try {
+    globalThis.fetch = async (url, opts = {}) => { if (!String(url).includes('chat/completions')) return real(url, opts); asked.push(JSON.parse(opts.body)); return new Response(JSON.stringify({ choices: [{ message: { content: reply } }] }), { headers: { 'content-type': 'application/json' } }); };
+    const go = async (r, body) => { reply = JSON.stringify(r); asked = []; const x = await chapter(req('/api/chapter', 'good', { protagonist: 'Jake', ...body })); return { status: x.status, ...(await x.json()) }; };
+    let j = await go({ points: ['Mira’s brother comes back alive', 'The harbour closes for good'] }, { action: 'points', arc: 'Clear your name', want: 2 }); assert.deepEqual(j.points, ['Mira’s brother comes back alive', 'The harbour closes for good']); assert.equal((await go({}, { action: 'points' })).status, 400); assert.equal((await go({ points: [] }, { action: 'points', arc: 'x' })).status, 502);
+    const points = [{ id: 'p1', text: 'Mira learns who sold the ledger' }, { id: 'p2', text: 'The lighthouse burns down', mine: true }], plan = { title: 'T', goal: 'G', climax: 'C', beats: [{ kind: 'setup', text: 'Something happens here' }], point: 'A', reach: true, swap: { point: 'B', text: 'Another thing happens instead' } };
+    j = await go(plan, { action: 'plan', number: 5, arc: 'Clear your name', goalAge: 5, sincePoint: 3, points }); assert.equal(j.plan.point, 'p1'); assert.equal(j.plan.reach, true); assert.equal(j.plan.swap, undefined); let sys = asked[0].messages[0].content, usr = asked[0].messages[1].content; assert.match(sys, /TURNING POINTS/); assert.match(usr, /A\. Mira learns/);
+    j = await go(plan, { action: 'plan', number: 1, points }); assert.ok(!/TURNING POINTS/.test(asked[0].messages[0].content)); assert.equal(j.plan.point, undefined, 'no main goal yet'); await go(plan, { action: 'plan', number: 5, arc: 'x', goalAge: 7, points }); assert.match(asked[0].messages[0].content, /This is the finale: use one only/);
+    await go(plan, { action: 'plan', number: 5, arc: 'x', goalAge: 3 }); assert.ok(!/TURNING POINTS|"swap"/.test(asked[0].messages[0].content), 'without any, planning is as it was');
+    await go(plan, { action: 'plan', number: 5, arc: 'x', goalAge: 3, points, previous: { mid: true, title: 'T', point: 'p2' } }); assert.match(asked[0].messages[0].content, /heading for B/);
+    j = await go({ title: 'T', summary: 'S', moments: [], reached: [{ point: 'A', how: 'She read it aloud.' }] }, { passages: ['x'], points }); assert.deepEqual(j.reached, [{ id: 'p1', how: 'She read it aloud.' }]); j = await go({ title: 'T', summary: 'S', reached: [{ point: 'A' }] }, { passages: ['x'] }); assert.equal(j.reached, undefined);
+  } finally { globalThis.fetch = real; }
+});
+
 test('📱 they answer what you wrote: off-topic replies are caught, unfinished answers are finished, a heart is not an answer to a question', async () => {
   const { copiedExample, oneTurn } = await import('../netlify/lib/texting.mjs');
   assert.ok(copiedExample(['was it the parallel parking'], 'how was work') && !copiedExample(['was it the parallel parking'], 'failed my driving test') && !copiedExample(['ok cool'], ''));

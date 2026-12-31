@@ -5,6 +5,7 @@ import { json, verifyUser, naiJson, looseJson, env, naiWrite } from '../lib/comm
 import { scrubWords, avoidInstruction, revealing } from '../../public/wordfilter.js';
 import { dropNarration, dropNotes, isNarration, spokenIn, unlabel } from '../../public/textline.js';
 import { CHAPTER_KINDS, nextKinds, goalStage } from '../../public/arcs.js';
+import { POINTS_WANTED, openPoints, pointPace, pointsRequest, readPoints, pointsRule, readPlanPoint, reachedRule, readReached } from '../../public/points.js';
 import { closing } from '../../public/textline.js';
 import { movesRequest, cleanMoves, readMoves } from '../lib/moves.mjs';
 import { TAPBACKS, stylePrompt, cleanStyle, pickTextShape, overused, chatLog, writerRules, parseChat, humanize, notesPrompt, robotic, copiedExample, answerCheck, mostBubbles, textBudget, oneTurn, voiceAllowed, spokenNote, STYLE_MAX } from '../lib/texting.mjs';
@@ -81,6 +82,9 @@ async function planChapter(b) {
   const usedList = used.map((u) => { const c = clip(u.conflict, 140), t = clip(u.twist, 140), p = clip(u.place, 60);
     return c || t ? `- ${Number(u.n) || '?'}${CHAPTER_KINDS[u.shape] ? ` (${u.shape})` : ''}${p ? `, ended at ${p}` : ''}: ${c ? `conflict: ${c}` : ''}${c && t ? ' | ' : ''}${t ? `twist: ${t}${u.landed ? '' : ' (never came out)'}` : ''}` : ''; }).filter(Boolean);
   const freshRule = usedList.length ? 'NOTHING TWICE: the list of what earlier chapters were built on is below. Use a different kind of conflict, a different kind of twist and a different setting from all of them; the same thing with other names is still the same (another betrayal, another secret relative, another attack at night). A twist marked "never came out" may still land here if it fits.\n' : '';
+  // 🧭 the big moments the story is on its way to (none before there is a main goal)
+  const pts = stage === 'new' ? null : pointsRule(b.points, { finale: stage === 'finale', wish: !!wish, current: mid ? String(pv.point || '') : '',
+    pace: pointPace({ age: Number(b.goalAge) || 1, open: openPoints(b.points).length, since: Number(b.sincePoint) || 0, quiet }) });
   // the player's own wishes for the chapter come first; the plan is built around them
   const wishRule = wish ? `\nThe player has said what they want from this chapter. Build the plan around it: it comes FIRST, ahead of your own ideas — the goal, the events and the climax should deliver it. Work it in so it still follows from where the story is (find the "because of this…"), keep every established fact, and still never decide the protagonist's choices.${b.racy ? '' : ' Anything sexual stays off-page: plan the tension and the build-up, and leave the rest implied.'}` : '';
   return naiJson({
@@ -88,14 +92,14 @@ async function planChapter(b) {
     system: `You plan the next chapter of a long interactive story, like a novelist plotting their next mini-arc. The protagonist is ${you} (the player controls them; written as "you").\n` +
       'How good pacing works: a story is many small arcs inside one big one. Each chapter is its own mini-arc with a beginning, rising tension and a mini-climax — and every chapter is a step on the road to the story\'s MAIN GOAL: it moves the main goal forward, or makes it harder, costlier or more personal. No filler chapters, no side trips that lead nowhere.\n' +
       'FIRST REFLECT on what actually happened. The story is what happened in play, not what was planned: compare the old plan with the real events. Where the player went somewhere else, that IS the story now — never snap back to the old plan or pretend it happened. Instead, bend the road: find how what really happened connects to the main goal (a new route to it, a new obstacle, a price to pay, an ally or enemy made) and plan from there. If the story has truly changed direction, update the main goal in "arc".\n' +
-      'The events must follow from each other and from how things stand: every event happens BECAUSE OF what came before ("therefore…", "because of this…"), never at random.\n' + kindRule + waveRule + goalRule + freshRule + ((Array.isArray(b.cast) ? b.cast : []).some((c) => c?.bond) ? 'Where the protagonist stands with someone is given in brackets. Let what is still unresolved there matter in this chapter: it can complicate the goal, cost an ally or force a choice. Plan the feelings and consequences, never a sex scene.\n' : '') + (deep ? 'The characters are given with what they want, fear and hide. Let that drive the chapter: conflicts come from two people wanting things that cannot both happen, from a fear being touched or a flaw doing damage, and the twist can be something someone hides starting to show. At most one hidden thing comes out per chapter, and only when it has been earned.\n' : '') +
+      'The events must follow from each other and from how things stand: every event happens BECAUSE OF what came before ("therefore…", "because of this…"), never at random.\n' + kindRule + waveRule + goalRule + (pts?.rule || '') + freshRule + ((Array.isArray(b.cast) ? b.cast : []).some((c) => c?.bond) ? 'Where the protagonist stands with someone is given in brackets. Let what is still unresolved there matter in this chapter: it can complicate the goal, cost an ally or force a choice. Plan the feelings and consequences, never a sex scene.\n' : '') + (deep ? 'The characters are given with what they want, fear and hide. Let that drive the chapter: conflicts come from two people wanting things that cannot both happen, from a fear being touched or a flaw doing damage, and the twist can be something someone hides starting to show. At most one hidden thing comes out per chapter, and only when it has been earned.\n' : '') +
       'Never dull: every chapter needs (1) a real CONFLICT between people — clashing wants, jealousy, a rival, a secret coming out, a betrayal, a hard choice between two people — and (2) a TWIST the player won\'t see coming: a reveal, a reversal, someone not being who they seemed, a plan going wrong. The twist must be fair — set up by earlier details or an open thread, never random, never a cliché.\n' +
       'Pay off the past: advance or resolve at least one open thread (a promise, secret, mystery, debt, rivalry) and plant at most one new one.\n' +
       'The player decides what the protagonist does, so plan SITUATIONS and PRESSURES (what other characters want and do, what the world throws at them, what is revealed), never the protagonist\'s choices, and leave the outcome of the climax open — it is decided in play.\n' +
       'Reply with JSON only: {"reflection": "1-2 sentences: what really happened and what it means for where the story goes", "arc": "the story\'s main goal in one sentence (only if none is given, or if the story has truly changed direction)", "title": "short evocative chapter title", ' +
       '"goal": "what the protagonist is trying to accomplish in this chapter", "stakes": "what happens if they fail", "link": "how this chapter moves the main goal forward or complicates it", ' +
       '"conflict": "the clash between people at the heart of this chapter", "twist": "the surprise and what sets it up", ' +
-      '"shape": "the kind of chapter, from the list (empty if none is given)", ' + (stage === 'finale' ? '"settles": true, ' : '') +
+      '"shape": "the kind of chapter, from the list (empty if none is given)", ' + (stage === 'finale' ? '"settles": true, ' : '') + (pts?.keys || '') +
       '"beats": [{"kind": "setup|complication|turn", "text": "one planned event, 1-2 sentences, concrete: who does what, and what it changes"}], ' +
       '"climax": "the mini-climax: the moment the chapter goal is won, lost or knocked sideways — the situation, not the result", ' +
       '"threads": ["up to 6 short open threads still in play after this chapter — old ones that remain plus any new one"]}\n' +
@@ -105,7 +109,7 @@ async function planChapter(b) {
     user: `Story: ${clip(b.genre, 100)}\n${b.premise ? `Premise: ${clip(b.premise, 1500)}\n` : ''}${b.memory ? `What matters so far: ${clip(b.memory, 1500)}\n` : ''}` +
       `${b.arc ? `The story's main goal: ${clip(b.arc, 300)}\n` : ''}Characters:\n${cast.join('\n') || '(none yet)'}\n` +
       `${chapters.length ? `Chapters so far:\n${chapters.join('\n')}\n` : 'This is the first chapter.\n'}` +
-      `${b.lastOutcome ? `How the last chapter ended: ${clip(b.lastOutcome, 600)} — this chapter grows out of that.\n` : ''}` +
+      `${pts?.list || ''}${b.lastOutcome ? `How the last chapter ended: ${clip(b.lastOutcome, 600)} — this chapter grows out of that.\n` : ''}` +
       `${prevPlan ? `\n${prevPlan}` : ''}` +
       `${usedList.length ? `Already used in earlier chapters (don't repeat):\n${usedList.join('\n')}\n` : ''}` +
       `${threads.length ? `Open threads:\n${threads.map((t) => `- ${t}`).join('\n')}\n` : ''}` +
@@ -465,11 +469,19 @@ export default async (req) => {
     const moves = r.value || best;
     return moves.length ? json({ moves }) : json({ error: r.error && r.error !== 'garbled' ? r.error : 'The AI’s answer couldn’t be used.' }, 502);
   }
+  if (b.action === 'points') {
+    if (!String(b.arc || '').trim()) return json({ error: 'The story needs a main goal first.' }, 400);
+    const points = (Array.isArray(b.points) ? b.points : []).filter((p) => p && typeof p === 'object').slice(0, 20), want = Math.min(POINTS_WANTED, Math.max(1, Number(b.want) || POINTS_WANTED)), arr = (x) => (Array.isArray(x) ? x : []);
+    const r = await naiJson({ tag: 'points', priority: 3, maxTokens: 700, temperature: 0.9, parse: (t) => { const got = readPoints(looseJson(t), { points, want }); return got.length ? got : null; },
+      ...pointsRequest({ you: clip(b.protagonist, 60) || undefined, genre: b.genre, premise: b.premise, memory: b.memory, arc: b.arc, storyline: arr(b.storyline), chapters: arr(b.chapters), cast: arr(b.cast), threads: arr(b.threads), points, want }) });
+    return r.value ? json({ points: r.value }) : json({ error: r.error && r.error !== 'garbled' ? r.error : 'The AI’s answer couldn’t be used. Try again.' }, 502);
+  }
   if (b.action === 'plan') {
     const r = await planChapter(b);
     if (r.error === 'garbled') return json({ error: 'The chapter plan came back garbled. Try again.' }, 502);
     if (r.error) return json({ error: r.error, detail: r.detail }, 502);
     const plan = cleanPlan(r.value, { number: b.number, wish: b.wish, finale: !!b.arc && !b.settled && !b.previous?.mid && goalStage(Number(b.goalAge) || 1) === 'finale' });
+    if (plan && b.arc && !b.settled) Object.assign(plan, readPlanPoint(r.value, b.points, { finale: !!plan.finale }));
     return plan ? json({ plan }) : json({ error: 'The chapter plan came back empty. Try again.' }, 502);
   }
   const passages = (Array.isArray(b.passages) ? b.passages : []).map((p) => clip(p, 4000)).filter(Boolean);
@@ -479,17 +491,18 @@ export default async (req) => {
   if (text.length > 30000) text = '…' + text.slice(-30000);
   const cast = (Array.isArray(b.cast) ? b.cast : []).map((n) => clip(n, 60)).filter(Boolean).slice(0, 25);
   const you = clip(b.protagonist, 60) || 'the protagonist';
+  const pts = reachedRule(b.points);
   const r = await naiJson({
     tag: 'chapter', maxTokens: 1100, temperature: 0.3, parse: looseJson,
     system: `You keep the chronicle of a long interactive story. The protagonist is ${you} (written as "you"). Read one chapter of it and reply with JSON only:\n` +
       '{"title": "a short evocative chapter title", "summary": "4-6 sentences in past tense: what happened, what changed, what is still unresolved — the facts a narrator must never forget", ' +
-      '"moments": [{"name": "character\'s full name", "moment": "one short line: a key moment between them and the protagonist (a first kiss, a fight, a confession, a promise, a betrayal, a gift)"}]}\n' +
+      '"moments": [{"name": "character\'s full name", "moment": "one short line: a key moment between them and the protagonist (a first kiss, a fight, a confession, a promise, a betrayal, a gift)"}]' + (pts?.keys || '') + '}\n' + (pts?.rule || '') +
       'Only real turning points go in "moments" (0-2 per character, skip characters with none). Use names from the list. No invented events.',
-    user: `Characters: ${cast.join(', ') || '(none listed)'}\n${b.previous ? `The previous chapter ended: ${clip(b.previous, 600)}\n` : ''}Chapter ${Number(b.number) || 1}:\n${text}\n\nJSON: /nothink`,
+    user: `Characters: ${cast.join(', ') || '(none listed)'}\n${pts?.list || ''}${b.previous ? `The previous chapter ended: ${clip(b.previous, 600)}\n` : ''}Chapter ${Number(b.number) || 1}:\n${text}\n\nJSON: /nothink`,
   });
   if (r.error === 'garbled') return json({ error: 'The chapter summary came back garbled. Try again.' }, 502);
   if (r.error) return json({ error: r.error, detail: r.detail }, 502);
-  return json(cleanChapter(r.value, cast));
+  return json({ ...cleanChapter(r.value, cast), ...(pts ? { reached: readReached(r.value, b.points) } : {}) });
 };
 
 export const config = { path: '/api/chapter' };
