@@ -1865,6 +1865,12 @@ test('animate: needs your WaveSpeed key; uploads the picture, starts the clip wi
     assert.deepEqual(await p.json(), { status: 'completed', url: 'https://cdn.wavespeed.ai/out.mp4' });
     const chk = await animate(req('/api/animate', 'good', { action: 'check' }));
     assert.deepEqual(await chk.json(), { ok: true, balance: 4.5 });
+    { const was = globalThis.waveMock, seen = []; globalThis.waveMock = async (url, opts) => { seen.push({ url, body: typeof opts?.body === 'string' ? JSON.parse(opts.body) : null }); return new Response(JSON.stringify({ code: 200, data: /upload/.test(url) ? { download_url: 'https://cdn.wavespeed.ai/uploads/s.jpg' } : { id: 'pred_9' } })); };
+      const go = async (x) => { seen.length = 0; const r = await animate(req('/api/animate', 'good', { image: img, ...x })); return { status: r.status, ...(await r.json()) }; };
+      let r = await go({ action: 'repaint', model: 'qwen', width: 832, height: 1216, dressed: true }); assert.deepEqual(r, { status: 200, id: 'pred_9', model: 'wavespeed-ai/qwen-image-2.0/edit' }); assert.deepEqual(seen[1].body.images, ['https://cdn.wavespeed.ai/uploads/s.jpg']);
+      for (const x of [{ action: 'repaint', model: 'qwen' }, { action: 'repaint', model: 'nope', dressed: true }, { action: 'start', model: 'wan27', prompt: 'x' }]) { r = await go(x); assert.equal(r.status, 400); assert.equal(seen.length, 0, 'nothing was sent'); }
+      r = await go({ action: 'start', model: 'seed20', prompt: 'x', dressed: true, loop: true, sound: false, duration: 8, resolution: '720p' }); assert.equal(r.model, 'bytedance/seedance-2.0/image-to-video-spicy'); assert.equal(seen[1].body.last_image, seen[1].body.image); assert.equal(seen[1].body.generate_audio, false);
+      globalThis.waveMock = was; }
     const mock = globalThis.waveMock; let gone = null; globalThis.waveMock = async (url, opts) => { gone = { url, ids: JSON.parse(opts.body).ids }; return new Response(JSON.stringify({ code: 200, data: { deleted_count: 1, deleted_ids: ['pred_1'] } })); };
     assert.deepEqual(await (await animate(req('/api/animate', 'good', { action: 'forget', ids: ['pred_1', '../x', 7] }))).json(), { ok: true, deleted: 1 }); assert.match(gone.url, /\/predictions\/delete$/); assert.deepEqual(gone.ids, ['pred_1']);
     gone = null; assert.equal((await (await animate(req('/api/animate', 'good', { action: 'forget' }))).json()).deleted, 0); assert.equal(gone, null); assert.equal((await animate(req('/api/animate', 'bad', { action: 'forget', ids: ['pred_1'] }))).status, 401); globalThis.waveMock = mock;

@@ -1,5 +1,7 @@
 // POST /api/animate — ✨ brings a story picture to life with WaveSpeedAI (image-to-video).
 //   { action: 'start', image: 'data:image/jpeg;base64,…', prompt, racy, adults, duration, resolution, sound, loop } → { id, model }
+//     model: one of public/wavemodels.js (not for explicit pictures; `dressed: true` says everyone is)
+//   { action: 'repaint', image, model, about, width, height, dressed } → { id, model }: the picture painted again by another model
 //   { action: 'poll', id } → { status: 'processing' | 'completed' | 'failed', url?, error? }
 //   { action: 'forget', ids } → deletes finished or running clips at WaveSpeed
 //   { action: 'fetch', url } → the video bytes (only when the browser can't download WaveSpeed's link itself)
@@ -9,6 +11,7 @@
 import { env, json, verifyUser } from '../lib/common.mjs';
 import { cutUnsafe } from '../lib/art.mjs';
 import { KEEP, clipSeconds } from '../lib/motion.mjs';
+import { CLIP_MODELS, clipModel, fitClip, PAINT_MODELS, paintSize } from '../../public/wavemodels.js';
 
 const API = 'https://api.wavespeed.ai/api/v3';
 export const MODELS = {
@@ -31,6 +34,13 @@ export function animateJob(b = {}, { old = false } = {}) {
     if (racy) return { model: MODELS.spicy, body: { prompt: `${prompt} ${KEEP}`, resolution, duration, seed: seed ?? -1 } };
     return { model: resolution === '720p' ? MODELS.safe720 : MODELS.safe480, body: { prompt: `${prompt} ${KEEP} Everyone stays fully clothed.`, negative_prompt: `${BASE_NEG}, ${SAFE_NEG}`, duration, seed: seed ?? -1 } };
   }
+  // 🎬 another model, picked from the menu (never for an explicit picture: that has its own path above)
+  const pick = clipModel(b.model);
+  if (pick !== 'wan3') {
+    const m = CLIP_MODELS[pick], o = fitClip(pick, { duration: clipSeconds(b.duration), resolution: b.resolution, sound: b.sound === true, loop: b.loop === true });
+    return { model: m.path, loop: o.loop, body: { prompt: `${prompt} ${KEEP} Everyone stays fully clothed.`, resolution: o.resolution, duration: o.duration,
+      ...(m.sound === true ? { generate_audio: o.sound } : { negative_prompt: `${BASE_NEG}, ${SAFE_NEG}` }), ...(seed == null ? {} : { seed }) } };
+  }
   return { model: MODELS.main, loop: b.loop === true, body: { prompt: `${prompt} ${KEEP} Everyone stays fully clothed.`, resolution: ['720p', '1080p'].includes(b.resolution) ? b.resolution : '480p',
     duration: clipSeconds(b.duration), generate_audio: b.sound === true, enable_prompt_expansion: false, ...(seed == null ? {} : { seed }) } };
 }
@@ -52,6 +62,15 @@ export function readPoll(j) {
     ...(status === 'failed' ? { error: String(d.error || j?.message || 'WaveSpeed couldn’t make this clip.').slice(0, 300) } : {}) };
 }
 const why = (j, res) => String(j?.message || j?.error || j?.data?.error || '').slice(0, 200) || `error ${res.status}`;
+
+// 🎨 a finished picture painted again by another model, from the picture itself
+export function repaintJob(b = {}) {
+  const m = Object.hasOwn(PAINT_MODELS, String(b.model)) ? PAINT_MODELS[b.model] : null; if (!m?.path) return null;
+  const about = cutUnsafe(String(b.about || '').replace(/\s+/g, ' ').slice(0, 260), { explicit: false, adults: b.adults === true }) || '';
+  const size = m.area ? paintSize(Number(b.width), Number(b.height), m.area) : '';
+  return { model: m.path, body: { prompt: 'Paint this anime illustration again as a finished, highly detailed piece in the same anime art style. Keep the same people and how many there are, their faces, hair, eye colour, outfits, poses, expressions and places in the frame, the same camera angle and setting. ' +
+    `Improve the hands, faces, light and background detail.${about ? ` The scene: ${about}` : ''} Everyone stays fully clothed. No text, no watermark, no extra people.`, ...(size ? { size } : {}) } };
+}
 
 export default async (req) => {
   if (req.method !== 'POST') return json({ error: 'POST only' }, 405);
@@ -77,9 +96,12 @@ export default async (req) => {
     return json({ ok: true, balance: Number.isFinite(bal) ? bal : null });
   }
 
-  if (b.action === 'start') {
+  if (b.action === 'start' || b.action === 'repaint') {
+    const paint = b.action === 'repaint' ? repaintJob(b) : null;
+    if (b.action === 'repaint' && !paint) return json({ error: 'That picture model isn’t available.' }, 400);
+    if (b.dressed !== true && (paint || (b.racy !== true && clipModel(b.model) !== 'wan3'))) return json({ error: 'WaveSpeed’s rules don’t allow nudity, so this model only takes pictures where everyone is dressed.' }, 400);
     const m = String(b.image || '').match(/^data:(image\/(?:jpeg|png));base64,(.+)$/s);
-    if (!m) return json({ error: 'No picture to animate.' }, 400);
+    if (!m) return json({ error: 'No picture to send.' }, 400);
     if (m[2].length > 4_500_000) return json({ error: 'That picture is too big to send.' }, 413);
     // 1) upload the picture, 2) start the clip with its link
     const form = new FormData();
@@ -88,6 +110,10 @@ export default async (req) => {
     const uj = await up.json().catch(() => ({}));
     const image = readUpload(uj);
     if (!up.ok || !image) return json({ error: `WaveSpeed couldn’t take the picture (${why(uj, up)}).${up.status === 401 || up.status === 403 ? ' Check the key, and that your WaveSpeed account has been topped up (keys only work after the first top-up).' : ''}` }, 502);
+    if (paint) {
+      const res = await fetch(`${API}/${paint.model}`, { method: 'POST', headers: { ...auth, 'content-type': 'application/json' }, body: JSON.stringify({ ...paint.body, images: [image] }) }), j = await res.json().catch(() => ({})), id = readStart(j);
+      return res.ok && id ? json({ id, model: paint.model }) : json({ error: `WaveSpeed said no (${why(j, res)}).${res.status === 402 || /balance|insufficient|credit/i.test(why(j, res)) ? ' Your WaveSpeed balance may be too low.' : ''}` }, 502);
+    }
     let job = animateJob(b);
     const send = async () => { const r = await fetch(`${API}/${job.model}`, { method: 'POST', headers: { ...auth, 'content-type': 'application/json' }, body: JSON.stringify({ ...job.body, image, ...(job.loop ? { last_image: image } : {}) }) }); return [r, await r.json().catch(() => ({}))]; };
     // never retried after an unclear failure: that could start (and charge for) a second clip

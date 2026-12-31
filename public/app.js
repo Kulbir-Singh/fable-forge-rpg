@@ -16,6 +16,7 @@ import { dropTags, cleanPassage, tidyProse } from './tags.js';
 import { namelessTags, nameSpeakers } from './speakers.js';
 import { withoutFill } from './look.js';
 import { findLeftovers } from './leftovers.js';
+import { CLIP_MODELS, clipModel, fitClip, clipCost, PAINT_MODELS, dressedPlan } from './wavemodels.js';
 import { POINTS_WANTED, FINALE_AGE, openPoints, newPoint, swapPoint, tickPoints, untickPoints, sincePoint } from './points.js';
 import { noThink, isNarration, cleanThread, closing, replyPlan, replyDelay } from './textline.js';
 import { segmentSpeech, speechPlan, pickSeed, guessSex, SEED_POOLS, KOKORO, KOKORO_NARRATOR, kokoroLabel, pickKokoro, wav16 } from './voices.js';
@@ -1463,6 +1464,8 @@ function drawStory() {
             onclick: (ev) => { ev.stopPropagation(); S.picTools = null; pictureScene(m, { replaceId: p.id, quiet: true }); } }, S.paintingFor === m.id ? '⏳' : '↻'),
           h('button', { class: 'tool', disabled: !!S.painting, title: 'Say what to change — “make it night”, “she’s laughing”, “closer”',
             onclick: (ev) => { ev.stopPropagation(); S.picTools = null; openQuickPic('edit', m, p); } }, '✏️ Edit'),
+          h('button', { class: 'tool', disabled: !!S.painting, title: 'Redraw this picture with another model',
+            onclick: (ev) => { ev.stopPropagation(); if (ev.currentTarget.closest('.veiled')) return; S.picTools = null; openRedraw(m, p); } }, '🎨 Model'),
           h('button', { class: `tool${hasAnim(p.id) || animJobs[p.id] ? ' on' : ''}`, title: 'Bring this picture to life (WaveSpeedAI)',
             onclick: (ev) => { ev.stopPropagation(); if (ev.currentTarget.closest('.veiled')) return; S.picTools = null; openAnimate(m, p); } }, animJobs[p.id] ? '✨ Animating…' : hasAnim(p.id) ? '✨ Clip' : '✨ Animate'),
           hasAnim(p.id) ? h('button', { class: `tool${clipMoves(p.id) ? ' on' : ''}`, title: clipMoves(p.id) ? 'Show the still picture' : 'Play the clip here', 'aria-label': clipMoves(p.id) ? 'Show the still picture' : 'Play the clip here',
@@ -1470,7 +1473,7 @@ function drawStory() {
           hasSpeech(m) ? h('button', { class: `tool${bubblesOff(p.id) ? '' : ' on'}`, title: 'Show or hide speech bubbles on this picture',
             onclick: (ev) => { ev.stopPropagation(); toggleBubbles(p.id); } }, '💬') : null,
           h('button', { class: 'tool', 'aria-label': 'Full size', title: 'Full size', onclick: (ev) => { ev.stopPropagation(); if (ev.currentTarget.closest('.veiled')) return; S.picTools = null; S.lightbox = { url: p.url, caption: 'Scene', ...(hasAnim(p.id) && clipMoves(p.id) ? { clip: p.id } : {}),
-            actions: [['✏️ Quick edit', () => openQuickPic('edit', m, p)], ['✨ Animate', () => { S.lightbox = null; openAnimate(m, p); }], ['✎ Adjust the shot', () => { S.lightbox = null; illustrate(m, p.id); }], ['🗑 Delete', () => { S.lightbox = null; deleteImage(p.id); }]] }; draw(); } }, '⤢')) : null,
+            actions: [['✏️ Quick edit', () => openQuickPic('edit', m, p)], ['✨ Animate', () => { S.lightbox = null; openAnimate(m, p); }], ['🎨 Another model', () => openRedraw(m, p)], ['✎ Adjust the shot', () => { S.lightbox = null; illustrate(m, p.id); }], ['🗑 Delete', () => { S.lightbox = null; deleteImage(p.id); }]] }; draw(); } }, '⤢')) : null,
         S.selected === m.id && !S.busy && !S.painting ? h('div', { class: 'tools' },
           h('button', { class: 'tool', onclick: () => { S.lightbox = { url: p.url, caption: 'Scene' }; draw(); } }, '⤢ View'),
           h('button', { class: 'tool', onclick: () => illustrate(m, p.id) }, '↻ Regenerate picture'),
@@ -3097,13 +3100,13 @@ async function openPicture(ct, iv) {
 // so V4.5 (always free at this size) draws until there's room again.
 const imageModelNow = () => (settings.imageModel === 'v5' && S.anlas?.v5 && (S.anlas.v5.over || S.anlas.v5.percent <= 0) && Date.now() - S.anlas.at < 3600000 ? 'v45' : settings.imageModel);
 // The portraits to send with a picture, so faces and outfits stay the same (5 Anlas each).
-async function refsFor(names) {
-  const mode = settings.refMode, v5 = imageModelNow() === 'v5';
+async function refsFor(names, model = imageModelNow()) {
+  const mode = settings.refMode, v5 = model === 'v5';
   if (mode === 'off' || Date.now() < (S.refRest || 0) || !(names.length === 1 || (mode === 'all' && v5 && names.length === 2))) return {};
   const out = [];
   for (const n of names) {
     const url = n === S.char.name ? currentPortrait()?.url : npcs().find((x) => x.name === n)?.portrait;
-    if (url) { const image = await referenceFrom(url).catch(() => null); if (image) out.push({ name: n, image }); }
+    if (url) { const image = await referenceFrom(url, model).catch(() => null); if (image) out.push({ name: n, image }); }
   }
   return out.length ? { references: out, refEveryone: mode === 'all' } : {};
 }
@@ -3116,10 +3119,10 @@ function afterRender(j) {
     S.sinceAnlas = 0; fetchAnlas(); }
 }
 // V5: cut to one of its own sizes. V4.5: 1024x1536 / 1536x1024 / 1472x1472, padded with black.
-async function referenceFrom(dataUrl) {
+async function referenceFrom(dataUrl, model = imageModelNow()) {
   const img = await loadImg(dataUrl);
   const r = img.width / img.height;
-  if (imageModelNow() === 'v5') {
+  if (model === 'v5') {
     const [W, H] = r < 0.83 ? [832, 1216] : r > 1.2 ? [1216, 832] : [1024, 1024];
     const s = Math.max(W / img.width, H / img.height), w = img.width * s, hh = img.height * s;
     const c = document.createElement('canvas'); c.width = W; c.height = H;
@@ -3230,7 +3233,7 @@ async function pictureScene(msg = lastNarrator(), { plan: givenPlan = null, repl
     if (quiet) { draw(); return; } // automatic picture: it just appears under its passage
     S.notice = null;
     S.lightbox = { url: saved.url, caption: plan.moment || (j.who || []).join(', ') || 'This scene',
-      actions: [['✏️ Quick edit', () => { S.lightbox = null; openQuickPic('edit', msg, { id: saved.id, url: saved.url }); }], ['✨ Animate', () => { S.lightbox = null; openAnimate(msg, { id: saved.id, url: saved.url }); }], ['↻ Another take', () => pictureScene(msg, { plan, replaceId: saved.id })],
+      actions: [['✏️ Quick edit', () => { S.lightbox = null; openQuickPic('edit', msg, { id: saved.id, url: saved.url }); }], ['✨ Animate', () => { S.lightbox = null; openAnimate(msg, { id: saved.id, url: saved.url }); }], ['↻ Another take', () => pictureScene(msg, { plan, replaceId: saved.id })], ['🎨 Another model', () => openRedraw(msg, saved)],
         ['✎ Adjust', () => { S.lightbox = null; openShot(msg, { replaceId: saved.id }); S.sheet.plan = plan; S.sheet.step = 'plan'; draw(); }]] };
   } catch (e) { S.painting = null; S.paintingFor = null; if (quiet) { draw(); return; } S.notice = null; fail(e); return; }
   draw();
@@ -3370,13 +3373,13 @@ function withTags(plan, tags) {
   }
   return p;
 }
-async function renderPlan(msg, plan, { replaceId = null, seed } = {}) {
+async function renderPlan(msg, plan, { replaceId = null, seed, model } = {}) {
   const names = plan.people.map((p) => p.name);
   const heroIn = names.includes(S.char.name);
   const look = heroIn ? await ensureLook() : '';
   await Promise.all(npcs().filter((l) => names.includes(l.name)).map((e) => ensureNpcLook(e).catch(() => '')));
   const j = await imageApi({ action: 'render', kind: 'scene', plan, character: heroInfo(), cast: castPayload(names.filter((n) => n !== S.char.name)),
-    looks: heroIn ? { [S.char.name]: look } : {}, ...(await refsFor(names)), ...(Number.isInteger(seed) ? { seed } : {}) });
+    looks: heroIn ? { [S.char.name]: look } : {}, ...(await refsFor(names, model)), ...(model ? { model } : {}), ...(Number.isInteger(seed) ? { seed } : {}) });
   const saved = await saveImage('scene', msg?.id ?? null, j.image, replaceId);
   picSpots(saved?.id, j.characters, j.plan?.lines, { plan: j.plan, seed: j.seed });
   achieve('picture');
@@ -3434,6 +3437,68 @@ async function quickEdit(msg, pic, instruction, same = true, tags = null) {
       }]] };
   } catch (e) { S.painting = null; S.paintingFor = null; S.notice = null; fail(e); return; }
   draw();
+}
+
+// 🎨 The same picture from another model: NovelAI paints it again from its shot plan; WaveSpeed's work from the picture itself.
+const openRedraw = (msg, pic) => { S.lightbox = null; S.sheet = { type: 'redraw', mid: msg?.id ?? null, pid: pic.id, model: (() => { try { const k = localStorage.getItem('ff_redraw'); return PAINT_MODELS[k] ? k : ''; } catch { return ''; } })() || (settings.imageModel === 'v5' ? 'v45' : 'v5') }; if (!S.anlas) fetchAnlas(); draw(); };
+const v5Spent = () => !!(S.anlas?.v5 && (S.anlas.v5.over || S.anlas.v5.percent <= 0));
+function redrawSheet() {
+  const sh = S.sheet, pic = S.images.find((i) => i.id === sh.pid), dressed = dressedPic(pic);
+  if (!dressed && !PAINT_MODELS[sh.model].nai) sh.model = 'v5';
+  const m = PAINT_MODELS[sh.model], cost = (k) => (PAINT_MODELS[k].nai ? (k === 'v5' && v5Spent() ? 'free part used up' : 'free on Opus') : `about ${usd(PAINT_MODELS[k].price)}`);
+  return sheet('🎨 Redraw with another model',
+    pic?.url ? h('div', { class: 'animstage' }, h('img', { src: pic.url, alt: '' })) : null,
+    h('label', { class: 'animrow' }, h('span', { class: 'muted small' }, 'Model'),
+      h('select', { id: 'paintmodel', onchange: (e) => { sh.model = e.target.value; try { localStorage.setItem('ff_redraw', sh.model); } catch {} draw(); } },
+        ...Object.keys(PAINT_MODELS).filter((k) => dressed || PAINT_MODELS[k].nai).map((k) => h('option', { value: k, selected: sh.model === k }, `${PAINT_MODELS[k].label} · ${cost(k)}`)))),
+    h('p', { class: 'muted small' }, m.nai ? `Painted again from the same shot: same people, pose and place, a new picture.${sh.model === 'v5' && v5Spent() ? ' This week’s free V5 pictures are used up, so this one would cost Anlas.' : ''}`
+      : 'WaveSpeed paints over this picture, so people and pose stay close to it. The picture is sent there, and it’s charged to your WaveSpeed account.'),
+    dressed ? null : h('p', { class: 'muted small' }, 'WaveSpeed’s models are only for pictures where everyone is dressed (their rules).'),
+    h('button', { class: 'full', disabled: !!S.painting || !pic?.url, onclick: () => { const msg = S.messages.find((x) => x.id === sh.mid) || null; S.sheet = null; redrawWith(msg, pic, sh.model); } }, `🎨 Redraw · ${cost(sh.model)}`));
+}
+async function redrawWith(msg, pic, model) {
+  if (S.painting) return fail('A picture is already being painted — one moment.');
+  const m = PAINT_MODELS[model], memo = bubbleStore()[pic.id] || {}, old = { url: pic.url, memo }, charId = S.char.id;
+  S.painting = 'scene'; S.paintingFor = msg?.id ?? null; S.notice = `🎨 Redrawing with ${m.label}… (about 20–60 seconds)`; draw();
+  try {
+    let saved;
+    if (m.nai) {
+      let plan = memo.plan;
+      if (!plan) { // an older picture: work out the shot first
+        const here = npcs().filter((l) => (Array.isArray(msg?.meta?.here) ? msg.meta.here.includes(l.name) : l.present)), look = await ensureLook().catch(() => '');
+        ({ plan } = await imageApi({ action: 'plan', text: msg?.text ? fillNames(msg.text, S.char.name).slice(-1700) : '', moment: 'the moment the passage ends on', character: heroInfo(), cast: castPayload(here.map((l) => l.name)), present: [S.char.name, ...here.map((l) => l.name)], looks: look ? { [S.char.name]: look } : {} }));
+        if (!plan.people.length) plan.people = [{ name: S.char.name, position: 'center', pose: '', expression: '', action: null }];
+      }
+      ({ saved } = await renderPlan(msg, plan, { replaceId: pic.id, seed: newSeed(), model }));
+    } else {
+      if (!dressedPic(pic)) throw new Error('WaveSpeed’s models are only for pictures where everyone is dressed.');
+      const img = await loadImg(pic.url), names = namesIn(pic), c = document.createElement('canvas'); c.width = img.width; c.height = img.height; c.getContext('2d').drawImage(img, 0, 0);
+      const { id } = await animApi({ action: 'repaint', model, image: c.toDataURL('image/jpeg', 0.93), width: img.width, height: img.height, dressed: true, adults: names.length > 0 && names.every(isAdultName),
+        about: [memo.plan?.setting, memo.plan?.lighting, memo.plan?.mood].filter(Boolean).join(', ') });
+      const url = await waveResult(id); animApi({ action: 'forget', ids: [id] }).catch(() => {}); // it's ours now: no copy needed there
+      if (S.char?.id !== charId) { S.painting = null; S.paintingFor = null; S.notice = 'You left the story before the new picture was ready, so the old one stays.'; draw(); return; }
+      saved = await saveImage('scene', msg?.id ?? null, url, pic.id);
+      const all = bubbleStore(); all[saved.id] = { ...memo, lay: undefined }; bubbleSave(all); // same people, same places, same lines
+    }
+    S.painting = null; S.paintingFor = null; S.notice = null;
+    S.lightbox = { url: saved.url, caption: `🎨 ${m.label}`, actions: [
+      ['↶ Back to the old one', async () => { S.lightbox = null; draw(); try { const back = await saveImage('scene', msg?.id ?? null, old.url, saved.id); const all = bubbleStore(); all[back.id] = { ...old.memo, lay: undefined }; bubbleSave(all); S.notice = 'Back to the previous picture.'; draw(); } catch (e) { fail(e); } }],
+      ['🎨 Another model', () => { openRedraw(msg, saved); }], ['✨ Animate', () => { S.lightbox = null; openAnimate(msg, saved); }]] };
+  } catch (e) { S.painting = null; S.paintingFor = null; S.notice = null; fail(e); return; }
+  draw();
+}
+// wait for a WaveSpeed picture and bring it here
+async function waveResult(id) {
+  for (const t0 = Date.now(); Date.now() - t0 < 5 * 60000;) {
+    await new Promise((r) => setTimeout(r, 2500));
+    const r = await animApi({ action: 'poll', id }).catch(() => ({ status: 'processing' }));
+    if (r.status === 'failed') throw new Error(r.error || 'WaveSpeed couldn’t make this picture.');
+    if (r.status !== 'completed' || !r.url) continue;
+    let blob; try { const res = await fetch(r.url); if (!res.ok) throw 0; blob = await res.blob(); }
+    catch { const res = await fetch('/api/animate', { method: 'POST', headers: authHeaders(), body: JSON.stringify({ action: 'fetch', url: r.url }) }); if (!res.ok) throw new Error('The picture was made but couldn’t be downloaded.'); blob = await res.blob(); }
+    return new Promise((ok, no) => { const f = new FileReader(); f.onload = () => ok(String(f.result).replace(/^data:[^;,]*/, `data:${/image/.test(blob.type) ? blob.type : 'image/jpeg'}`)); f.onerror = () => no(new Error('The picture couldn’t be read.')); f.readAsDataURL(blob); });
+  }
+  throw new Error('WaveSpeed took too long. Try again.');
 }
 
 // 💬 Speech bubbles: the last lines spoken in the passage, drawn over the picture next to whoever said them.
@@ -5868,16 +5933,16 @@ function motionIdea(m, p) {
     : /\b(fire|campfire|candle\w*|torch\w*|fireplace)\b/.test(t) ? ' Firelight flickers.' : /\b(wind\w*|breeze)\b/.test(t) ? ' A breeze moves hair and clothes.' : '';
   return `${plan?.moment ? `${String(plan.moment).replace(/\s+/g, ' ').trim().replace(/[.\s]*$/, '')}. ` : ''}They breathe, blink and shift their weight; hair and cloth stir.${weather} Camera: slow push-in.`;
 }
-const CLIP_RATE = { '480p': 0.045, '720p': 0.09, '1080p': 0.18 }, SPICY_PRICE = { '480p': { 5: 0.15, 8: 0.24 }, '720p': { 5: 0.3, 8: 0.48 } };
-const clipPrice = (sh) => (sh.racy ? SPICY_PRICE[sh.resolution]?.[sh.duration] : CLIP_RATE[sh.resolution] * sh.duration) || 0;
+const SPICY_PRICE = { '480p': { 5: 0.15, 8: 0.24 }, '720p': { 5: 0.3, 8: 0.48 } };
+const clipPrice = (sh) => (sh.racy ? SPICY_PRICE[sh.resolution]?.[sh.duration] : clipCost(sh.model, sh)) || 0;
+const dressedPic = (p) => dressedPlan(bubbleStore()[p?.id]?.plan, { explicit: explicitPics() }); // WaveSpeed takes no nudity
 const usd = (n) => `$${(Math.ceil(n * 100 - 1e-6) / 100).toFixed(2)}`;
 const clipOpts = () => { try { return JSON.parse(localStorage.getItem('ff_clipopts') || '{}'); } catch { return {}; } };
 const namesIn = (p) => { const st = bubbleStore()[p.id] || {}; return [...new Set([...(st.plan?.people || []).map((x) => x.name), ...Object.keys(st.spots || {})].filter(Boolean))]; };
 function openAnimate(m, p, { wish = '' } = {}) {
-  const racy = animRacy(p), o = clipOpts();
+  const racy = animRacy(p), o = clipOpts(), model = racy || !dressedPic(p) ? 'wan3' : clipModel(o.model), fit = racy ? null : fitClip(model, o);
   const sh = S.sheet = { type: 'animate', mid: m?.id, pid: p.id, prompt: '', wish, racy, state: animJobs[p.id] ? 'working' : 'idle',
-    duration: (racy ? [5, 8] : [5, 8, 10, 15]).includes(o.duration) ? o.duration : 5, resolution: (racy ? ['480p', '720p'] : ['480p', '720p', '1080p']).includes(o.resolution) ? o.resolution : '480p',
-    sound: !racy && o.sound !== false, loop: !racy && !!o.loop, camera: 'auto' };
+    model, ...(fit || { duration: [5, 8].includes(o.duration) ? o.duration : 5, resolution: ['480p', '720p'].includes(o.resolution) ? o.resolution : '480p', sound: false, loop: false }), camera: 'auto' };
   if (hasAnim(p.id)) loadAnim(p.id).then((b) => { if (b && S.sheet === sh && sh.state === 'idle') { sh.blob = b; sh.url = URL.createObjectURL(b); sh.state = 'ready'; draw(); } });
   if (sh.state === 'idle') directShot(sh); else draw();
 }
@@ -5924,8 +5989,9 @@ async function startAnimate() {
       image = c.toDataURL('image/jpeg', 0.9);
     } catch (e) { throw new Error(`Couldn’t prepare the picture on this phone (${String(e?.message || e).slice(0, 80)}).`); }
     const { id, model } = await animApi({ action: 'start', image, prompt: sh.prompt, racy: sh.racy, adults: namesIn(pic).length > 0 && namesIn(pic).every(isAdultName),
-      duration: sh.duration, resolution: sh.resolution, sound: sh.sound, loop: sh.loop });
-    animJobs[sh.pid] = { id, t: Date.now(), charId: S.char.id, loop: sh.loop && /wan-3/.test(model || ''), sound: sh.sound && /wan-3/.test(model || '') }; saveJobs();
+      duration: sh.duration, resolution: sh.resolution, sound: sh.sound, loop: sh.loop, ...(sh.racy ? {} : { model: sh.model, dressed: dressedPic(pic) }) });
+    const asked = !sh.racy && model === CLIP_MODELS[sh.model].path; // not when another one had to step in
+    animJobs[sh.pid] = { id, t: Date.now(), charId: S.char.id, loop: sh.loop && asked, sound: sh.sound && asked }; saveJobs();
     if (S.sheet === sh) sh.state = 'working';
     draw(); watchAnim(sh.pid);
   } catch (err) { sh.state = 'idle'; sh.err = err.message; sh.setup = err.setup; draw(); }
@@ -5978,10 +6044,13 @@ function animateSheet() {
   // a new length, camera or ending changes what fits in the shot, so it's directed again — unless you wrote it yourself
   const set = (key, v) => {
     if (sh[key] === v) return;
-    sh[key] = v; if (key !== 'camera') { try { localStorage.setItem('ff_clipopts', JSON.stringify({ duration: sh.duration, resolution: sh.resolution, sound: sh.sound, loop: sh.loop })); } catch {} }
-    if (key !== 'resolution' && !sh.touched) { clearTimeout(sh.soon); sh.directing = true; sh.soon = setTimeout(() => { if (S.sheet === sh) directShot(sh); }, 700); }
+    const was = [sh.duration, sh.sound, sh.loop].join();
+    sh[key] = v; if (key === 'model') Object.assign(sh, fitClip(v, sh));
+    if (key !== 'camera') { try { localStorage.setItem('ff_clipopts', JSON.stringify({ duration: sh.duration, resolution: sh.resolution, sound: sh.sound, loop: sh.loop, model: sh.racy ? clipOpts().model : sh.model })); } catch {} }
+    if (key !== 'resolution' && !(key === 'model' && was === [sh.duration, sh.sound, sh.loop].join()) && !sh.touched) { clearTimeout(sh.soon); sh.directing = true; sh.soon = setTimeout(() => { if (S.sheet === sh) directShot(sh); }, 700); }
     draw();
   };
+  const can = CLIP_MODELS[clipModel(sh.model)], free = !sh.racy && dressedPic(pic);
   const opt = (key, v, label) => h('button', { class: `chip${sh[key] === v ? ' on' : ''}`, disabled: busy, 'aria-pressed': String(sh[key] === v), onclick: () => set(key, v) }, label);
   const row = (label, ...chips) => h('div', { class: 'animrow' }, h('span', { class: 'muted small' }, label), h('div', { class: 'chips' }, ...chips));
   if (sh.url && !sh.player) { const v = sh.player = document.createElement('video'); v.controls = true; v.playsInline = true; v.setAttribute('playsinline', ''); v.loop = true; v.muted = true; v.autoplay = true; v.src = sh.url; }
@@ -6004,11 +6073,16 @@ function animateSheet() {
       h('input', { id: 'animwish', maxlength: 300, value: sh.wish || '', disabled: busy, placeholder: 'Want something else? e.g. she turns and smiles', 'aria-label': 'What should happen instead', oninput: (e) => { sh.wish = e.target.value; },
         onkeydown: (e) => { if (e.key === 'Enter') { e.preventDefault(); if (!off) directShot(sh, { again: true }); } } }),
       h('button', { class: 'ghost', disabled: off, onclick: () => { directShot(sh, { again: true }); } }, sh.directing ? 'Directing…' : '↻ New take')),
+    h('label', { class: 'animrow' }, h('span', { class: 'muted small' }, 'Model'),
+      h('select', { id: 'clipmodel', disabled: busy || !free, onchange: (e) => set('model', e.target.value) },
+        ...(sh.racy ? [h('option', { value: 'wan3', selected: true }, 'Wan 2.2 Spicy')] : Object.entries(CLIP_MODELS).filter(([k]) => free || k === 'wan3').map(([k, m]) =>
+          h('option', { value: k, selected: sh.model === k }, `${m.label} · ${usd(clipCost(k, { duration: 5, resolution: m.res[0], sound: true }))}+`))))),
+    free ? null : h('p', { class: 'muted small' }, sh.racy ? 'WaveSpeed’s rules don’t allow nudity: a clip of a picture like this can be refused, and the other models aren’t offered for it.' : 'The other models are only for pictures where everyone is dressed (WaveSpeed’s rules).'),
     row('Camera', opt('camera', 'auto', 'Fits the scene'), opt('camera', 'still', 'Still'), opt('camera', 'push', 'Move in'), opt('camera', 'pull', 'Pull back'), opt('camera', 'orbit', 'Circle'), opt('camera', 'handheld', 'Handheld')),
-    row('Length', ...(sh.racy ? [5, 8] : [5, 8, 10, 15]).map((n) => opt('duration', n, `${n} sec`))),
-    row('Quality', ...(sh.racy ? ['480p', '720p'] : ['480p', '720p', '1080p']).map((r) => opt('resolution', r, r))),
-    sh.racy ? null : row('Sound', opt('sound', true, 'With sound'), opt('sound', false, 'Silent')),
-    sh.racy ? null : row('Ending', opt('loop', false, 'Plays out'), opt('loop', true, 'Loops smoothly')),
+    row('Length', ...(sh.racy ? [5, 8] : can.secs).map((n) => opt('duration', n, `${n} sec`))),
+    row('Quality', ...(sh.racy ? ['480p', '720p'] : can.res).map((r) => opt('resolution', r, r))),
+    sh.racy || can.sound !== true ? null : row('Sound', opt('sound', true, 'With sound'), opt('sound', false, 'Silent')),
+    sh.racy || !can.loop ? null : row('Ending', opt('loop', false, 'Plays out'), opt('loop', true, 'Loops smoothly')),
     h('button', { class: 'full', disabled: off || !pic?.url, onclick: startAnimate }, busy ? '✨ Working…' : `${sh.state === 'ready' ? '↻ Animate again' : '✨ Animate'} · about ${usd(clipPrice(sh))}`),
     h('div', { class: 'row animcheck' }, h('button', { class: 'ghost small', onclick: checkAnimSetup }, '🔑 Check balance'), sh.check ? h('span', { class: 'small' }, sh.check) : null),
     h('p', { class: 'muted small' }, `${sh.racy ? '🔞 Adults-only model (everyone here is confirmed 18+): 5 or 8 seconds, no sound. ' : ''}WaveSpeedAI makes the clip and charges your WaveSpeed account. The picture is sent there to animate; the clip comes back and is kept on this phone, encrypted.`));
@@ -7237,6 +7311,7 @@ function overlays() {
   if (S.sheet?.type === 'phone') return phoneSheet();
   if (S.sheet?.type === 'chapter') return chapterSheet();
   if (S.sheet?.type === 'animate') return animateSheet();
+  if (S.sheet?.type === 'redraw') return redrawSheet();
   if (S.sheet?.type === 'video') return videoSheet();
   if (S.sheet?.type === 'companion') return companionSheet();
   if (S.sheet?.type === 'passwords') return passwordsSheet();
