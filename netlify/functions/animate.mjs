@@ -1,6 +1,7 @@
 // POST /api/animate — ✨ brings a story picture to life with WaveSpeedAI (image-to-video).
 //   { action: 'start', image: 'data:image/jpeg;base64,…', prompt, racy, adults, duration, resolution, sound, loop } → { id, model }
 //   { action: 'poll', id } → { status: 'processing' | 'completed' | 'failed', url?, error? }
+//   { action: 'forget', ids } → deletes finished or running clips at WaveSpeed
 //   { action: 'fetch', url } → the video bytes (only when the browser can't download WaveSpeed's link itself)
 // The key (WAVESPEED_API_KEY) stays on the server. The picture is uploaded to WaveSpeed, then animated by Wan 3.0 (longer
 // shots, sound, a chosen last frame). The adults-only "spicy" model is used only when the app says the picture is cleared
@@ -104,6 +105,14 @@ export default async (req) => {
     const j = await res.json().catch(() => ({}));
     if (!res.ok) return json({ error: `WaveSpeed error ${res.status}` }, 502);
     return json(readPoll(j));
+  }
+
+  if (b.action === 'forget') { // the story or picture was deleted: WaveSpeed's copy goes too (otherwise it expires in about a week)
+    const ids = (Array.isArray(b.ids) ? b.ids : []).map(String).filter((id) => /^[\w-]{4,120}$/.test(id)).slice(0, 100);
+    if (!ids.length) return json({ ok: true, deleted: 0 });
+    const res = await fetch(`${API}/predictions/delete`, { method: 'POST', headers: { ...auth, 'content-type': 'application/json' }, body: JSON.stringify({ ids }) });
+    const j = await res.json().catch(() => ({}));
+    return res.ok ? json({ ok: true, deleted: Number(inner(j).deleted_count) || 0 }) : json({ error: `WaveSpeed error ${res.status}` }, 502);
   }
 
   if (b.action === 'fetch') { // fallback download, only from WaveSpeed's own storage

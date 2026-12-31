@@ -15,6 +15,7 @@ import { cut, mend } from './emoji.js';
 import { dropTags, cleanPassage, tidyProse } from './tags.js';
 import { namelessTags, nameSpeakers } from './speakers.js';
 import { withoutFill } from './look.js';
+import { findLeftovers } from './leftovers.js';
 import { POINTS_WANTED, FINALE_AGE, openPoints, newPoint, swapPoint, tickPoints, untickPoints, sincePoint } from './points.js';
 import { noThink, isNarration, cleanThread, closing, replyPlan, replyDelay } from './textline.js';
 import { segmentSpeech, speechPlan, pickSeed, guessSex, SEED_POOLS, KOKORO, KOKORO_NARRATOR, kokoroLabel, pickKokoro, wav16 } from './voices.js';
@@ -371,7 +372,7 @@ async function restoreSession() {
     try { view = JSON.parse(sessionStorage.getItem(VIEW) || '{}'); } catch {}
     const { data: chars, error: e2 } = await S.sb.from('characters').select('*').order('updated_at', { ascending: false });
     if (e2) throw e2;
-    S.characters = chars;
+    S.characters = chars; sweepSoon();
     const c = view.charId && chars.find((x) => x.id === view.charId);
     if (c) {
       await openCharacter(c);
@@ -527,6 +528,66 @@ async function loadCharacters() {
   if (error) return fail(error);
   S.characters = data; draw();
   loadListExtras();
+  sweepSoon();
+}
+function sweepSoon() { setTimeout(() => sweepPictures().catch((e) => console.warn('clean-up', e)), 2500); }
+// 🗑 A story goes with everything that was drawn for it: pictures in the database, clips on this device, and the copies
+// WaveSpeed still has of clips made in the last days.
+async function deleteStory(c) {
+  if (!confirm(`Delete “${c.name}” and its whole story, with all its pictures and animations? This cannot be undone.`)) return;
+  try {
+    const ids = [];
+    for (let from = 0; ; from += 500) {
+      const { data, error } = await S.sb.from('images').select('id').eq('character_id', c.id).order('id').range(from, from + 499);
+      if (error) throw error;
+      ids.push(...data.map((x) => x.id)); if (data.length < 500) break;
+    }
+    const { error } = await S.sb.from('characters').delete().eq('id', c.id);
+    if (error) throw error;
+    const { error: left } = await S.sb.from('images').delete().eq('character_id', c.id); // they go with the story; this makes sure
+    await forgetPictures(ids, c.id);
+    delete S.listExtras?.[c.id]; if (S.redo?.at(-1)?.charId === c.id) S.redo = []; if (!S.char) S.images = [];
+    S.notice = left ? `“${c.name}” is deleted. Some of its pictures couldn’t be reached; they’ll be cleared next time you open the app.` : `“${c.name}” and its pictures are deleted.`;
+    if (left) swept = false;
+  } catch (e) { return fail(e); }
+  loadCharacters();
+}
+async function forgetPictures(ids, charId = null) {
+  const jobs = [];
+  for (const [pid, j] of Object.entries(animJobs)) if ((charId && j.charId === charId) || ids.includes(pid)) { jobs.push(j.id); delete animJobs[pid]; } // still being made
+  if (jobs.length) saveJobs();
+  let kept = new Set(); try { kept = new Set(await cachedClips()); } catch {}
+  for (const id of ids) {
+    if (kept.has(id)) try { const j = await (await (await caches.open('ff-anim-v1')).match(`/__anim/${id}`)).json(); if (j.clip?.job) jobs.push(j.clip.job); } catch {}
+    if (kept.has(id) || hasAnim(id)) await dropAnim(id);
+  }
+  try { const all = clipPrefs(); if (ids.some((id) => all[id])) { for (const id of ids) delete all[id]; localStorage.setItem('ff_clipprefs', JSON.stringify(all)); } } catch {}
+  if (jobs.length) animApi({ action: 'forget', ids: jobs }).catch(() => {}); // they'd expire by themselves within days
+}
+const cachedClips = async () => (window.caches ? (await (await caches.open('ff-anim-v1')).keys()).map((q) => decodeURIComponent(new URL(q.url).pathname.split('/__anim/')[1] || '')).filter(Boolean) : []);
+// 🧹 Once each time the app is opened: pictures and clips of stories that no longer exist are removed. Nothing is touched
+// unless every list came back complete and we're certainly signed in (signed out, the database just answers "nothing here").
+let swept = false;
+async function sweepPictures() {
+  if (swept || !S.key || !S.session?.user?.id) return;
+  swept = true;
+  try {
+    const uid = S.session.user.id, cached = [...(await cachedClips()), ...animIds()], others = [];
+    for (const k of Object.keys(localStorage)) if (k.startsWith('ff_anim_') && k !== animKey()) try { others.push(...JSON.parse(localStorage.getItem(k))); } catch {}
+    const pics = await allRows('images', 'id,character_id'), stories = (await allRows('characters', 'id')).map((x) => x.id);
+    const me = await S.sb.from('profiles').select('user_id').eq('user_id', uid).single();
+    if (me.error || me.data?.user_id !== uid || S.session?.user?.id !== uid) throw me.error || new Error('not signed in');
+    const left = findLeftovers({ pics, stories, cached, others, keep: (S.redo || []).flatMap((x) => (x.images || []).map((i) => i.id)) });
+    let n = 0;
+    if (left.pics.length) {
+      const again = await S.sb.from('characters').select('id').in('id', left.stories.slice(0, 100)); if (again.error) throw again.error; // ask once more about exactly these
+      const back = new Set(again.data.map((x) => x.id)), sure = new Set(left.stories.slice(0, 100).filter((id) => !back.has(id)));
+      const ids = pics.filter((p) => sure.has(p.character_id)).map((p) => p.id);
+      for (let i = 0; i < ids.length; i += 100) { const { error } = await S.sb.from('images').delete().in('id', ids.slice(i, i + 100)); if (error) throw error; n += Math.min(100, ids.length - i); }
+    }
+    if (left.clips.length) { await forgetPictures(left.clips); n += left.clips.length; }
+    if (n) { S.notice = `🧹 Cleared ${n} leftover picture${n === 1 ? '' : 's'} from stories that no longer exist.`; S.storage = null; if (!S.char) draw(); else syncToast(); }
+  } catch (e) { swept = false; throw e; }
 }
 
 function drawCharacters() {
@@ -5888,7 +5949,8 @@ async function watchAnim(pid) {
         blob = await res.blob();
       }
       if (!/video/.test(blob.type)) blob = new Blob([blob], { type: 'video/mp4' });
-      await storeAnim(pid, blob, { loop: !!job.loop, sound: !!job.sound });
+      if (animJobs[pid] !== job) return; // its story was deleted meanwhile
+      await storeAnim(pid, blob, { loop: !!job.loop, sound: !!job.sound, job: job.id });
       delete animJobs[pid]; saveJobs();
       if (S.sheet?.type === 'animate' && S.sheet.pid === pid) { S.sheet.blob = blob; S.sheet.url = URL.createObjectURL(blob); S.sheet.state = 'ready'; }
       else { S.notice = '✨ Your scene is moving — the clip plays in the story now.'; }
@@ -7924,11 +7986,7 @@ function storyCard(c) {
           const { error } = await S.sb.from('characters').update({ name: name.slice(0, 80) }).eq('id', c.id);
           if (error) return fail(error); c.name = name.slice(0, 80); draw();
         } }, 'Rename'),
-        h('button', { class: 'ghost small danger', onclick: async () => {
-          if (!confirm(`Delete “${c.name}” and its whole story? This cannot be undone.`)) return;
-          const { error } = await S.sb.from('characters').delete().eq('id', c.id);
-          if (error) return fail(error); loadCharacters();
-        } }, 'Delete'))));
+        h('button', { class: 'ghost small danger', onclick: () => deleteStory(c) }, 'Delete'))));
 }
 
 // ---------- journal ----------
