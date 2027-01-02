@@ -1442,7 +1442,7 @@ function drawStory() {
       editing ? editorFor(m) : h('div', { class: 'prose' }, displayText(named(m))),
       newFacesRow(m),
       // pictures go under the passage they show
-      S.paintingFor === m.id ? h('div', { class: 'artph painting', role: 'status' }, h('span', { class: 'muted small' }, h('span', { class: 'spin' }, '🎨'), ' Painting this scene…')) : null,
+      S.paintingFor === m.id ? h('div', { class: 'artph painting', role: 'status' }, h('span', { class: 'muted small' }, h('span', { class: 'spin' }, '🎨'), ' ', paintClock(true))) : null,
       ...pics.map((p) => !p.url ? lazyPic(p) : h('figure', { class: `artwrap${spice().art && !(S.revealed || new Set()).has(p.id) ? ' veiled' : ''}`,
         onclick: (ev) => { if (!ev.currentTarget.classList.contains('veiled')) return; ev.stopPropagation(); (S.revealed ||= new Set()).add(p.id); ev.currentTarget.classList.remove('veiled'); ev.currentTarget.querySelectorAll('video.moving').forEach(playClip); } },
         h('div', { class: 'artframe' },
@@ -1682,14 +1682,14 @@ function vnView() {
   };
   return h('div', { class: 'vn', onclick: tapZone },
     p?.url ? vnBack(p) : null,
-    p?.url ? vnPic(p) : h('div', { class: 'vnpic vnempty' }, S.painting ? '🎨 Painting the scene…' : ''),
+    p?.url ? vnPic(p) : h('div', { class: 'vnpic vnempty' }, S.painting ? h('span', {}, '🎨 ', paintClock(true)) : ''),
     p?.url ? vnClip(p) : null,
     p?.url && vnHeld.clip ? clipSoundButton(vnHeld.clip.v.sounds ? 'vnsound has' : 'vnsound', vnHeld.clip.v.muted) : null,
     p?.url && hasAnim(p.id) ? h('button', { class: 'clipsound has vnhold', 'aria-label': clipMoves(p.id) ? 'Show the still picture' : 'Play the clip', onclick: () => toggleClip(p.id) }, clipMoves(p.id) ? '⏸' : '▶') : null,
     h('div', { class: 'vntop' },
       h('button', { class: 'vnbtn', 'aria-label': 'Leave visual-novel mode', onclick: () => { setVn(false); } }, '✕'),
       h('span', { class: 'vnpos' }, `${i + 1}/${list.length}`),
-      S.painting ? h('span', { class: 'vnpos' }, '🎨 painting…') : null,
+      S.painting ? h('span', { class: 'vnpos' }, '🎨 ', paintClock()) : null,
       !own && m?.role === 'narrator' && !S.painting && !S.busy ? h('button', { class: 'vnbtn', 'aria-label': 'Picture this moment', onclick: () => pictureScene(m, { quiet: true }) }, '📸') : null,
       !S.painting && !S.busy ? h('button', { class: 'vnbtn', 'aria-label': 'Describe a picture', onclick: () => openQuickPic('describe', m?.role === 'narrator' ? m : lastNarrator()) }, '🖼') : null,
       own && p?.url && !S.painting && !S.busy ? h('button', { class: 'vnbtn', 'aria-label': 'Edit this picture', onclick: () => openQuickPic('edit', list[i], p) }, '✏️') : null,
@@ -2298,7 +2298,7 @@ async function saveTurn(turn, playerMsg = null) {
     const momentOver = momentWas && !S.moment ? momentWas : null;
     rewardsFrom(start, done);
     if (mode !== 'dream') await chapterProgress(done.cast, narr?.id).catch(() => {});
-    if (mode !== 'dream') setTimeout(() => whileWriting().then(() => runOffscreen({ force: !!done.scene && narratorCount() - (chronicle()?.offAt || 0) >= 2 })).catch(() => {}), 6000); // the others keep living
+    if (mode !== 'dream') setTimeout(() => whileWriting().then(() => runOffscreen({ later: true, force: !!done.scene && narratorCount() - (chronicle()?.offAt || 0) >= 2 })).catch(() => {}), 6000); // the others keep living
     if (mode !== 'dream' && npcs().some(unrated)) setTimeout(() => whileWriting().then(() => rateNpcTraits()).catch(() => {}), 4000); // newcomers get your traits
     if (mode !== 'dream') setTimeout(() => whileWriting().then(() => deepenCast()).catch(() => {}), 9000); // 🧠 and, one at a time, a personality
     if (mode !== 'dream' && !done.cut) setTimeout(() => maybeChapter().catch(() => {}), 2500);
@@ -2354,7 +2354,7 @@ async function saveTurn(turn, playerMsg = null) {
     }
     if (added.length) {
       S.notice = added.length === 1 ? `New character: ${added[0]} — tap their face under the passage to see their card.` : `New characters: ${added.join(', ')}.`;
-      if (settings.paintNew) for (const n of added) { const e = S.lore.find((l) => l.name === n); if (e?.imagePrompt) paintNpc(e); }
+      if (settings.paintNew) for (const n of added) { const e = S.lore.find((l) => l.name === n); if (e?.imagePrompt) paintNpc(e, { auto: true }); }
     }
     if (opts.introduce?.length) S.pendingIntro = (S.pendingIntro || []).filter((n) => !opts.introduce.includes(n));
     stopStream();
@@ -2745,7 +2745,7 @@ async function imageApi(body) {
     ...(S.moment && spicy() ? { intimate: true, stage: S.moment.stage } : {}), ...(youAge() ? { protagonistAge: youAge() } : {}), ...(youAdult() && youFigure() ? { figure: youFigure() } : {}),
     ages: Object.fromEntries(npcs().filter((l) => l.age != null && l.age !== '').map((l) => [l.name, Number(l.age)])) };
   if (body.kind !== 'portrait' && ['plan', 'render', 'build'].includes(body.action || 'render') && S.char) { const sc = sceneArt(); if (sc.setting || sc.seed != null) extra.scene = sc; if (sceneState()) extra.sceneState = sceneState(); }
-  const res = await fetch('/api/image', { method: 'POST', headers: authHeaders(), body: JSON.stringify({ model: imageModelNow(), artStyle: settings.artStyle, ...extra, ...body }) });
+  const res = await fetch('/api/image', { method: 'POST', headers: authHeaders(), body: JSON.stringify({ model: imageModelNow(), artStyle: settings.artStyle, when: 'asked', ...extra, ...body }) }); // 'auto' when nobody tapped for it: it waits its turn
   const j = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error((j.error || `Error ${res.status}`) + (j.detail ? ` — ${j.detail}` : ''));
   if (j.plan && body.kind !== 'portrait' && !body.pov) rememberPlace(j.plan);
@@ -2778,7 +2778,7 @@ async function askSelfie(name, msg = null) {
   const at = msg || [...S.messages].reverse().find((m) => m.role === 'narrator' && m.id);
   if (!at) return fail('Start the story first — a selfie needs a scene to be taken in.');
   if (S.painting) return;
-  S.painting = `selfie:${name}`; S.sheet = null; S.notice = `📸 Asking ${name.split(/\s+/)[0]} for a selfie…`; draw();
+  startPaint(`selfie:${name}`); S.sheet = null; S.notice = `📸 Asking ${name.split(/\s+/)[0]} for a selfie…`; draw();
   try {
     const phones = !NO_PHONES.test(`${S.char.genre || ''} ${S.char.backstory || ''}`.slice(0, 600));
     const mood = selfieMood(e);
@@ -2794,29 +2794,30 @@ async function askSelfie(name, msg = null) {
       people: [{ name, position: 'center', pose: [phones ? 'holding phone, arm up, selfie' : '', mood.pose].filter(Boolean).join(', '),
         expression: mood.expression, action: null }],
     };
+    paintNow();
     const j = await imageApi({ action: 'render', kind: 'scene', plan, character: heroInfo(), cast: castPayload([name]) });
     const saved = await saveImage('scene', at.id, j.image);
     picSpots(saved?.id, j.characters, j.plan?.lines, { plan: j.plan, seed: j.seed });
     at.meta = { ...(at.meta || {}), selfies: { ...(at.meta?.selfies || {}), [saved.id]: name } };
     await S.sb.from('messages').update({ roll: at.meta }).eq('id', at.id);
-    S.painting = null; S.notice = null;
+    endPaint(); S.notice = null;
     S.lightbox = { url: saved.url, caption: `📸 ${name}` };
     draw();
-  } catch (err) { S.painting = null; S.notice = null; fail(err); }
+  } catch (err) { endPaint(); S.notice = null; fail(err); }
 }
 const selfieWanted = (text) => /\b(selfie|selfies|pic|pics|photo|photos|picture of (you|yourself)|send me a picture)\b/i.test(String(text || ''));
 
 // Your appearance as image tags — made once from Appearance, then reused so you look the same in every picture.
-async function ensureLook() {
+async function ensureLook(when = 'asked') {
   let look = savedLook();
-  if (!look) { look = (await imageApi({ action: 'tags', character: heroInfo() })).tags || ''; if (look) setLook(look); }
+  if (!look) { look = (await imageApi({ action: 'tags', when, character: heroInfo() })).tags || ''; if (look) setLook(look); }
   return look;
 }
 // Before a main picture is painted: settle what the look leaves open (hair length, eye colour, freckles…). The picture is drawn
 // from it and it's kept with the look, so story pictures from then on show the person in the main picture.
-async function settleFor(name, look, fill, about) {
+async function settleFor(name, look, fill, about, when = 'asked') {
   const base = withoutFill(look, fill);
-  try { const j = await imageApi({ action: 'look', kind: 'portrait', look: base, before: fill || '', character: { name, genre: S.char.genre, appearance: String(about || '').slice(0, 1200) } }); if (j.look) return { look: j.look, fill: j.fill || '' }; } catch {}
+  try { const j = await imageApi({ action: 'look', when, kind: 'portrait', look: base, before: fill || '', character: { name, genre: S.char.genre, appearance: String(about || '').slice(0, 1200) } }); if (j.look) return { look: j.look, fill: j.fill || '' }; } catch {}
   return { look, fill: fill || '' }; // couldn't ask: as it was
 }
 // Pictures load on demand: a story opens with just the list of its pictures, and each one is fetched and decrypted
@@ -3146,9 +3147,10 @@ function sceneCast(text) {
 }
 async function generateImage(kind, message, { replaceId, only, description } = {}) {
   const was = kind === 'portrait' ? await ensureLook() : '', settled = was ? await settleFor(S.char.name, was, lookFill(), S.char.appearance) : null;
+  paintNow();
   const res = await fetch('/api/image', {
     method: 'POST', headers: authHeaders(),
-    body: JSON.stringify({ kind, text: message?.text || '', model: imageModelNow(), artStyle: settings.artStyle,
+    body: JSON.stringify({ kind, when: 'asked', text: message?.text || '', model: imageModelNow(), artStyle: settings.artStyle,
       looks: settled ? { [S.char.name]: settled.look } : undefined,
       ...(kind === 'portrait' ? { protagonist: S.char.name, ...(youAge() ? { protagonistAge: youAge() } : {}), ...(youAdult() && youFigure() ? { figure: youFigure() } : {}) } : {}), // the same as story pictures send
       cast: only ? npcs().filter((n) => only.includes(n.name)).map((n) => ({ name: n.name, imagePrompt: n.imagePrompt || '', text: n.imagePrompt ? '' : fillNames(n.text, S.char.name, n.name).slice(0, 400) }))
@@ -3178,35 +3180,48 @@ async function generateImage(kind, message, { replaceId, only, description } = {
   return j;
 }
 
+// What a picture is waiting for: “Planning” (the text AI works out the shot, in its queue) or “Painting” (NovelAI draws it),
+// with the seconds. Ticks in place, without redrawing the page.
+let paintLog = null, paintTimer = 0;
+function startPaint(what, forId = null) { S.painting = what; S.paintingFor = forId; paintLog = { step: 'plan', at: Date.now(), planned: 0 }; clearInterval(paintTimer); paintTimer = setInterval(tickPaint, 1000); }
+function paintNow() { if (paintLog?.step === 'plan') paintLog = { step: 'paint', at: Date.now(), planned: Math.round((Date.now() - paintLog.at) / 1000) }; tickPaint(); }
+function endPaint() { S.painting = null; S.paintingFor = null; paintLog = null; clearInterval(paintTimer); }
+const paintParts = (long) => { const p = paintLog; if (!p) return ['🎨', '']; const s = Math.max(0, Math.round((Date.now() - p.at) / 1000));
+  return [p.step === 'plan' ? long ? 'Planning the shot…' : 'Planning…' : long ? 'Painting the picture…' : 'Painting…', ` ${s}s${long && p.step === 'paint' && p.planned > 1 ? ` · planned in ${p.planned}s` : ''}`]; };
+// (the seconds are hidden from screen readers: only the change of step is read out)
+function paintClock(long = false) { const [step, secs] = paintParts(long); return h('span', { class: `paintclock${long ? ' long' : ''}` }, h('span', {}, step), h('span', { 'aria-hidden': 'true' }, secs)); }
+function tickPaint() { if (paintLog) for (const el of document.querySelectorAll('.paintclock')) { const [step, secs] = paintParts(el.classList.contains('long')); if (el.children[0].textContent !== step) el.children[0].textContent = step; el.children[1].textContent = secs; } }
+
 async function paint(kind, message, opts) {
   if (S.busy || S.painting) return;
-  S.painting = kind; S.notice = kind === 'portrait' ? '🎨 Painting your portrait… (about 15–30 seconds)' : '🎨 Painting the scene… (about 15–30 seconds)';
+  startPaint(kind); S.notice = kind === 'portrait' ? '🎨 Painting your portrait… (about 15–30 seconds)' : '🎨 Painting the scene… (about 15–30 seconds)';
   draw();
   try { await generateImage(kind, message, opts); S.notice = ''; }
   catch (e) { S.notice = ''; S.error = e.message; }
-  S.painting = null; draw();
+  endPaint(); draw();
 }
 const illustrate = (m, replaceId) => openShot(m, { replaceId });
 
 // ---------- one tap: picture the scene as it is right now ----------
 // A character's look as picture tags (worked out once from their description, then kept on their card).
-async function ensureNpcLook(e) {
+async function ensureNpcLook(e, when = 'asked') {
   if (e.imagePrompt) return e.imagePrompt;
-  const t = (await imageApi({ action: 'tags', character: { name: e.name, genre: S.char.genre, appearance: fillNames([e.appearance, e.text].filter(Boolean).join('\n'), S.char.name, e.name).slice(0, 1200) } })).tags || '';
+  const t = (await imageApi({ action: 'tags', when, character: { name: e.name, genre: S.char.genre, appearance: fillNames([e.appearance, e.text].filter(Boolean).join('\n'), S.char.name, e.name).slice(0, 1200) } })).tags || '';
   if (t) { e.imagePrompt = t; const { id, ...rest } = e; persistLore({ id, ...rest }).catch(() => {}); }
   return t;
 }
 const lastNarrator = () => [...S.messages].reverse().find((m) => m.role === 'narrator' && m.id);
-async function pictureScene(msg = lastNarrator(), { plan: givenPlan = null, replaceId = null, quiet = false } = {}) {
+async function pictureScene(msg = lastNarrator(), { plan: givenPlan = null, replaceId = null, quiet = false, auto = false } = {}) {
   if (!msg) return quiet ? null : fail('Start the story first — then there’s a scene to picture.');
   if (S.painting) return;
-  S.painting = 'scene'; S.paintingFor = msg.id; if (!quiet) { S.lightbox = null; S.notice = givenPlan ? '📸 Another take…' : '📸 Picturing the scene… (about 20–40 seconds)'; } draw();
+  const when = auto ? 'auto' : 'asked';
+  startPaint('scene', msg.id); if (!quiet) { S.lightbox = null; S.notice = givenPlan ? '📸 Another take…' : '📸 Picturing the scene… (about 20–40 seconds)'; } draw();
   try {
     const idx = S.messages.indexOf(msg);
     // who's in it: you plus whoever was in the scene at that passage
     const hereNames = Array.isArray(msg.meta?.here) && msg !== lastNarrator() ? msg.meta.here : npcs().filter((l) => l.present).map((l) => l.name);
     const here = npcs().filter((l) => hereNames.includes(l.name));
-    await Promise.all([ensureLook(), ...here.map((e) => ensureNpcLook(e).catch(() => ''))]);
+    await Promise.all([ensureLook(when), ...here.map((e) => ensureNpcLook(e, when).catch(() => ''))]);
     let plan = givenPlan;
     if (!plan) {
       const prev = S.messages.slice(0, idx).reverse().find((m) => m.role === 'narrator' && !m.meta?.dream);
@@ -3217,25 +3232,26 @@ async function pictureScene(msg = lastNarrator(), { plan: givenPlan = null, repl
       const all = [S.char.name, ...here.map((l) => l.name)];
       // who's around is a hint, not an order: the planner leaves out anyone who walked off or is only mentioned
       const heroLook = await ensureLook().catch(() => '');
-      ({ plan } = await imageApi({ action: 'plan', moment: 'the exact visual moment "Now" ends on — literal posture, hand placement, held props, furniture, lighting and expressions described in the text', text,
+      ({ plan } = await imageApi({ action: 'plan', when, moment: 'the exact visual moment "Now" ends on — literal posture, hand placement, held props, furniture, lighting and expressions described in the text', text,
         character: heroInfo(), cast: castPayload(here.map((l) => l.name)), present: all, looks: heroLook ? { [S.char.name]: heroLook } : {} }));
       if (!plan.people.length) plan.people = all.slice(0, 4).map((n, i) => ({ name: n, position: ['center', 'left', 'right', 'far left'][i], pose: '', expression: '', action: null }));
     }
     const names = plan.people.map((p) => p.name);
     const heroIn = names.includes(S.char.name);
     const look = heroIn ? await ensureLook() : '';
-    const j = await imageApi({ action: 'render', kind: 'scene', plan, character: heroInfo(), cast: castPayload(names.filter((n) => n !== S.char.name)),
+    paintNow();
+    const j = await imageApi({ action: 'render', when, kind: 'scene', plan, character: heroInfo(), cast: castPayload(names.filter((n) => n !== S.char.name)),
       looks: heroIn ? { [S.char.name]: look } : {}, ...(await refsFor(names)) });
     const saved = await saveImage('scene', msg.id, j.image, replaceId);
     picSpots(saved?.id, j.characters, j.plan?.lines, { plan: j.plan, seed: j.seed });
     achieve('picture');
-    S.painting = null; S.paintingFor = null;
+    endPaint();
     if (quiet) { draw(); return; } // automatic picture: it just appears under its passage
     S.notice = null;
     S.lightbox = { url: saved.url, caption: plan.moment || (j.who || []).join(', ') || 'This scene',
       actions: [['✏️ Quick edit', () => { S.lightbox = null; openQuickPic('edit', msg, { id: saved.id, url: saved.url }); }], ['✨ Animate', () => { S.lightbox = null; openAnimate(msg, { id: saved.id, url: saved.url }); }], ['↻ Another take', () => pictureScene(msg, { plan, replaceId: saved.id })], ['🎨 Another model', () => openRedraw(msg, saved)],
         ['✎ Adjust', () => { S.lightbox = null; openShot(msg, { replaceId: saved.id }); S.sheet.plan = plan; S.sheet.step = 'plan'; draw(); }]] };
-  } catch (e) { S.painting = null; S.paintingFor = null; if (quiet) { draw(); return; } S.notice = null; fail(e); return; }
+  } catch (e) { endPaint(); if (quiet) { draw(); return; } S.notice = null; fail(e); return; }
   draw();
 }
 // Safety net for phone reading: a paragraph that still came back as a wall of text (5+ sentences) is shown
@@ -3378,6 +3394,7 @@ async function renderPlan(msg, plan, { replaceId = null, seed, model } = {}) {
   const heroIn = names.includes(S.char.name);
   const look = heroIn ? await ensureLook() : '';
   await Promise.all(npcs().filter((l) => names.includes(l.name)).map((e) => ensureNpcLook(e).catch(() => '')));
+  paintNow();
   const j = await imageApi({ action: 'render', kind: 'scene', plan, character: heroInfo(), cast: castPayload(names.filter((n) => n !== S.char.name)),
     looks: heroIn ? { [S.char.name]: look } : {}, ...(await refsFor(names, model)), ...(model ? { model } : {}), ...(Number.isInteger(seed) ? { seed } : {}) });
   const saved = await saveImage('scene', msg?.id ?? null, j.image, replaceId);
@@ -3388,7 +3405,7 @@ async function renderPlan(msg, plan, { replaceId = null, seed, model } = {}) {
 }
 async function quickPicture(msg, desc, tags = null, { after } = {}) {
   if (S.painting) return fail('A picture is already being painted — one moment.');
-  S.painting = 'scene'; S.paintingFor = msg?.id ?? null; S.notice = '🖼 Painting your picture… (about 20–40 seconds)'; draw();
+  startPaint('scene', msg?.id); S.notice = '🖼 Painting your picture… (about 20–40 seconds)'; draw();
   try {
     const here = [...new Set([...npcs().filter((l) => l.present), ...namedIn(desc)])];
     await Promise.all([ensureLook(), ...here.map((e) => ensureNpcLook(e).catch(() => ''))]);
@@ -3399,16 +3416,16 @@ async function quickPicture(msg, desc, tags = null, { after } = {}) {
       present: [S.char.name, ...here.map((l) => l.name)], looks: heroLook ? { [S.char.name]: heroLook } : {} });
     if (!plan.people.length) plan.people = [{ name: S.char.name, position: 'center', pose: '', expression: '', action: null }];
     const { saved } = await renderPlan(msg, withTags(plan, tags));
-    S.painting = null; S.paintingFor = null; S.notice = null;
+    endPaint(); S.notice = null;
     if (after) { after(saved); draw(); return saved; }
     S.lightbox = { url: saved.url, caption: desc, actions: [['✏️ Quick edit', () => openQuickPic('edit', msg, saved)], ['✨ Animate', () => { S.lightbox = null; openAnimate(msg, saved); }], ['↻ Another take', () => quickPicture(msg, desc, tags)]] };
-  } catch (e) { S.painting = null; S.paintingFor = null; S.notice = null; fail(e); return; }
+  } catch (e) { endPaint(); S.notice = null; fail(e); return; }
   draw();
 }
 async function quickEdit(msg, pic, instruction, same = true, tags = null) {
   if (!pic) return fail('That picture isn’t here any more.');
   if (S.painting) return fail('A picture is already being painted — one moment.');
-  S.painting = 'scene'; S.paintingFor = msg?.id ?? null; S.notice = '✏️ Repainting with your change…'; draw();
+  startPaint('scene', msg?.id); S.notice = '✏️ Repainting with your change…'; draw();
   const memo = bubbleStore()[pic.id] || {};
   try {
     let plan = memo.plan;
@@ -3424,7 +3441,7 @@ async function quickEdit(msg, pic, instruction, same = true, tags = null) {
     const old = { url: pic.url, memo };
     const { saved } = await renderPlan(msg, withTags(changed, tags), { replaceId: pic.id, seed: same && Number.isInteger(memo.seed) ? memo.seed : undefined });
     if (memo.plan?.agreedFor) { const all = bubbleStore(); if (all[saved.id]) { all[saved.id].plan = { ...(all[saved.id].plan || changed), agreedFor: memo.plan.agreedFor }; bubbleSave(all); } } // still only for the person they agreed to
-    S.painting = null; S.paintingFor = null; S.notice = null;
+    endPaint(); S.notice = null;
     S.lightbox = { url: saved.url, caption: `✏️ ${instruction}`, actions: [
       ['✏️ Edit more', () => openQuickPic('edit', msg, saved)],
       ['↶ Undo edit', async () => {
@@ -3435,7 +3452,7 @@ async function quickEdit(msg, pic, instruction, same = true, tags = null) {
           S.notice = 'Back to the previous picture.'; draw();
         } catch (e) { fail(e); }
       }]] };
-  } catch (e) { S.painting = null; S.paintingFor = null; S.notice = null; fail(e); return; }
+  } catch (e) { endPaint(); S.notice = null; fail(e); return; }
   draw();
 }
 
@@ -3459,7 +3476,7 @@ function redrawSheet() {
 async function redrawWith(msg, pic, model) {
   if (S.painting) return fail('A picture is already being painted — one moment.');
   const m = PAINT_MODELS[model], memo = bubbleStore()[pic.id] || {}, old = { url: pic.url, memo }, charId = S.char.id;
-  S.painting = 'scene'; S.paintingFor = msg?.id ?? null; S.notice = `🎨 Redrawing with ${m.label}… (about 20–60 seconds)`; draw();
+  startPaint('scene', msg?.id); S.notice = `🎨 Redrawing with ${m.label}… (about 20–60 seconds)`; draw();
   try {
     let saved;
     if (m.nai) {
@@ -3473,18 +3490,19 @@ async function redrawWith(msg, pic, model) {
     } else {
       if (!dressedPic(pic)) throw new Error('WaveSpeed’s models are only for pictures where everyone is dressed.');
       const img = await loadImg(pic.url), names = namesIn(pic), c = document.createElement('canvas'); c.width = img.width; c.height = img.height; c.getContext('2d').drawImage(img, 0, 0);
+      paintNow();
       const { id } = await animApi({ action: 'repaint', model, image: c.toDataURL('image/jpeg', 0.93), width: img.width, height: img.height, dressed: true, adults: names.length > 0 && names.every(isAdultName),
         about: [memo.plan?.setting, memo.plan?.lighting, memo.plan?.mood].filter(Boolean).join(', ') });
       const url = await waveResult(id); animApi({ action: 'forget', ids: [id] }).catch(() => {}); // it's ours now: no copy needed there
-      if (S.char?.id !== charId) { S.painting = null; S.paintingFor = null; S.notice = 'You left the story before the new picture was ready, so the old one stays.'; draw(); return; }
+      if (S.char?.id !== charId) { endPaint(); S.notice = 'You left the story before the new picture was ready, so the old one stays.'; draw(); return; }
       saved = await saveImage('scene', msg?.id ?? null, url, pic.id);
       const all = bubbleStore(); all[saved.id] = { ...memo, lay: undefined }; bubbleSave(all); // same people, same places, same lines
     }
-    S.painting = null; S.paintingFor = null; S.notice = null;
+    endPaint(); S.notice = null;
     S.lightbox = { url: saved.url, caption: `🎨 ${m.label}`, actions: [
       ['↶ Back to the old one', async () => { S.lightbox = null; draw(); try { const back = await saveImage('scene', msg?.id ?? null, old.url, saved.id); const all = bubbleStore(); all[back.id] = { ...old.memo, lay: undefined }; bubbleSave(all); S.notice = 'Back to the previous picture.'; draw(); } catch (e) { fail(e); } }],
       ['🎨 Another model', () => { openRedraw(msg, saved); }], ['✨ Animate', () => { S.lightbox = null; openAnimate(msg, saved); }]] };
-  } catch (e) { S.painting = null; S.paintingFor = null; S.notice = null; fail(e); return; }
+  } catch (e) { endPaint(); S.notice = null; fail(e); return; }
   draw();
 }
 // wait for a WaveSpeed picture and bring it here
@@ -3593,7 +3611,7 @@ function autoPicture(msg, done) {
   const narr = S.messages.filter((m) => m.role === 'narrator').length;
   const big = !!(done?.scene || S.moment || done?.moment || /^[🍀🎁✨💌🌟🪄]/u.test(String(done?.event || '')));
   if (mode === 'smart' && !(big || narr % 3 === 0)) return;
-  setTimeout(() => { if (!S.painting && S.messages.includes(msg)) pictureScene(msg, { quiet: true }).catch(() => {}); }, 400);
+  setTimeout(() => { if (!S.painting && S.messages.includes(msg)) pictureScene(msg, { quiet: true, auto: true }).catch(() => {}); }, 400);
 }
 const makePortrait = () => paint('portrait', null);
 async function deleteImage(id) {
@@ -4168,7 +4186,7 @@ function drawCharacter() {
     h('div', { class: 'card' }, h('h2', {}, 'Portrait'),
       portrait ? h('img', { class: 'art portrait', src: portrait.url, alt: `${S.char.name} portrait`, onclick: () => { S.lightbox = { url: portrait.url, caption: `${S.char.name} — portrait` }; draw(); } }) : h('p', { class: 'muted' }, 'No portrait yet.'),
       h('p', { class: 'muted small' }, S.char.appearance ? 'Drawn from your Appearance below. You also appear this way in scene pictures.' : 'Tip: describe your Appearance below first — portraits and scene pictures are drawn from it.'),
-      h('button', { class: 'ghost', disabled: !!S.painting, onclick: makePortrait }, S.painting === 'portrait' ? 'Painting…' : portrait ? '↻ Regenerate portrait' : '🎨 Generate portrait'),
+      h('button', { class: 'ghost', disabled: !!S.painting, onclick: makePortrait }, S.painting === 'portrait' ? paintClock() : portrait ? '↻ Regenerate portrait' : '🎨 Generate portrait'),
       h('p', { class: 'muted small' }, settings.refMode === 'off' ? 'Scene pictures don’t use portraits as references (Settings → Pictures).' : 'Scene pictures use this portrait to keep your face and outfit the same.'),
       anlasLine()),
     h('div', { class: 'card' }, h('h2', {}, 'Profile'),
@@ -5019,13 +5037,15 @@ async function suggestLines(e, btn) {
   draw();
 }
 
-async function paintNpc(e, { quiet = false } = {}) {
+async function paintNpc(e, { quiet = false, auto = quiet } = {}) {
   if (S.painting) return;
-  S.painting = `npc:${e.id}`; if (!quiet) { S.notice = `🎨 Painting ${e.name}… (about 15–30 seconds)`; draw(); }
+  const when = auto ? 'auto' : 'asked'; // a newcomer's first portrait isn't one you're waiting for
+  startPaint(`npc:${e.id}`); if (!quiet) { S.notice = `🎨 Painting ${e.name}… (about 15–30 seconds)`; draw(); }
   try {
-    const was = await ensureNpcLook(e).catch(() => ''), settled = was ? await settleFor(e.name, was, e.lookFill, fillNames([e.appearance, e.text].filter(Boolean).join('\n'), S.char.name, e.name)) : null, prompt = settled?.look || '';
+    const was = await ensureNpcLook(e, when).catch(() => ''), settled = was ? await settleFor(e.name, was, e.lookFill, fillNames([e.appearance, e.text].filter(Boolean).join('\n'), S.char.name, e.name), when) : null, prompt = settled?.look || '';
+    paintNow();
     const res = await fetch('/api/image', { method: 'POST', headers: authHeaders(), body: JSON.stringify({
-      kind: 'portrait', prompt: prompt || undefined, text: e.text, model: imageModelNow(), artStyle: settings.artStyle,
+      kind: 'portrait', when, prompt: prompt || undefined, text: e.text, model: imageModelNow(), artStyle: settings.artStyle,
       ...(isAdult(e) ? { figure: e.figure || undefined, ages: { [e.name]: Number(e.age) } } : {}),
       character: { name: e.name, genre: S.char.genre, appearance: prompt || (e.appearance || e.text).slice(0, 600), backstory: '' } }) });
     const j = await res.json().catch(() => ({}));
@@ -5034,7 +5054,7 @@ async function paintNpc(e, { quiet = false } = {}) {
     await persistLore({ id, ...rest, portrait: await toJpegDataUrl(j.image, 640), ...(settled && rest.imagePrompt === was ? { imagePrompt: settled.look, lookFill: settled.fill || undefined } : {}) }); // story pictures follow the new portrait
     if (!quiet) S.notice = '';
   } catch (err) { if (!quiet) { S.notice = ''; S.error = err.message; } }
-  S.painting = null; draw();
+  endPaint(); draw();
 }
 // Someone in the scene without a portrait gets one quietly, one per passage: it's their face in the app and what keeps
 // them looking the same in pictures.
@@ -5109,7 +5129,7 @@ function offscreenPicks() {
   const score = (e) => { const st = npcStats(e) || {}; return Math.max(Number(st.attraction) || 0, Number(st.affection) || 0, Number(st.hostility) || 0) + (e.moments?.length ? 3 : 0) + (planText.includes(e.name.split(/\s+/)[0].toLowerCase()) ? 4 : 0) + (e.agenda ? 1 : 0); };
   return npcs().filter((e) => !e.present).sort((a, b) => score(b) - score(a)).slice(0, 4);
 }
-async function runOffscreen({ force = false } = {}) {
+async function runOffscreen({ force = false, later = false } = {}) { // later: nobody asked, so pictures and texts go first
   if (offBusy || !S.char || (!force && !settingsOffscreen())) return;
   const ch = chronicle() || {}, n = narratorCount();
   if (!force && n - (ch.offAt || 0) < OFFSCREEN_EVERY) return;
@@ -5118,7 +5138,7 @@ async function runOffscreen({ force = false } = {}) {
   try {
     const noContact = !force && n - (ch.contactAt || -99) < CONTACT_GAP;
     const st = sceneState() || {};
-    const res = await aiFetch('/api/chapter', { method: 'POST', headers: authHeaders(), body: JSON.stringify({ action: 'offscreen', protagonist: S.char.name, genre: S.char.genre,
+    const res = await aiFetch('/api/chapter', { method: 'POST', headers: authHeaders(), body: JSON.stringify({ action: 'offscreen', later, protagonist: S.char.name, genre: S.char.genre,
       chapterGoal: ch.plan?.goal || '', where: [st.place, st.time].filter(Boolean).join(', '), noContact,
       chapters: (ch.chapters || []).slice(-3).map((c) => `${c.title}: ${c.summary}`).join('\n'),
       recent: S.messages.filter((m) => m.role === 'narrator' && m.text).slice(-2).map((m) => fillNames(m.text, S.char.name)).join('\n\n'),
@@ -5655,9 +5675,9 @@ async function paintTextPhoto(name, t, desc) {
   };
   try {
     const e = npcs().find((x) => x.name === name);
-    await ensureNpcLook(e).catch(() => '');
+    await ensureNpcLook(e, 'auto').catch(() => '');
     const selfie = /\bselfie|mirror|me\b/i.test(desc) || !/\b(view|sunset|sky|street|room|food|meal|screenshot|sign|note|letter)\b/i.test(desc);
-    const { plan } = await imageApi({ action: 'plan', text: '', character: heroInfo(), cast: castPayload([name]), only: [name],
+    const { plan } = await imageApi({ action: 'plan', when: 'auto', text: '', character: heroInfo(), cast: castPayload([name]), only: [name],
       moment: `${name} takes a photo on their phone to send to ${S.char.name}: ${desc}${e?.present ? '' : ` (${name} is not with ${S.char.name} — somewhere of their own)`}` });
     if (selfie && plan.people?.length && !plan.camera) plan.camera = 'selfie, upper body, looking at viewer';
     const j = await imageApi({ action: 'render', kind: 'scene', plan, character: heroInfo(), cast: castPayload([name]) });
@@ -6611,11 +6631,11 @@ async function buildPersona(e, { manual = false } = {}) {
   const key = depthKey(e), charId = S.char.id, name = e.name; if (depthBusy.has(key)) return false;
   depthBusy.add(key); if (manual) draw();
   try {
-    if (S.traits.length && unrated(e)) { while (rating) await sleep(300); await rateNpcTraits([npcs().find((x) => x.name === name) || e]); }
+    if (S.traits.length && unrated(e)) { while (rating) await sleep(300); await rateNpcTraits([npcs().find((x) => x.name === name) || e], { later: !manual }); }
     if (S.char?.id !== charId) return false;
     const cur = npcs().find((x) => x.name === name); if (!cur) return false;
     const mine = cur.persona?.mine || [], firstName = name.split(/\s+/)[0], ch = chronicle(), tr = npcTraits(cur);
-    const res = await aiFetch('/api/profile', { method: 'POST', headers: authHeaders(), body: JSON.stringify({ action: 'depth', genre: S.char.genre, protagonist: S.char.name, adult: isAdult(cur),
+    const res = await aiFetch('/api/profile', { method: 'POST', headers: authHeaders(), body: JSON.stringify({ action: 'depth', later: !manual, genre: S.char.genre, protagonist: S.char.name, adult: isAdult(cur),
       keep: Object.fromEntries(mine.map((k) => [k, fillNames(cur.persona[k], S.char.name, name)])),
       character: { name, about: fillNames(cur.text || '', S.char.name, name), age: cur.age || '', note: fillNames(cur.note || '', S.char.name, name), agenda: fillNames(cur.agenda || '', S.char.name, name),
         speech: String(cur.speech || '').split(/\n+/).filter(Boolean).slice(0, 4).map((x) => fillNames(x, S.char.name, name)).join(' / '),
@@ -6658,7 +6678,7 @@ async function growCast(n, closed, moments = []) {
     const e = npcs().find((x) => x.name === name); if (!hasPersona(e)) continue;
     try {
       const persona = Object.fromEntries(PERSONA_KEYS.filter((k) => e.persona[k]).map((k) => [k, fillNames(e.persona[k], S.char.name, name)]));
-      const res = await aiFetch('/api/profile', { method: 'POST', headers: authHeaders(), body: JSON.stringify({ action: 'grow', protagonist: S.char.name, adult: isAdult(e), character: { name }, persona: { ...persona, grown: e.persona.grown || [] },
+      const res = await aiFetch('/api/profile', { method: 'POST', headers: authHeaders(), body: JSON.stringify({ action: 'grow', later: true, protagonist: S.char.name, adult: isAdult(e), character: { name }, persona: { ...persona, grown: e.persona.grown || [] },
         drift: traitGap(e).map(([k, d]) => `${k} ${d > 0 ? '+' : ''}${d}`).join(', '), chapter: `${closed.title}: ${fillNames(closed.summary || '', S.char.name)}`, moments: moments.filter((m) => m.name === name).map((m) => m.text) }) });
       const j = await res.json().catch(() => ({})); if (!res.ok || !still()) continue;
       const cur = npcs().find((x) => x.name === name); if (!hasPersona(cur)) continue;
@@ -6744,7 +6764,7 @@ function npcTraits(e) {
 const unrated = (e) => S.traits.some((t) => !(e?.traits && t.name in e.traits));
 let rating = false;
 // Rate characters on your traits from their profiles (several per request). Only fills in traits they don't have yet.
-async function rateNpcTraits(list = npcs(), { manual = false } = {}) {
+async function rateNpcTraits(list = npcs(), { manual = false, later = !manual } = {}) {
   const todo = list.filter(unrated);
   if (rating || !todo.length || !S.traits.length) { if (manual && !todo.length) { S.notice = 'Everyone already has all your traits.'; draw(); } return; }
   rating = true; if (manual) { S.notice = `✦ Rating ${todo.length} character${todo.length === 1 ? '' : 's'} on your traits…`; draw(); }
@@ -6752,7 +6772,7 @@ async function rateNpcTraits(list = npcs(), { manual = false } = {}) {
   try {
     for (let i = 0; i < todo.length; i += 8) {
       const batch = todo.slice(i, i + 8);
-      const res = await aiFetch('/api/profile', { method: 'POST', headers: authHeaders(), body: JSON.stringify({ action: 'rate', genre: S.char.genre,
+      const res = await aiFetch('/api/profile', { method: 'POST', headers: authHeaders(), body: JSON.stringify({ action: 'rate', later, genre: S.char.genre,
         traits: S.traits.map((t) => ({ name: t.name, description: t.description })),
         characters: batch.map((e) => ({ name: e.name, summary: fillNames(`${e.text || ''} ${e.appearance || ''}`, S.char.name, e.name).slice(0, 500) })) }) });
       const j = await res.json().catch(() => ({}));
@@ -6813,7 +6833,7 @@ function npcCard(name) {
             ? h('button', { class: 'ghost', onclick: async () => { try { await setPresent([name], false); draw(); } catch (err) { fail(err); } } }, 'Leaves the scene')
             : h('button', { class: 'ghost', disabled: S.busy, onclick: () => { close(); bringIn([name]); } }, '✦ Bring into the story'),
           h('button', { class: 'ghost', disabled: !!S.painting, onclick: () => askSelfie(name) }, S.painting === `selfie:${name}` ? '📸 Taking it…' : '📸 Ask for a selfie'),
-          h('button', { class: 'ghost', disabled: !!S.painting, onclick: () => paintNpc(e) }, e.portrait ? '↻ New portrait' : '🎨 Portrait')))),
+          h('button', { class: 'ghost', disabled: !!S.painting, onclick: () => paintNpc(e) }, S.painting === `npc:${e.id}` ? paintClock() : e.portrait ? '↻ New portrait' : '🎨 Portrait')))),
     figureRow(e.figure, async (v) => { const { id, ...rest } = e; try { await persistLore({ id, ...rest, figure: v || undefined }); S.notice = v ? `👙 ${name.split(/\s+/)[0]}: ${v} in pictures.` : '👙 Follows the description.'; draw(); } catch (err) { fail(err); } }, isAdult(e)),
     personaSection(e),
     h('h3', {}, 'Traits'),
@@ -6912,7 +6932,7 @@ function castPanel() {
               e.present ? '● In scene' : '○ Not in scene'),
             !e.present ? h('button', { class: 'tool', disabled: S.busy, onclick: () => bringIn([e.name]) }, '✦ Bring in') : null,
             h('button', { class: 'tool', onclick: () => { S.inputMode = 'say'; S.talkTo = e.name; S.tab = 'story'; draw(); } }, '💬 Talk'),
-            h('button', { class: 'tool', disabled: !!S.painting, onclick: () => paintNpc(e) }, e.portrait ? '↻ Portrait' : '🎨 Portrait')))),
+            h('button', { class: 'tool', disabled: !!S.painting, onclick: () => paintNpc(e) }, S.painting === `npc:${e.id}` ? paintClock() : e.portrait ? '↻ Portrait' : '🎨 Portrait')))),
       e.stats && Object.keys(e.stats).length ? statBars(e.stats, adjust(e)) : null)));
 }
 

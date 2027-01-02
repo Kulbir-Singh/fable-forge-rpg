@@ -74,28 +74,30 @@ const styleOf = (k) => ART_STYLES[k] || ART_STYLES.anime;
 const MODELS = { v45: 'nai-diffusion-4-5-full', v5: 'nai-diffusion-5-full' };
 const clip = (s, n) => cut(s, n);
 
-async function glm(system, user, maxTokens = 400, temperature = 0.5) {
-  // picture planning waits behind the story itself (priority 0), so painting never holds up your next passage
+// A picture's place in the one-at-a-time text queue: one you asked for goes right behind the story itself; an automatic one
+// waits for the story, its bookkeeping and people's replies, but not for background jobs (personalities, what others are up to).
+export const pictureTurn = (when) => (when === 'asked' ? 2.5 : when === 'auto' ? 0.5 : 0);
+async function glm(system, user, maxTokens = 400, temperature = 0.5, priority = 0) {
   const res = await naiChat({
     method: 'POST', headers: naiHeaders(),
     body: JSON.stringify({ model: trackerModel(), max_tokens: maxTokens, temperature,
       messages: [{ role: 'system', content: system }, { role: 'user', content: `${user} /nothink` }] }),
-  }, { priority: 0, tag: 'picture' });
+  }, { priority, tag: 'picture' });
   if (!res.ok) throw new Error(`NovelAI text error ${res.status}`);
   const j = await res.json();
   return replyText(j).trim();
 }
 const parseJson = (t) => { const m = String(t).match(/\{[\s\S]*\}/); try { return m ? JSON.parse(m[0]) : null; } catch { return null; } };
 
-async function appearanceTags(character) {
+async function appearanceTags(character, priority) {
   const out = await glm(
     'Convert a character description into NovelAI Diffusion tags. Output ONLY comma-separated tags: start with exactly one of girl / boy / other, then every visual detail given (age range, build and figure — including chest size such as flat chest, small breasts, medium breasts, large breasts or huge breasts when the description says it — hair colour/length/style, eyes, skin, face, scars, clothing, accessories). Keep every detail. No names, no quotes. Under 45 tags.',
-    `Name: ${clip(character.name, 60)}\nSetting: ${clip(character.genre, 80)}\nAppearance: ${clip(character.appearance, 1200) || 'not specified — invent something fitting the setting'}\nBackstory hint: ${clip(character.backstory, 300)}`, 250, 0.3);
+    `Name: ${clip(character.name, 60)}\nSetting: ${clip(character.genre, 80)}\nAppearance: ${clip(character.appearance, 1200) || 'not specified — invent something fitting the setting'}\nBackstory hint: ${clip(character.backstory, 300)}`, 250, 0.3, priority);
   return out.replace(/^["'\s]+|["'\s]+$/g, '');
 }
 
 // ✏️ Quick edit: "make it night", "she's laughing now", "closer, from behind" — change just that in the shot plan.
-async function revisePlan({ plan, instruction, character, cast, adults = null, sexes = {} }) {
+async function revisePlan({ plan, instruction, character, cast, adults = null, sexes = {}, priority }) {
   const names = [character.name, ...cast.map((c) => c.name)].filter(Boolean);
   const WHO = { girl: 'woman', boy: 'man' };
   const roster = names.map((n) => `${n}${sexes[n] && WHO[sexes[n]] ? ` (${WHO[sexes[n]]})` : ''}${n === character.name ? ' — the protagonist, "me"/"I"/"you" in the request' : ''}`).join('; ');
@@ -105,13 +107,13 @@ async function revisePlan({ plan, instruction, character, cast, adults = null, s
     'Update "summary", "moment", "natural" and each person\'s "does" so they describe the new picture. You may add someone only from the allowed list (max 4 people) and remove someone if asked. ' +
     (Array.isArray(adults) && adults.length ? `Only these adults may be undressed or intimate: ${adults.join(', ')}; everyone else stays fully clothed and non-sexual. ` : 'Everyone stays fully clothed and non-sexual. ') +
     'Tags are danbooru-style and concrete (no sentences); faces get 4-6 expression tags; hands do at most one or two things. Reply with the COMPLETE plan as JSON in exactly the same format, nothing else.',
-    `Allowed people: ${roster}\nCurrent plan:\n${clip(JSON.stringify(plan), 6000)}\n\nChange: ${clip(instruction, 400)}`, 1100, 0.35);
+    `Allowed people: ${roster}\nCurrent plan:\n${clip(JSON.stringify(plan), 6000)}\n\nChange: ${clip(instruction, 400)}`, 1100, 0.35, priority);
   const parsed = parseJson(out);
   if (!parsed || !Array.isArray(parsed.people) || !parsed.people.length) throw new Error('Couldn’t work out that change — try saying it another way.');
   return cleanPlan({ ...parsed, lines: parsed.lines ?? plan.lines }, names);
 }
 
-async function planShot({ character, moment, passage, cast, only, present = null, adults = null, explicit = false, place = '', record = '', sexes = {}, pov = false, bare = false }) {
+async function planShot({ character, moment, passage, cast, only, present = null, adults = null, explicit = false, place = '', record = '', sexes = {}, pov = false, bare = false, priority }) {
   const outfits = [character.outfit ? `${character.name}: ${clip(character.outfit, 120)}` : '', ...cast.filter((c) => c.outfit).map((c) => `${c.name}: ${clip(c.outfit, 120)}`)].filter(Boolean).join('; ');
   const names = [character.name, ...cast.map((c) => c.name)].filter(Boolean);
   // who's who, so "she" and "he" in the passage resolve to the right person
@@ -146,7 +148,7 @@ async function planShot({ character, moment, passage, cast, only, present = null
     (only?.length ? `The picture MUST show exactly: ${only.join(', ')}\n` : '') +
     (!only?.length && present?.length ? `In the scene right now: ${present.join(', ')}. Show those visible at this instant (usually everyone who is together there); leave out anyone who has left or is only talked about.\n` : '') +
     `Who's who: ${roster}\n` +
-    `Moment to draw: ${clip(moment, 800) || '(the moment the passage ends on — where everyone is and what they are doing as it closes)'}\n${passage ? `Passage for context:\n${clip(passage, 3800)}` : ''}`, 1650, 0.3);
+    `Moment to draw: ${clip(moment, 800) || '(the moment the passage ends on — where everyone is and what they are doing as it closes)'}\n${passage ? `Passage for context:\n${clip(passage, 3800)}` : ''}`, 1650, 0.3, priority);
   const parsed = parseJson(out);
   if (!parsed || !Array.isArray(parsed.people)) {
     // the planner's reply couldn't be read: draw who the scene is about (the protagonist and whoever was asked for)
@@ -260,13 +262,13 @@ export default async (req) => {
   const okImage = (x) => typeof x === 'string' && x.length > 0 && x.length < 5_000_000;
   let refs = (Array.isArray(b.references) ? b.references : okImage(b.reference) ? [{ name: character.name, image: b.reference }] : [])
     .filter((r) => r && okImage(r.image)).slice(0, 4).map((r) => ({ name: clip(r.name, 80), image: r.image.replace(/^data:[^,]+,/, '') }));
-  const v5 = model === 'v5';
+  const v5 = model === 'v5', priority = pictureTurn(b.when);
 
   try {
-    if (action === 'tags') return json({ tags: await appearanceTags(character) });
+    if (action === 'tags') return json({ tags: await appearanceTags(character, priority) });
     if (action === 'look') { // before a main picture: settle whatever the look leaves open, so story pictures show the same person
       const base = clip(b.look, 1200), ask = lookRequest({ look: base, about: character.appearance, genre: character.genre, before: clip(b.before, 200) });
-      return json(ask.need.length ? settleLook(base, parseJson(await glm(ask.system, ask.user, 220, 0.9))) : { look: base, fill: '' });
+      return json(ask.need.length ? settleLook(base, parseJson(await glm(ask.system, ask.user, 220, 0.9, priority))) : { look: base, fill: '' });
     }
     // who counts as an adult (the player's own character always does); explicit content only ever involves them
     const ages = { ...(b.ages || {}) };
@@ -285,7 +287,7 @@ export default async (req) => {
       for (const [n, t] of Object.entries(b.looks || {})) if (typeof t === 'string' && t) sexes[n] = characterCaption(t).sex;
       for (const c of cast) if (!sexes[c.name] && c.prompt && !/^wearing /i.test(c.prompt)) sexes[c.name] = characterCaption(c.prompt).sex;
       const names = [character.name, ...cast.map((c) => c.name)];
-      return json({ plan: await revisePlan({ plan: cleanPlan(b.plan, names), instruction, character, cast, adults, sexes }) });
+      return json({ plan: await revisePlan({ plan: cleanPlan(b.plan, names), instruction, character, cast, adults, sexes, priority }) });
     }
     if (action === 'motion') { // the picture is painted already: direct what happens in it
       const names = [character.name, ...cast.map((c) => c.name)].filter(Boolean);
@@ -307,7 +309,7 @@ export default async (req) => {
     const grown = (n) => Number(ages[n]) >= 18;
     const mayBare = (names) => pov && b.spicy === true && !!character.name && b.protagonist === character.name && grown(character.name) && !!b.recipient && grown(clip(b.recipient, 80)) && names.length > 0 && names.every((n) => n !== character.name && grown(n));
     if (action === 'plan' && pov) {
-      const shoot = async (bare) => keepPlace(povPlan(await planShot({ character, moment: b.moment || description, passage: text, cast, only, present, place: scene.setting, record, sexes, pov,
+      const shoot = async (bare) => keepPlace(povPlan(await planShot({ priority, character, moment: b.moment || description, passage: text, cast, only, present, place: scene.setting, record, sexes, pov,
         ...(bare ? { bare, adults: b.nsfw ? only.filter(grown) : null } : {}) }), character.name, { bare }), scene);
       if (!mayBare(only || [])) return json({ plan: await shoot(false) });
       const c = b.consent && typeof b.consent === 'object' ? b.consent : {}, o = { names: only, you: character.name, recipient: clip(b.recipient, 80), story: c.story, texts: c.texts || {}, limits: c.limits || {} }, ask = consentRequest(o);
@@ -319,17 +321,17 @@ export default async (req) => {
       const held = only.filter((n) => !agreed.includes(n));
       return json({ held, plan: wish ? null : await shoot(false) }); // drawn afresh, so nothing of the other version is left in it
     }
-    if (action === 'plan') return json({ plan: keepPlace(await planShot({ character, moment: b.moment || description, passage: text, cast, only, present, adults, explicit: !!b.nsfw, place: scene.setting, record, sexes }), scene) });
+    if (action === 'plan') return json({ plan: keepPlace(await planShot({ priority, character, moment: b.moment || description, passage: text, cast, only, present, adults, explicit: !!b.nsfw, place: scene.setting, record, sexes }), scene) });
 
     let input, chars = [], plan = null, heldBack = null, v45 = null;
     if (kind === 'portrait') {
-      const t = given ? clip(given, 1200) : (b.looks?.[character.name] || await appearanceTags(character));
+      const t = given ? clip(given, 1200) : (b.looks?.[character.name] || await appearanceTags(character, priority));
       const c = characterCaption(applyFigure(t, { figure: b.figure, text: `${character.appearance || ''}`, adult: Number(ages[character.name]) >= 18 }));
       input = `${countTags([c.sex])}, solo, portrait, upper body, looking at viewer, ${c.caption.replace(/^(girl|boy|other),\s*/, '')}, ${styleOf(b.artStyle).tags}, very aesthetic, masterpiece, no text`;
       refs = [];
     } else {
       plan = b.plan ? cleanPlan(b.plan, [character.name, ...cast.map((c) => c.name)])
-        : await planShot({ character, moment: (b.moment || description) + (b.intimate && b.nsfw ? ' (an intimate, sexual moment is under way — draw it explicitly)' : ''), passage: text, cast, only, present, adults, explicit: !!b.nsfw, place: scene.setting, record, sexes });
+        : await planShot({ priority, character, moment: (b.moment || description) + (b.intimate && b.nsfw ? ' (an intimate, sexual moment is under way — draw it explicitly)' : ''), passage: text, cast, only, present, adults, explicit: !!b.nsfw, place: scene.setting, record, sexes });
       if (pov) { // other people, photographed: dressed, unless every one of them is a confirmed adult who agreed
         const inIt = plan.people.map((p) => p.name).filter((n) => n !== character.name), agreed = Array.isArray(b.agreed) ? b.agreed : [];
         const bare = mayBare(inIt) && inIt.every((n) => agreed.includes(n));
@@ -345,10 +347,10 @@ export default async (req) => {
       await Promise.all(cast.filter((c) => !looks[c.name] && shown.has(c.name)).map(async (c) => {
         const outfitOnly = /^wearing /i.test(c.prompt);
         if (c.prompt && !outfitOnly) { looks[c.name] = wearOutfit(c.prompt, c.outfit); return; }
-        const t = c.text ? await appearanceTags({ name: c.name, genre: character.genre, appearance: c.text }).catch(() => c.text) : '';
+        const t = c.text ? await appearanceTags({ name: c.name, genre: character.genre, appearance: c.text }, priority).catch(() => c.text) : '';
         looks[c.name] = [t, outfitOnly ? c.prompt : ''].filter(Boolean).join(', ');
       }));
-      if (plan.people.some((p) => p.name === character.name) && !looks[character.name]) looks[character.name] = await appearanceTags(character);
+      if (plan.people.some((p) => p.name === character.name) && !looks[character.name]) looks[character.name] = await appearanceTags(character, priority);
       // chest size: the card's picker wins, then what the look or description says; adults only
       for (const n of Object.keys(looks)) {
         const c = n === character.name ? { figure: b.figure, about: `${character.appearance || ''} ${character.backstory || ''}` } : cast.find((x) => x.name === n) || {};

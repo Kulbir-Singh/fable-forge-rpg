@@ -1423,6 +1423,28 @@ test('edge: the story jumps the NovelAI queue ahead of picture planning', async 
   assert.deepEqual(order, ['first', 'story', 'ledger', 'picture', 'picture2']);
 });
 
+test('edge: a picture you asked for goes right behind the story; an automatic one waits for texts but not for background jobs', async () => {
+  const { naiChat } = await import('../netlify/lib/common.mjs');
+  const { default: profile } = await import('../netlify/functions/profile.mjs');
+  const order = [], saved = globalThis.fetch;
+  globalThis.fetch = async (url, opts) => {
+    if (!/chat\/completions/.test(String(url))) return saved(url, opts);
+    const b = JSON.parse(opts.body), said = JSON.stringify(b.messages || '');
+    await new Promise((r) => setTimeout(r, b.tag === 'first' ? 250 : 10));
+    order.push(b.tag || (said.match(/PIC-\w+/) || [])[0] || 'personality');
+    return new Response('{"choices":[{"message":{"content":"{}"}}]}', { headers: { 'content-type': 'application/json' } });
+  };
+  try {
+    const call = (tag, priority) => naiChat({ method: 'POST', body: JSON.stringify({ tag, stream: true }) }, { priority });
+    const pic = (name, when) => image(req('/api/image', 'good', { action: 'tags', when, character: { name } }));
+    await Promise.all([call('first', 1),
+      profile(req('/api/profile', 'good', { action: 'rate', later: true, traits: [{ name: 'Wit' }], characters: [{ name: 'Mindy', summary: 'x' }] })),
+      pic('PIC-old'), pic('PIC-auto', 'auto'), pic('PIC-asked', 'asked'), call('text', 2), call('check'), call('story', 3)]);
+  } finally { globalThis.fetch = saved; }
+  assert.deepEqual(order.slice(0, 6), ['first', 'story', 'PIC-asked', 'text', 'check', 'PIC-auto']);
+  assert.ok(order.indexOf('personality') > 5 && order.indexOf('PIC-old') > 5);
+});
+
 test('chapters: a planned mini-arc (goal, events that build, an open climax), guided in secret, ticked off as it happens', async () => {
   const { default: chapter, cleanPlan } = await import('../netlify/functions/chapter.mjs');
   globalThis.chapterPlanReply = { arc: 'Find out who framed your father.', title: 'Cold Ledger', goal: 'Get into the bank archive tonight', stakes: 'The evidence is shredded at dawn',

@@ -49,7 +49,7 @@ async function rate(b) {
   const traits = (Array.isArray(b.traits) ? b.traits : []).slice(0, 16).map((t) => ({ name: clip(t?.name || t, 40), description: clip(t?.description, 120) })).filter((t) => t.name);
   const people = (Array.isArray(b.characters) ? b.characters : []).slice(0, 12).map((c) => ({ name: clip(c?.name, 60), summary: clip(c?.summary, 500) })).filter((c) => c.name);
   if (!traits.length || !people.length) return json({ ratings: {} });
-  const r = await naiJson({ tag: 'rate', maxTokens: 1400, temperature: 0.4, parse: looseJson,
+  const r = await naiJson({ tag: 'rate', priority: b.later ? 0 : 1, maxTokens: 1400, temperature: 0.4, parse: looseJson,
     system: 'You rate characters from a story on personality traits. Each value is an integer from 0 to 20: 10 is ordinary, 14-16 is a real strength, 18-20 is exceptional, 4-6 is a clear weakness, 0-3 is almost none. Base every rating on who the character is (their personality, history, behaviour) — spread them out, most characters have a few strengths and a few weaknesses. Reply with JSON only: {"characters": {"Name": {"Trait": value}}} with every trait for every character.',
     user: `Story: ${clip(b.genre, 100) || 'drama'}\nTraits:\n${traits.map((t) => `- ${t.name}${t.description ? `: ${t.description}` : ''}`).join('\n')}\n\nCharacters:\n${people.map((c) => `- ${c.name}: ${c.summary || '(no description yet)'}`).join('\n')}\n\nJSON: /nothink` });
   if (r.error) return json({ error: r.error === 'garbled' ? 'The ratings came back garbled. Try again.' : r.error }, 502);
@@ -99,7 +99,7 @@ export default async (req) => {
   // 🧠 who they are underneath, built from their traits; and whether a chapter changed it
   if (b.action === 'depth') {
     if (!clip(b.character?.name, 60).trim()) return json({ error: 'Which character?' }, 400);
-    const r = await naiJson({ tag: 'depth', maxTokens: 1700, temperature: 0.9, parse: (t) => cleanPersona(looseJson(t), { adult: !!b.adult }), ...depthRequest(b) });
+    const r = await naiJson({ tag: 'depth', priority: b.later ? 0 : 1, maxTokens: 1700, temperature: 0.9, parse: (t) => cleanPersona(looseJson(t), { adult: !!b.adult }), ...depthRequest(b) });
     return r.value ? json({ persona: r.value }) : json({ error: r.error && r.error !== 'garbled' ? r.error : 'Their personality came back garbled. Try again.' }, 502);
   }
   // 💞 where two adults stand after something real happened, and what it leaves behind
@@ -112,7 +112,7 @@ export default async (req) => {
   }
   if (b.action === 'grow') {
     if (!clip(b.character?.name, 60).trim() || !b.persona || !String(b.chapter || '').trim()) return json({ error: 'Nothing to go on.' }, 400);
-    const r = await naiJson({ tag: 'grow', maxTokens: 500, temperature: 0.5, parse: (t) => cleanGrowth(looseJson(t), { adult: !!b.adult }), ...growRequest(b) });
+    const r = await naiJson({ tag: 'grow', priority: b.later ? 0 : 1, maxTokens: 500, temperature: 0.5, parse: (t) => cleanGrowth(looseJson(t), { adult: !!b.adult }), ...growRequest(b) });
     return r.value ? json(r.value) : json({ error: r.error || 'garbled' }, 502);
   }
   const name = clip(b.name, 80).trim();

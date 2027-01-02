@@ -146,7 +146,7 @@ async function offscreen(b) {
     name: clip(c?.name, 60), about: clip(c?.about, 500), goal: clip(c?.agenda, 200), feelings: clip(c?.feelings, 160), types: clip(c?.textStyle, 500), depth: clip(c?.depth, 900),
     lately: (Array.isArray(c?.lately) ? c.lately : []).slice(-3).map((x) => clip(x, 200)) })).filter((c) => c.name);
   if (!people.length) return { value: { characters: [] } };
-  return naiJson({ tag: 'offscreen', maxTokens: 1100, temperature: 0.85, parse: looseJson,
+  return naiJson({ tag: 'offscreen', priority: b.later ? 0 : 1, maxTokens: 1100, temperature: 0.85, parse: looseJson,
     system: `You run the off-screen lives of characters in an interactive story while the protagonist (${you}, "you") is elsewhere. ` +
       'For each character listed, decide the ONE thing they did since we last saw them, as a step toward what they want — grounded in who they are, how they feel about the protagonist, and what has been happening. Small and concrete beats big and dramatic; it must be plausible for the time that passed and must not contradict the story. ' +
       'They are not waiting around for the protagonist: they have jobs, friends, schemes, worries, crushes, grudges. Some steps should create consequences the protagonist will run into later. ' +
