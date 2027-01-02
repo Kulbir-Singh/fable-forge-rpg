@@ -1445,6 +1445,48 @@ test('edge: a picture you asked for goes right behind the story; an automatic on
   assert.ok(order.indexOf('personality') > 5 && order.indexOf('PIC-old') > 5);
 });
 
+test('pictures: quick planning says things once and still fills in the caption and sentence; detailed is asked for as before; 18+ rules are in both', async () => {
+  const { fullPlan, shortPlan } = await import('../netlify/functions/image.mjs');
+  const { cleanPlan } = await import('../netlify/lib/art.mjs');
+  const p = fullPlan(cleanPlan({ summary: 'Mindy leans over the desk and grabs your wrist. The office is dark, lit by one lamp.', people: [{ name: 'Mindy' }] }, ['Mindy']));
+  assert.equal(p.moment, 'Mindy leans over the desk and grabs your wrist.'); assert.equal(p.natural, 'Mindy leans over the desk and grabs your wrist. The office is dark, lit by one lamp.');
+  const short = shortPlan(p); assert.ok(!('moment' in short) && !('natural' in short)); assert.deepEqual(fullPlan(short), p);
+  const long = { summary: 'A. B.', moment: 'its own words', natural: 'more words' }; assert.deepEqual(shortPlan(long), long); assert.deepEqual(fullPlan(long), long);
+  // something taken out of the summary doesn't come back through the filled-in fields
+  const out = fullPlan(cleanPlan({ summary: 'A child stands here, loli.', people: [{ name: 'Mindy' }] }, ['Mindy'])); assert.ok(!/loli/.test(JSON.stringify(out)));
+  const saved = globalThis.fetch, asked = [];
+  globalThis.fetch = async (u, o) => { if (!/chat\/completions/.test(String(u))) return saved(u, o); asked.push(JSON.parse(o.body).messages.map((m) => m.content).join('\n'));
+    return new Response(JSON.stringify({ choices: [{ message: { content: '{"summary":"She waves. It rains.","people":[{"name":"Mindy","dress":"dressed"}]}' } }] }), { headers: { 'content-type': 'application/json' } }); };
+  let quick, pov;
+  try {
+    const body = { action: 'plan', nsfw: true, character: { name: 'Janice' }, protagonist: 'Janice', protagonistAge: 30, ages: { Mindy: 30, Tim: 15 }, cast: [{ name: 'Mindy' }, { name: 'Tim' }], text: 'x' };
+    await image(req('/api/image', 'good', body));
+    quick = await (await image(req('/api/image', 'good', { ...body, quick: true }))).json();
+    await image(req('/api/image', 'good', { ...body, pov: true, quick: true })); pov = asked.at(-1);
+  } finally { globalThis.fetch = saved; }
+  assert.match(asked[0], /"natural": "one plain sentence/); assert.match(asked[0], /3-5 concrete, visual sentences/);
+  assert.doesNotMatch(asked[1], /"natural"/); assert.match(asked[1], /under 45 words/);
+  for (const x of asked.slice(0, 2)) { assert.match(x, /Only these people may be shown undressed or intimate: Janice, Mindy/); assert.match(x, /everyone else stays fully clothed and non-sexual/); assert.match(x, /State of dress/); }
+  assert.match(pov, /"natural": "one plain sentence/); // photos through your eyes: always the full plan
+  assert.equal(quick.plan.moment, 'She waves.'); assert.equal(quick.plan.natural, 'She waves. It rains.');
+});
+
+test('pictures: the app is told when a shot is waiting, when NovelAI is busy, and when it is being planned', async () => {
+  const { naiChat } = await import('../netlify/lib/common.mjs');
+  const saved = globalThis.fetch; let first = true, tries = 0;
+  globalThis.fetch = async (u, o) => { if (!/chat\/completions/.test(String(u))) return saved(u, o);
+    if (first) { first = false; await new Promise((r) => setTimeout(r, 200)); return new Response('{"choices":[{"message":{"content":"x"}}]}', { headers: { 'content-type': 'application/json' } }); }
+    if (!tries++) return new Response('Concurrent generation is locked', { status: 429 });
+    return new Response(JSON.stringify({ choices: [{ message: { content: '{"summary":"She waves.","people":[{"name":"Janice"}]}' } }] }), { headers: { 'content-type': 'application/json' } }); };
+  const ask = (token) => { const r = req('/api/image', token, { action: 'plan', when: 'asked', character: { name: 'Janice' }, text: 'x' }); r.headers.set('accept', 'text/event-stream'); return image(r); };
+  const read = async (r) => (await r.text()).split('\n\n').filter(Boolean).map((l) => JSON.parse(l.slice(6)));
+  let got;
+  try { const other = naiChat({ method: 'POST', body: '{"stream":true}' }, {}); got = await read(await ask('good')); await other; } finally { globalThis.fetch = saved; }
+  assert.deepEqual(got.map((x) => x.step || 'done'), ['sent', 'wait', 'plan', 'busy', 'plan', 'done']);
+  assert.equal(got.at(-1).status, 200); assert.equal(got.at(-1).body.plan.people[0].name, 'Janice');
+  const no = await read(await ask('bad')); assert.equal(no.at(-1).status, 401); assert.ok(!no.at(-1).body.plan);
+});
+
 test('chapters: a planned mini-arc (goal, events that build, an open climax), guided in secret, ticked off as it happens', async () => {
   const { default: chapter, cleanPlan } = await import('../netlify/functions/chapter.mjs');
   globalThis.chapterPlanReply = { arc: 'Find out who framed your father.', title: 'Cold Ledger', goal: 'Get into the bank archive tonight', stakes: 'The evidence is shredded at dawn',

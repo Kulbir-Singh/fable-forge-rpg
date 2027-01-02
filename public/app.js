@@ -133,6 +133,9 @@ const settings = {
   set chapters(v) { try { localStorage.setItem('ff_chplan', v ? 'on' : 'off'); } catch {} },
   get autoPicture() { try { return localStorage.getItem('ff_autopic') || 'every'; } catch { return 'every'; } },
   set autoPicture(v) { try { localStorage.setItem('ff_autopic', v); } catch {} },
+  // how the shot is worked out: 'quick' says everything once; 'full' is the long plan it always used before
+  get planning() { try { return localStorage.getItem('ff_planning') === 'full' ? 'full' : 'quick'; } catch { return 'quick'; } },
+  set planning(v) { try { localStorage.setItem('ff_planning', v); } catch {} },
   get artStyle() { try { return localStorage.getItem('ff_artstyle') || 'anime'; } catch { return 'anime'; } },
   set artStyle(v) { try { localStorage.setItem('ff_artstyle', v); } catch {} },
   // V5 since December 2026: whoever was on V4.5 is moved over once; choosing V4.5 again after that sticks
@@ -2739,15 +2742,25 @@ function rememberPlace(plan) {
   if (sc.locked) return;
   setSceneArt(!sc.setting || plan.moved ? { setting: plan.setting, seed: newSeed() } : { ...sc, setting: plan.setting, seed: sc.seed ?? newSeed() });
 }
-async function imageApi(body) {
+// the answer comes with word of what it's waiting for along the way
+async function readSteps(res, onStep) {
+  const reader = res.body.getReader(), dec = new TextDecoder(); let buf = '', out = null;
+  const eat = (line) => { if (!line.startsWith('data:')) return; try { const o = JSON.parse(line.slice(5)); if (o.done) out = o; else if (o.step) onStep(o.step); } catch { /* half a line */ } };
+  for (;;) { const { value, done } = await reader.read(); if (done) break; buf += dec.decode(value, { stream: true }); let k; while ((k = buf.indexOf('\n')) >= 0) { eat(buf.slice(0, k).trim()); buf = buf.slice(k + 1); } }
+  eat(buf.trim());
+  return out || { status: 502, body: { error: 'The connection dropped before the picture was planned. Try again.' } };
+}
+async function imageApi(body, onStep = null) {
   const sp = S.char ? spice() : {};
   const extra = { nsfw: !!(sp.art && sp.heat === 'explicit' && youAdult()), spicy: !!(S.char && spicy()), protagonist: S.char?.name,
     ...(S.moment && spicy() ? { intimate: true, stage: S.moment.stage } : {}), ...(youAge() ? { protagonistAge: youAge() } : {}), ...(youAdult() && youFigure() ? { figure: youFigure() } : {}),
     ages: Object.fromEntries(npcs().filter((l) => l.age != null && l.age !== '').map((l) => [l.name, Number(l.age)])) };
   if (body.kind !== 'portrait' && ['plan', 'render', 'build'].includes(body.action || 'render') && S.char) { const sc = sceneArt(); if (sc.setting || sc.seed != null) extra.scene = sc; if (sceneState()) extra.sceneState = sceneState(); }
-  const res = await fetch('/api/image', { method: 'POST', headers: authHeaders(), body: JSON.stringify({ model: imageModelNow(), artStyle: settings.artStyle, when: 'asked', ...extra, ...body }) }); // 'auto' when nobody tapped for it: it waits its turn
-  const j = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error((j.error || `Error ${res.status}`) + (j.detail ? ` — ${j.detail}` : ''));
+  const res = await fetch('/api/image', { method: 'POST', headers: { ...authHeaders(), ...(onStep ? { accept: 'text/event-stream' } : {}) },
+    body: JSON.stringify({ model: imageModelNow(), artStyle: settings.artStyle, when: 'asked', ...(['plan', 'revise'].includes(body.action) && settings.planning === 'quick' ? { quick: true } : {}), ...extra, ...body }) }); // 'auto' when nobody tapped for it: it waits its turn
+  const live = onStep && /event-stream/.test(res.headers.get('content-type') || '') ? await readSteps(res, onStep) : null, status = live ? live.status : res.status;
+  const j = live ? live.body || {} : await res.json().catch(() => ({}));
+  if (!(status >= 200 && status < 300)) throw new Error((j.error || `Error ${status}`) + (j.detail ? ` — ${j.detail}` : ''));
   if (j.plan && body.kind !== 'portrait' && !body.pov) rememberPlace(j.plan);
   if (body.action === 'render') { afterRender(j); if (!body.pov) explainSfw(j); }
   return j;
@@ -2785,7 +2798,7 @@ async function askSelfie(name, msg = null) {
     let plan;
     try {
       plan = (await imageApi({ action: 'plan', moment: `${name} takes a ${mood.tone} selfie to send to ${S.char.name}, right where they are now`,
-        text: at.text || '', character: heroInfo(), cast: castPayload([name]), only: [name] })).plan;
+        text: at.text || '', character: heroInfo(), cast: castPayload([name]), only: [name] }, paintStep)).plan;
     } catch { plan = null; }
     plan = {
       moment: `${name}'s selfie`, setting: plan?.setting || 'indoors', lighting: plan?.lighting || 'soft lighting', mood: plan?.mood || '',
@@ -2817,7 +2830,7 @@ async function ensureLook(when = 'asked') {
 // from it and it's kept with the look, so story pictures from then on show the person in the main picture.
 async function settleFor(name, look, fill, about, when = 'asked') {
   const base = withoutFill(look, fill);
-  try { const j = await imageApi({ action: 'look', when, kind: 'portrait', look: base, before: fill || '', character: { name, genre: S.char.genre, appearance: String(about || '').slice(0, 1200) } }); if (j.look) return { look: j.look, fill: j.fill || '' }; } catch {}
+  try { const j = await imageApi({ action: 'look', when, kind: 'portrait', look: base, before: fill || '', character: { name, genre: S.char.genre, appearance: String(about || '').slice(0, 1200) } }, paintStep); if (j.look) return { look: j.look, fill: j.fill || '' }; } catch {}
   return { look, fill: fill || '' }; // couldn't ask: as it was
 }
 // Pictures load on demand: a story opens with just the list of its pictures, and each one is fetched and decrypted
@@ -3180,14 +3193,20 @@ async function generateImage(kind, message, { replaceId, only, description } = {
   return j;
 }
 
-// What a picture is waiting for: “Planning” (the text AI works out the shot, in its queue) or “Painting” (NovelAI draws it),
-// with the seconds. Ticks in place, without redrawing the page.
+// What a picture is waiting for: its turn in the text AI's queue, NovelAI being busy, the shot being planned, or the painting
+// itself, with the seconds. Ticks in place, without redrawing the page.
 let paintLog = null, paintTimer = 0;
-function startPaint(what, forId = null) { S.painting = what; S.paintingFor = forId; paintLog = { step: 'plan', at: Date.now(), planned: 0 }; clearInterval(paintTimer); paintTimer = setInterval(tickPaint, 1000); }
-function paintNow() { if (paintLog?.step === 'plan') paintLog = { step: 'paint', at: Date.now(), planned: Math.round((Date.now() - paintLog.at) / 1000) }; tickPaint(); }
+const PAINT_SAYS = { wait: ['Waiting…', 'Waiting its turn…'], busy: ['NovelAI is busy…', 'NovelAI is busy, trying again…'], plan: ['Planning…', 'Planning the shot…'], paint: ['Painting…', 'Painting the picture…'] };
+function startPaint(what, forId = null) { S.painting = what; S.paintingFor = forId; paintLog = { step: 'plan', at: Date.now(), spent: { wait: 0, plan: 0 } }; clearInterval(paintTimer); paintTimer = setInterval(tickPaint, 1000); }
+function paintStep(step) { // from here on it's this one; what the last one took is kept
+  const p = paintLog; if (!p || !PAINT_SAYS[step] || p.step === step || p.step === 'paint') return;
+  p.spent[p.step === 'plan' ? 'plan' : 'wait'] += Date.now() - p.at; p.step = step; p.at = Date.now(); tickPaint();
+}
+const paintNow = () => paintStep('paint');
 function endPaint() { S.painting = null; S.paintingFor = null; paintLog = null; clearInterval(paintTimer); }
-const paintParts = (long) => { const p = paintLog; if (!p) return ['🎨', '']; const s = Math.max(0, Math.round((Date.now() - p.at) / 1000));
-  return [p.step === 'plan' ? long ? 'Planning the shot…' : 'Planning…' : long ? 'Painting the picture…' : 'Painting…', ` ${s}s${long && p.step === 'paint' && p.planned > 1 ? ` · planned in ${p.planned}s` : ''}`]; };
+const paintParts = (long) => { const p = paintLog; if (!p) return ['🎨', '']; const secs = (ms) => Math.max(0, Math.round(ms / 1000)), { wait, plan } = p.spent;
+  const was = long ? [secs(wait) > 1 && p.step !== 'wait' && p.step !== 'busy' ? ` · waited ${secs(wait)}s` : '', secs(plan) > 1 && p.step === 'paint' ? ` · planned in ${secs(plan)}s` : ''].join('') : '';
+  return [PAINT_SAYS[p.step][long ? 1 : 0], ` ${secs(Date.now() - p.at)}s${was}`]; };
 // (the seconds are hidden from screen readers: only the change of step is read out)
 function paintClock(long = false) { const [step, secs] = paintParts(long); return h('span', { class: `paintclock${long ? ' long' : ''}` }, h('span', {}, step), h('span', { 'aria-hidden': 'true' }, secs)); }
 function tickPaint() { if (paintLog) for (const el of document.querySelectorAll('.paintclock')) { const [step, secs] = paintParts(el.classList.contains('long')); if (el.children[0].textContent !== step) el.children[0].textContent = step; el.children[1].textContent = secs; } }
@@ -3233,7 +3252,7 @@ async function pictureScene(msg = lastNarrator(), { plan: givenPlan = null, repl
       // who's around is a hint, not an order: the planner leaves out anyone who walked off or is only mentioned
       const heroLook = await ensureLook().catch(() => '');
       ({ plan } = await imageApi({ action: 'plan', when, moment: 'the exact visual moment "Now" ends on — literal posture, hand placement, held props, furniture, lighting and expressions described in the text', text,
-        character: heroInfo(), cast: castPayload(here.map((l) => l.name)), present: all, looks: heroLook ? { [S.char.name]: heroLook } : {} }));
+        character: heroInfo(), cast: castPayload(here.map((l) => l.name)), present: all, looks: heroLook ? { [S.char.name]: heroLook } : {} }, paintStep));
       if (!plan.people.length) plan.people = all.slice(0, 4).map((n, i) => ({ name: n, position: ['center', 'left', 'right', 'far left'][i], pose: '', expression: '', action: null }));
     }
     const names = plan.people.map((p) => p.name);
@@ -3413,7 +3432,7 @@ async function quickPicture(msg, desc, tags = null, { after } = {}) {
     const text = msg ? `Where the story is now:\n${msg.text.length > 1500 ? '…' + msg.text.slice(-1500) : msg.text}` : '';
     const { plan } = await imageApi({ action: 'plan', text, character: heroInfo(), cast: castPayload(here.map((l) => l.name)),
       moment: `The player asked for this picture — draw exactly this (it may differ from the passage; use the passage only for what isn't said: the place, clothes, who's around): ${desc}${tags ? ` ${tagsHint(tags)}` : ''}`,
-      present: [S.char.name, ...here.map((l) => l.name)], looks: heroLook ? { [S.char.name]: heroLook } : {} });
+      present: [S.char.name, ...here.map((l) => l.name)], looks: heroLook ? { [S.char.name]: heroLook } : {} }, paintStep);
     if (!plan.people.length) plan.people = [{ name: S.char.name, position: 'center', pose: '', expression: '', action: null }];
     const { saved } = await renderPlan(msg, withTags(plan, tags));
     endPaint(); S.notice = null;
@@ -3434,10 +3453,10 @@ async function quickEdit(msg, pic, instruction, same = true, tags = null) {
     const looks = heroLook ? { [S.char.name]: heroLook } : {};
     if (!plan) { // an older picture: plan the moment again first, then change it
       ({ plan } = await imageApi({ action: 'plan', text: msg?.text ? (msg.text.length > 1700 ? '…' + msg.text.slice(-1700) : msg.text) : '', character: heroInfo(), cast: castPayload(cast.map((l) => l.name)),
-        moment: 'the moment the passage ends on', present: [S.char.name, ...npcs().filter((l) => l.present).map((l) => l.name)], looks }));
+        moment: 'the moment the passage ends on', present: [S.char.name, ...npcs().filter((l) => l.present).map((l) => l.name)], looks }, paintStep));
     }
     const tagsOnly = !!tags && instruction === 'use the chosen pose and tags';
-    const { plan: changed } = tagsOnly ? { plan } : await imageApi({ action: 'revise', plan, instruction: tags ? `${instruction}. ${tagsHint(tags)}` : instruction, character: heroInfo(), cast: castPayload(cast.map((l) => l.name)), looks });
+    const { plan: changed } = tagsOnly ? { plan } : await imageApi({ action: 'revise', plan, instruction: tags ? `${instruction}. ${tagsHint(tags)}` : instruction, character: heroInfo(), cast: castPayload(cast.map((l) => l.name)), looks }, paintStep);
     const old = { url: pic.url, memo };
     const { saved } = await renderPlan(msg, withTags(changed, tags), { replaceId: pic.id, seed: same && Number.isInteger(memo.seed) ? memo.seed : undefined });
     if (memo.plan?.agreedFor) { const all = bubbleStore(); if (all[saved.id]) { all[saved.id].plan = { ...(all[saved.id].plan || changed), agreedFor: memo.plan.agreedFor }; bubbleSave(all); } } // still only for the person they agreed to
@@ -3483,7 +3502,7 @@ async function redrawWith(msg, pic, model) {
       let plan = memo.plan;
       if (!plan) { // an older picture: work out the shot first
         const here = npcs().filter((l) => (Array.isArray(msg?.meta?.here) ? msg.meta.here.includes(l.name) : l.present)), look = await ensureLook().catch(() => '');
-        ({ plan } = await imageApi({ action: 'plan', text: msg?.text ? fillNames(msg.text, S.char.name).slice(-1700) : '', moment: 'the moment the passage ends on', character: heroInfo(), cast: castPayload(here.map((l) => l.name)), present: [S.char.name, ...here.map((l) => l.name)], looks: look ? { [S.char.name]: look } : {} }));
+        ({ plan } = await imageApi({ action: 'plan', text: msg?.text ? fillNames(msg.text, S.char.name).slice(-1700) : '', moment: 'the moment the passage ends on', character: heroInfo(), cast: castPayload(here.map((l) => l.name)), present: [S.char.name, ...here.map((l) => l.name)], looks: look ? { [S.char.name]: look } : {} }, paintStep));
         if (!plan.people.length) plan.people = [{ name: S.char.name, position: 'center', pose: '', expression: '', action: null }];
       }
       ({ saved } = await renderPlan(msg, plan, { replaceId: pic.id, seed: newSeed(), model }));
@@ -7582,6 +7601,9 @@ function settingsSheet() {
     h('div', { class: 'muted small' }, 'Auto-picture'),
     segmented(settings.autoPicture, [['every', 'Every passage'], ['smart', 'Big moments'], ['off', 'Off']], (v) => { settings.autoPicture = v; draw(); }),
     h('p', { class: 'muted small' }, 'Paints each new passage in the background and puts the picture under it. “Big moments” = new scenes, intimate moments, surprises and every third passage.'),
+    h('div', { class: 'muted small' }, 'Shot planning'),
+    segmented(settings.planning, [['quick', 'Quick'], ['full', 'Detailed']], (v) => { settings.planning = v; S.notice = v === 'full' ? 'Detailed planning is back. It applies to the next picture.' : 'Quick planning is on. It applies to the next picture.'; draw(); }),
+    h('p', { class: 'muted small' }, 'What happens before a picture is painted. “Quick” describes the scene once, so it’s ready sooner. “Detailed” is the longer plan used before; it can catch more in complicated scenes.'),
     h('div', { class: 'muted small' }, 'Art style'),
     h('select', { onchange: (ev) => { settings.artStyle = ev.target.value; S.notice = 'Art style saved — it applies to the next picture.'; draw(); } },
       ...[['anime', 'Anime (clean, vibrant)'], ['screencap', 'Anime screencap (TV look)'], ['soft', 'Soft anime illustration'], ['vivid', 'Anime game CG (dramatic light)'],

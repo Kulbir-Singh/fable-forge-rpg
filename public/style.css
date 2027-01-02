@@ -905,7 +905,7 @@ button.working { position: relative; overflow: hidden; } button.working::after {
 .artph::before { content: ''; position: absolute; inset: 0; background: linear-gradient(100deg, transparent 30%, rgba(255,255,255,.07) 50%, transparent 70%); animation: shimmer 1.6s linear infinite; }
 :root[data-theme="light"] .artph::before, :root[data-theme="sepia"] .artph::before { background: linear-gradient(100deg, transparent 30%, rgba(255,255,255,.75) 50%, transparent 70%); }
 @keyframes shimmer { from { transform: translateX(-100%); } to { transform: translateX(100%); } }
-.artph.painting { display: grid; padding: 0; } .artph > * { position: relative; }
+.artph.painting { display: grid; padding: 0 14px; text-align: center; text-wrap: balance; } .artph > * { position: relative; }
 #action { field-sizing: content; max-height: 140px; }
 .scroller { overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
 @media (prefers-reduced-motion: reduce) { .press:not(:disabled) { transform: none; } .artph::before, button.working::after, .sheet.arrive, .overlay.arrive, .irisorb.busy, .castpill.h4 { animation: none !important; } }

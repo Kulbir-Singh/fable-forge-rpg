@@ -97,12 +97,14 @@ let naiBusy = false, naiSeq = 0;
 const naiWaiting = [];
 export async function naiChat(init, opts = {}) {
   const pri = Number.isFinite(opts.priority) ? opts.priority : 1;
+  const step = typeof opts.onStep === 'function' ? opts.onStep : () => {}; // lets a caller show what it's waiting for
+  if (naiBusy) step('wait');
   if (naiBusy) await new Promise((wake) => { naiWaiting.push({ pri, seq: naiSeq++, wake }); naiWaiting.sort((a, b) => b.pri - a.pri || a.seq - b.seq); });
-  naiBusy = true;
+  naiBusy = true; step('plan');
   try { return await naiChatNow(init, opts); }
   finally { const next = naiWaiting.shift(); if (next) next.wake(); else naiBusy = false; }
 }
-async function naiChatNow(init, { waitMs = Number(env('NAI_BUSY_WAIT_MS', '20000')), tag = 'chat' } = {}) {
+async function naiChatNow(init, { waitMs = Number(env('NAI_BUSY_WAIT_MS', '20000')), tag = 'chat', onStep = null } = {}) {
   const t0 = Date.now();
   let joined = false;
   try {
@@ -112,12 +114,14 @@ async function naiChatNow(init, { waitMs = Number(env('NAI_BUSY_WAIT_MS', '20000
   } catch { /* not JSON: send as is */ }
   for (let attempt = 0; ; attempt++) {
     const res = await fetch(NAI_CHAT, init);
+    if (res.ok && attempt) onStep?.('plan');
     if (res.ok) return joined && res.body && !/json/i.test(res.headers.get('content-type') || '') ? joinStream(res) : res;
     const body = await res.text().catch(() => '');
     const busy = res.status === 429 || res.status === 503 || /concurren|too many|busy|locked/i.test(body);
     const delay = Math.min(4000, 1200 * 1.5 ** attempt) + Math.random() * 400;
     console.error(`[novelai ${tag}] ${res.status} (attempt ${attempt + 1}): ${body.slice(0, 300)}`);
     if (!busy || Date.now() - t0 + delay > waitMs || init.signal?.aborted) return new Response(body, { status: res.status, headers: res.headers });
+    onStep?.('busy');
     await sleep(delay, init.signal);
   }
 }
